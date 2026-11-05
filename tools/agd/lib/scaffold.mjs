@@ -245,9 +245,18 @@ function ensureGitignore(root, actions) {
 // seeding hand-written equivalents would create two sources of truth.
 const BMAD_REPLACES = ["docs/product/requirements.md", "docs/product/non-functional.md", "docs/architecture/architecture.md"];
 
-export function initProject(target, { name, owners = [], force = false, bmad = BMAD_DEFAULTS.enabled } = {}) {
+export function initProject(target, { name, owners = [], force = false, bmad = BMAD_DEFAULTS.enabled, inHarness = false } = {}) {
   const h = requireHarness();
   const root = path.resolve(target);
+  const rel = path.relative(path.resolve(h), root);
+  if (!inHarness && (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)))) {
+    throw new AgdError(
+      `${root} is the agd harness clone (or inside it). Govern your project in its own folder and repository instead: ` +
+        `"agd init ../my-project". The harness's docs/ are agd's manuals: governed as a baseline, every agd update would ` +
+        `look like a baseline change. To do it anyway, pass --in-harness.`,
+      { code: "INIT_IN_HARNESS" },
+    );
+  }
   ensureDir(root);
   const actions = [];
   if (!existsSync(path.join(root, PATHS.governance))) {

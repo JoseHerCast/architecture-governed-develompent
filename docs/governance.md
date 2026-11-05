@@ -65,7 +65,8 @@ concurrencia (si el original cambió, exige `agd change rebase`).
 |---|---|---|
 | Política + skills | instrucciones inyectadas a todos los agentes, `AGENTS.md`, skills `engineering-*`, overrides de BMAD | Implementar sin preflight; leer historial como verdad; renumerar IDs |
 | Permisos nativos de OpenCode | `.opencode/opencode.jsonc` (deny `docs/**` global) + allow solo en los agentes de diseño | Que un agente de implementación edite `docs/`; que cualquiera toque aprobaciones o `.engineering/` |
-| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando |
+| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando. Lo de solo lectura sí pasa: Git de consulta (`status`, `log`, `diff`, `branch`, `stash list`, `remote`, `rev-list`, `merge-base`…), lectores de PowerShell y copiar *desde* una ruta protegida hacia otra carpeta. |
+| Huellas del baseline | `agd change approve`, `agd verify` | Que una aprobación pase por alto archivos aceptados borrados o editados: se comparan con las huellas SHA-256 de `baseline.json`, aunque el baseline no esté en Git. `verify` avisa `BASELINE_UNTRACKED` si el baseline aceptado no tiene commit. |
 | Preflight obligatorio | plugin | Que un agente de implementación edite archivos sin haber consultado el baseline en su sesión |
 | Reglas de arquitectura | plugin + CI (`docs/architecture/rules.json`) | Ediciones que introducen dependencias prohibidas por un ADR (bloqueo al editar, error en `agd verify`) |
 | Gate de CI | `engineering-gates.yml` | Cambios en `docs/` sin un CR aprobado en el mismo PR; ediciones posteriores a la aprobación (huella SHA-256); código no trivial sin un CR aprobado **antes** en la rama base |

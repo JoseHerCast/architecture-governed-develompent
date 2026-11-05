@@ -73,3 +73,9 @@ test("design agents get a native allow for the baseline; seeding follows BMAD mo
   assert.ok(!existsSync(path.join(plain, "docs/design")));
   assert.equal(loadGovernance(plain).bmad.enabled, false);
 });
+
+test("agd init refuses to govern the harness clone itself unless --in-harness", async () => {
+  const { initProject: init } = await import("../../tools/agd/lib/scaffold.mjs");
+  assert.throws(() => init(path.resolve("."), { name: "x" }), /harness clone/);
+  assert.throws(() => init(path.resolve("tests"), { name: "x" }), /harness clone/);
+});

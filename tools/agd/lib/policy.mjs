@@ -135,8 +135,21 @@ const READ_ONLY_COMMANDS = new Set([
   "cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ls", "tree", "wc", "diff", "file", "stat",
   "sha256sum", "shasum", "md5sum", "jq", "echo", "printf", "pwd", "realpath", "dirname", "basename", "sort", "uniq", "cut",
   "bat", "type", "get-content", "select-string", "test", "[", "cd",
+  // PowerShell / cmd.exe readers and pure pipeline stages
+  "gc", "dir", "gci", "get-childitem", "test-path", "resolve-path", "get-item", "gi", "get-itemproperty", "get-filehash",
+  "measure-object", "select-object", "where-object", "sort-object", "format-list", "format-table", "out-string",
+  "convertfrom-json", "convertto-json", "compare-object", "write-output", "write-host", "join-path", "split-path",
+  "get-location", "get-date", "get-command", "findstr", "fc",
 ]);
-const GIT_READ = new Set(["diff", "log", "show", "status", "blame", "ls-files", "grep", "rev-parse", "describe", "shortlog", "cat-file"]);
+// Git commands that never write the working tree (refs, config and remotes are not baseline files).
+const GIT_READ = new Set([
+  "diff", "log", "show", "status", "blame", "ls-files", "grep", "rev-parse", "describe", "shortlog", "cat-file",
+  "branch", "rev-list", "merge-base", "merge-tree", "ls-tree", "for-each-ref", "name-rev", "reflog", "check-ignore",
+  "count-objects", "whatchanged", "range-diff", "cherry", "remote", "fetch", "config", "tag", "version", "help",
+]);
+// Subcommands that are read-only only with these actions (`git stash pop` or `git worktree add` change files).
+const GIT_READ_ACTIONS = { stash: new Set(["list", "show"]), worktree: new Set(["list"]) };
+const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
 const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "--help", "version", "list", "arch"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
@@ -171,16 +184,35 @@ function agdArgs(tokens) {
   return null;
 }
 
-function segmentIsReadOnly(segment) {
+/** Destination of a copy command (cp a b · Copy-Item a -Destination b), or null when it cannot be told. */
+function copyDestination(tokens) {
+  const i = tokens.findIndex((t) => /^-(destination|dest|d)$/i.test(t));
+  if (i !== -1) return tokens[i + 1] ?? null;
+  const positional = tokens.slice(1).filter((t, j, all) => !t.startsWith("-") && !/^-(path|literalpath|lp|filter|include|exclude)$/i.test(all[j - 1] ?? ""));
+  return positional.length >= 2 ? positional.at(-1) : null;
+}
+
+function segmentIsReadOnly(segment, protectedPrefixes = []) {
   const unquoted = segment.replace(/"[^"]*"|'[^']*'/g, '""');
   if (/(^|[^0-9&>=])>{1,2}(?!\s*&|\s*\/dev\/null)/.test(unquoted) || /\btee\b/.test(unquoted)) return false;
   if (/\bsed\b.*\s-i/.test(unquoted) || /\bperl\b.*\s-[a-z]*i/.test(unquoted)) return false;
-  const tokens = stripEnvAssignments(tokenize(segment));
+  let tokens = stripEnvAssignments(tokenize(segment));
+  // PowerShell `$x = <command>` only stores the command's output: judge the command.
+  if (/^\$[\w:]+$/.test(tokens[0] ?? "") && tokens[1] === "=") tokens = tokens.slice(2);
   if (!tokens.length) return true;
   const cmd = tokens[0].toLowerCase().replace(/\.exe$/, "");
   if (cmd === "git") {
-    const sub = tokens.find((t, i) => i > 0 && !t.startsWith("-"));
+    const args = tokens.slice(1).filter((t) => !t.startsWith("-"));
+    const sub = args[0];
+    if (GIT_READ_ACTIONS[sub]) return GIT_READ_ACTIONS[sub].has(args[1] ?? "list");
     return GIT_READ.has(sub);
+  }
+  if (COPY_COMMANDS.has(cmd)) {
+    // Copying out of a protected path is a read; the destination must be a literal path outside them.
+    const dest = copyDestination(tokens);
+    if (!dest || dest.includes("$") || dest.includes("%")) return false;
+    const norm = dest.replace(/\\/g, "/").replace(/^\.\//, "");
+    return !protectedPrefixes.some((p) => norm === p || norm.startsWith(`${p}/`) || norm.includes(`/${p}/`) || norm.endsWith(`/${p}`));
   }
   if (cmd === "find") return !tokens.some((t) => ["-delete", "-exec", "-execdir", "-ok", "-fprint"].includes(t));
   const agd = agdArgs(tokens);
@@ -251,7 +283,7 @@ export function evaluateShell(gov, command, _ctx = {}) {
   const mentioned = prefixes.filter((p) => scanned.includes(p));
   if (!mentioned.length) return PASS;
   // Fail closed: once a protected path is mentioned, every segment must be read-only.
-  const writing = splitShell(scanned).filter((s) => !segmentIsReadOnly(s));
+  const writing = splitShell(scanned).filter((s) => !segmentIsReadOnly(s, prefixes));
   if (!writing.length) return PASS;
   return DENY(
     "AGD_SHELL_PROTECTED",

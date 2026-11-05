@@ -39,7 +39,7 @@ import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot, spawnPortable } f
 import { verifyDiff, verifyProject } from "./lib/verify.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BOOLEAN_FLAGS = new Set([
+const BOOLEAN_FLAGS = new Set(["in-harness", 
   "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
   "check", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
 ]);
@@ -232,7 +232,7 @@ async function main(argv) {
     case "init": {
       const target = sub ?? flags.dir;
       if (!target) throw new AgdError("Usage: agd init <project-dir> [--name N] [--owner @user]");
-      const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force), bmad: !flags["no-bmad"] });
+      const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force), bmad: !flags["no-bmad"], inHarness: Boolean(flags["in-harness"]) });
       printActions(actions);
       registerProject(root);
       const gov = loadGovernance(root);

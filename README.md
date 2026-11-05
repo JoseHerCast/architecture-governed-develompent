@@ -12,7 +12,7 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
 | [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Motor de diseño: escribe el baseline (brief, PRD, UX, arquitectura, historias); sin sus skills de ejecución |
-| **agd** (este repo) | 0.8.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| **agd** (este repo) | 0.8.1 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
 | Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
@@ -127,6 +127,13 @@ Detalles y salvedades de cada suscripción: [docs/subscriptions.md](docs/subscri
 ```bash
 agd init ~/code/mi-proyecto --name mi-proyecto --owner @tu-usuario
 ```
+
+El proyecto vive en su propia carpeta y repositorio, nunca dentro del clon de agd. Los `docs/` del clon son los
+manuales de agd: gobernados como baseline, cada actualización de agd parecería un cambio de diseño. `agd init` lo
+rechaza salvo con `--in-harness`.
+
+Haz commit del baseline en cuanto se apruebe (`agd verify` avisa con `BASELINE_UNTRACKED`), para que las revisiones
+y el CI vean sus cambios posteriores.
 
 ```bash
 cd ~/code/mi-proyecto && gentle-ai skill-registry refresh

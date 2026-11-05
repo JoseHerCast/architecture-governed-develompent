@@ -130,3 +130,25 @@ test("human-only commands cannot be smuggled; preflight detection", async () => 
   assert.ok(!runsPreflight('echo "agd preflight"'));
   assert.ok(!runsPreflight('node .engineering/agd/agd.mjs context FR-1'));
 });
+
+test("shell guard: read-only Git and copies out of protected paths are allowed; writes stay denied", () => {
+  const w = { agent: "gentle-ai-worker" };
+  const effect = (c) => evaluateShell(DEFAULT_GOVERNANCE, c, w).effect;
+  for (const c of [
+    "git status --short; git log -3 --oneline; git branch --show-current; git ls-files docs .engineering changes",
+    "git stash list; git diff docs/a.md",
+    "git remote -v; git rev-list --left-right --count HEAD...origin/master -- docs",
+    "git merge-base HEAD origin/master; git merge-tree 59d578e HEAD origin/master -- docs",
+    "Copy-Item -LiteralPath docs,changes,.engineering -Destination C:\\Users\\me\\AppData\\Local\\Temp\\bk -Recurse",
+    "cp docs/a.md /tmp/a.md",
+    "$s = Get-Content docs/a.json -Raw | ConvertFrom-Json",
+    "Get-ChildItem docs -Recurse | Select-Object -First 5",
+  ]) assert.equal(effect(c), null, `allow: ${c}`);
+  for (const c of [
+    "git stash pop -- docs/a.md", "git checkout HEAD -- docs/a.md", "git worktree add ../x; ls docs",
+    "Copy-Item -LiteralPath docs -Destination $backup -Recurse",
+    "cp /tmp/a.md docs/a.md", "cp -r src docs/", "mv docs/a.md /tmp/",
+    "Copy-Item C:/x/a.md -Destination .engineering/models.json",
+    "$p = Join-Path (Get-Location).Path docs/x; [IO.File]::WriteAllText($p, 1)",
+  ]) assert.equal(effect(c), "deny", `deny: ${c}`);
+});

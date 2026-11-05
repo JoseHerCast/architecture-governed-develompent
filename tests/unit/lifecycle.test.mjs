@@ -184,3 +184,29 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
   git(root, "commit", "-qm", "Implement triage", "-m", "Change-Request: CR-0001");
   assert.deepEqual(codes(gate()), []);
 });
+
+test("untracked accepted baseline: verify warns, and approval still sees deletions and edits (fingerprints, not Git)", () => {
+  const { root, gov } = project();
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  mkdirSync(path.join(root, "docs/design/prd"), { recursive: true });
+  writeFileSync(path.join(root, "docs/design/prd/prd.md"), "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
+  writeFileSync(path.join(root, "docs/design/notes.md"), "# Notes\n\nContext.\n");
+  approveChange(root, gov, cr.id, { by: "Owner", validate: validate(root, gov) });
+  const warnings = verifyProject(root, gov).report.warnings.map((w) => w.code);
+  assert.ok(warnings.includes("BASELINE_UNTRACKED"), `untracked baseline is reported (${warnings})`);
+
+  // Consolidation: one accepted file is deleted, another edited, while still untracked in Git.
+  const next = createChange(root, gov, { title: "Consolidate", type: "structural" });
+  execFileSync(process.platform === "win32" ? "cmd" : "rm", process.platform === "win32" ? ["/c", "del", path.join(root, "docs/design/notes.md")] : [path.join(root, "docs/design/notes.md")]);
+  appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\nNotes merged here.\n");
+  const approved = approveChange(root, gov, next.id, { by: "Owner", validate: validate(root, gov) });
+  const files = [approved.meta.accepted_files].flat();
+  assert.ok(files.includes("docs/design/notes.md"), `deletion detected without Git (${files})`);
+  assert.ok(files.includes("docs/design/prd/prd.md"));
+  const last = loadBaseline(root).history.at(-1);
+  assert.equal(last.sha256["docs/design/notes.md"], null, "the deletion is recorded");
+
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "baseline");
+  assert.ok(!verifyProject(root, gov).report.warnings.some((w) => w.code === "BASELINE_UNTRACKED"), "committed baseline: no warning");
+});

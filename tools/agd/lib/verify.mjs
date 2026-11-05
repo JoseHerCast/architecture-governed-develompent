@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline, loadModels } from "./config.mjs";
 import { buildIndex, isActive } from "./docs.mjs";
-import { CHANGE_TYPES, listChanges } from "./changes.mjs";
+import { CHANGE_TYPES, acceptedFingerprints, listChanges } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
@@ -119,6 +119,16 @@ export function verifyProject(root, gov, { strict = false } = {}) {
   if (baseline.status === "missing") r.error("NO_BASELINE", `Missing ${PATHS.baseline}`);
   else if (baseline.status !== "accepted") {
     r.warn("BASELINE_NOT_ACCEPTED", `Baseline ${baseline.version} is "${baseline.status}". Run the engineering-bootstrap skill and promote the initial change request before implementing features.`);
+  }
+  if (isGitRepo(root)) {
+    const tracked = new Set(lsFiles(root));
+    const untracked = Object.keys(acceptedFingerprints(baseline)).filter((f) => !tracked.has(f) && existsSync(path.join(root, f)));
+    if (untracked.length) {
+      r.warn(
+        "BASELINE_UNTRACKED",
+        `${untracked.length} accepted baseline file(s) are not committed (e.g. ${untracked.slice(0, 3).join(", ")}). Commit the accepted baseline so reviews and CI see later changes: git add ${PATHS.baseline} ${untracked.length > 3 ? "docs/" : untracked.join(" ")} changes/approved && git commit`,
+      );
+    }
   }
 
   // Change requests.

@@ -212,8 +212,26 @@ function move(cr, root, gov, state, fields) {
 }
 
 /** Normative files changed on this branch (committed vs the default branch, plus uncommitted). Best effort. */
+/** Fingerprint of every file in the accepted baseline (history folded in order; deleted files drop out). */
+export function acceptedFingerprints(baseline) {
+  const files = {};
+  for (const entry of baseline?.history ?? []) {
+    for (const [file, sha] of Object.entries(entry.sha256 ?? {})) {
+      if (sha) files[file] = sha;
+      else delete files[file];
+    }
+  }
+  return files;
+}
+
 export function changedNormativeFiles(root, gov) {
   const files = new Set();
+  // Against the accepted fingerprints first: catches edits and deletions even when the baseline is not
+  // committed (Git cannot report the deletion of a file it never tracked) or there is no Git at all.
+  for (const [file, sha] of Object.entries(acceptedFingerprints(loadBaseline(root)))) {
+    const abs = path.join(root, file);
+    if (!existsSync(abs) || fileSha256(abs) !== sha) files.add(file);
+  }
   const prefixes = (gov.normative_paths ?? []).map((g) => literalPrefix(g).replace(/\/$/, "")).filter(Boolean);
   const status = git(root, ["status", "--porcelain", "--untracked-files=all", "--", ...prefixes], { allowFail: true }) ?? "";
   for (const line of status.split("\n").filter(Boolean)) files.add(line.slice(3).split(" -> ").pop());
