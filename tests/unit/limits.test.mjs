@@ -63,7 +63,9 @@ test("snapshot per provider in the user's state dir; expired windows read as res
   assert.equal(stateDir({ AGD_STATE_DIR: "/x" }), "/x");
   assert.equal(stateDir({ XDG_STATE_HOME: "/s" }, "linux"), path.join("/s", "agd"));
   assert.equal(stateDir({ LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "win32"), path.join("C:\\Users\\u\\AppData\\Local", "agd"));
-  assert.equal(tui.limitsPath({ XDG_STATE_HOME: "/s" }, "linux"), limitsFile({ XDG_STATE_HOME: "/s" }), "the TUI reads the same file");
+  for (const [env, platform] of [[{ XDG_STATE_HOME: "/s" }, "linux"], [{ LOCALAPPDATA: "C:\\L" }, "win32"], [{ AGD_STATE_DIR: "/x" }, "darwin"]]) {
+    assert.equal(tui.limitsPath(env, platform), limitsFile(env, platform), `the TUI reads the same file (${platform})`);
+  }
 
   const file = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-limits-")), "agd", "limits.json");
   assert.equal(recordLimits("anthropic", { windows: {}, discovered: {} }, { file }), false, "nothing to record");

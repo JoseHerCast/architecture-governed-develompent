@@ -19,8 +19,8 @@ export function stateDir(env = process.env, platform = process.platform) {
   return path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state"), "agd");
 }
 
-export function limitsFile(env) {
-  return path.join(stateDir(env), "limits.json");
+export function limitsFile(env, platform) {
+  return path.join(stateDir(env, platform), "limits.json");
 }
 
 export const PROVIDER_LABELS = { anthropic: "Claude", openai: "ChatGPT", "opencode-go": "OpenCode Go", opencode: "OpenCode Go" };
