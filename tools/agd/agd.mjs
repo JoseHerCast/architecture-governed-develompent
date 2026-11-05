@@ -33,7 +33,7 @@ import { configureProject, harnessRoot, initProject, upgradeProject } from "./li
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
 import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
 import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
-import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot } from "./lib/util.mjs";
+import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot, spawnPortable } from "./lib/util.mjs";
 import { verifyDiff, verifyProject } from "./lib/verify.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -177,7 +177,13 @@ async function main(argv) {
           out(`✓ OpenCode TUI plugin agd-models ${t.changed ? "registered" : "already registered"} in ${t.file}  (in OpenCode: /modelos)`);
         }
       }
-      if (!plan.binOnPath) out(`\n⚠ Add ${plan.binDir} to PATH, e.g.:\n  ${process.platform === "win32" ? `setx PATH "%PATH%;${plan.binDir}"` : `echo 'export PATH="${plan.binDir}:$PATH"' >> ~/.profile`}`);
+      if (!plan.binOnPath) {
+        out(
+          process.platform === "win32"
+            ? `\n⚠ Put ${plan.binDir} FIRST in your user PATH (so it wins over older engram/gentle-ai copies). In PowerShell:\n  [Environment]::SetEnvironmentVariable("Path", "${plan.binDir};" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")\n  Avoid setx: it truncates PATH to 1024 characters. Then open a new terminal.`
+            : `\n⚠ Add ${plan.binDir} to PATH, e.g.:\n  echo 'export PATH="${plan.binDir}:$PATH"' >> ~/.profile`,
+        );
+      }
       if (!flags["dry-run"]) {
         out(`\nNext:\n  opencode auth login openai        # ChatGPT Plus\n  opencode auth login opencode-go   # OpenCode Go\n  opencode auth login claude-agent  # Claude Pro (see docs/subscriptions.md)\n  agd doctor`);
         if (!flags["setup-gentle-ai"]) out(`  agd install --components gentle-ai --setup-gentle-ai   # configure Gentle AI for OpenCode`);
@@ -234,7 +240,7 @@ async function main(argv) {
           out(`⚠ BMAD was not installed (${error.message.split("\n")[0]}). Retry later with: agd bmad install`);
         }
       }
-      if (which("gentle-ai")) spawnSync("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore", shell: process.platform === "win32" });
+      if (which("gentle-ai")) spawnPortable("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore" });
       out(`\n✓ ${root} is now architecture-governed (registered for "agd update --all-projects").\nNext:\n  cd ${root} && git add -A && git commit -m "Adopt architecture-governed development"\n  opencode                               # Tab → agd-architect, ask it to bootstrap the baseline`);
       return;
     }
@@ -401,7 +407,7 @@ function bmadCommand(root, gov, sub, rest, flags) {
       const version = loadStack(stackFile()).components["bmad-method"].version;
       const r = installBmad(root, gov, { version, force: Boolean(flags.force), dryRun: Boolean(flags["dry-run"]), log: out });
       out(`✓ BMAD ${r.version} (${r.action})${r.removed.length ? `; removed: ${r.removed.join(", ")}` : ""}`);
-      if (!flags["dry-run"] && which("gentle-ai")) spawnSync("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore", shell: process.platform === "win32" });
+      if (!flags["dry-run"] && which("gentle-ai")) spawnPortable("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore" });
       return;
     }
     case "prune": {
@@ -429,7 +435,7 @@ function bmadCommand(root, gov, sub, rest, flags) {
 }
 
 function sh(cmd, args, cwd) {
-  return spawnSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" }).status === 0;
+  return spawnPortable(cmd, args, { cwd, stdio: "inherit" }).status === 0;
 }
 
 const INSTALLABLE = new Set(["opencode", "opencode-plugin-sdk", "engram", "gentle-ai"]);

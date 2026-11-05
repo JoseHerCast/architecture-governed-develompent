@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AgdError, compareSemver, parseJsonc } from "./util.mjs";
+import { AgdError, compareSemver, parseJsonc, spawnPortable } from "./util.mjs";
 
 const IS_WIN = process.platform === "win32";
 
@@ -50,7 +50,7 @@ export function parseChecksums(text, assetTemplate, version) {
 }
 
 function run(cmd, args, timeout = 120000) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", timeout, shell: IS_WIN, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnPortable(cmd, args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 

@@ -13,7 +13,7 @@ import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeF
 import path from "node:path";
 import { findChange } from "./changes.mjs";
 import { userName } from "./git.mjs";
-import { AgdError, ensureDir, fileSha256, nowIso, toPosix, writeJson } from "./util.mjs";
+import { AgdError, ensureDir, fileSha256, nowIso, spawnPortable, toPosix, writeJson } from "./util.mjs";
 
 const IS_WIN = process.platform === "win32";
 
@@ -200,7 +200,7 @@ export function installBmad(root, gov, { version, force = false, dryRun = false,
   log(`  npx ${args.join(" ")}`);
   if (dryRun) return { action: action ?? "install", version, removed: [] };
   writeBmadOverrides(root, gov); // before installing: BMAD never touches _bmad/custom/
-  const r = spawnSync("npx", args, { cwd: root, stdio: "inherit", shell: IS_WIN, timeout: 900000 });
+  const r = spawnPortable("npx", args, { cwd: root, stdio: "inherit", timeout: 900000 });
   if (r.status !== 0) throw new AgdError(`bmad-method ${version} install failed (exit ${r.status ?? r.error?.message})`);
   const removed = pruneBmad(root, gov);
   const overrides = writeBmadOverrides(root, gov);

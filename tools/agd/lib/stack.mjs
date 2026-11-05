@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AgdError, compareSemver, ensureDir, fileSha256, parseJsonc } from "./util.mjs";
+import { AgdError, compareSemver, ensureDir, execPortable, fileSha256, parseJsonc, spawnPortable } from "./util.mjs";
 
 const IS_WIN = process.platform === "win32";
 
@@ -26,7 +26,7 @@ export function defaultBinDir() {
 }
 
 function run(cmd, args, { cwd, timeout = 600000, capture = true } = {}) {
-  const res = spawnSync(cmd, args, { cwd, encoding: "utf8", timeout, shell: IS_WIN, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit" });
+  const res = spawnPortable(cmd, args, { cwd, encoding: "utf8", timeout, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit" });
   return { ok: res.status === 0, status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", error: res.error };
 }
 
@@ -356,6 +356,6 @@ export function registerTuiPlugin(dir, configDir = opencodeConfigDir()) {
 export function opencodeDebugAgents(root = process.cwd()) {
   // With Gentle AI installed each agent carries hundreds of permission rules: the JSON is several MB.
   // `opencode` resolves the project from $PWD, so pin it to the project root.
-  const out = execFileSync("opencode", ["debug", "agents", "--standalone"], { cwd: root, env: { ...process.env, PWD: root }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000, shell: IS_WIN, maxBuffer: 512 * 1024 * 1024 });
+  const out = execPortable("opencode", ["debug", "agents", "--standalone"], { cwd: root, env: { ...process.env, PWD: root }, timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
   return JSON.parse(out.slice(out.indexOf("[")));
 }

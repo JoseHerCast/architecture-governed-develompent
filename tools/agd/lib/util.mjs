@@ -1,4 +1,5 @@
 // Shared, dependency-free helpers for the agd CLI and the OpenCode guard plugin.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -183,4 +184,27 @@ export function bumpSemver(version, level) {
 
 export function uniq(values) {
   return [...new Set(values)];
+}
+
+/** Quote one argument for cmd.exe. */
+function quoteWin(arg) {
+  const a = String(arg);
+  return /^[\w@%+=:,./\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * spawnSync that also runs .cmd shims (npm, npx, opencode, gentle-ai) on Windows. They need a shell there, and
+ * Node >= 22 deprecates passing an args array together with `shell` (DEP0190), so the command line is quoted here.
+ */
+export function spawnPortable(cmd, args = [], options = {}) {
+  if (process.platform !== "win32") return spawnSync(cmd, args, options);
+  return spawnSync([cmd, ...args].map(quoteWin).join(" "), { ...options, shell: true });
+}
+
+/** execFileSync equivalent on top of spawnPortable: returns stdout, throws on failure. */
+export function execPortable(cmd, args = [], options = {}) {
+  const r = spawnPortable(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed (exit ${r.status}): ${String(r.stderr ?? "").trim().split("\n")[0]}`);
+  return r.stdout;
 }

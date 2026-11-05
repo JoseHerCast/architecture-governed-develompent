@@ -1,9 +1,9 @@
 // Visibility over model routing: what the guard observed, and whether the policy is satisfiable.
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { PATHS, loadModels } from "./config.mjs";
 import { parseModelRef } from "./policy.mjs";
+import { execPortable } from "./util.mjs";
 
 export function parseSince(value) {
   if (!value) return 0;
@@ -84,15 +84,7 @@ export function renderSummary(summary) {
 }
 
 export function availableModels(root = process.cwd(), opencodeBin = "opencode") {
-  const out = execFileSync(opencodeBin, ["models", "--standalone"], {
-    cwd: root,
-    env: { ...process.env, PWD: root },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 120000,
-    maxBuffer: 64 * 1024 * 1024,
-    shell: process.platform === "win32",
-  });
+  const out = execPortable(opencodeBin, ["models", "--standalone"], { cwd: root, env: { ...process.env, PWD: root }, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
   return new Set(out.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[\w.-]+\/\S+$/.test(l)));
 }
 
