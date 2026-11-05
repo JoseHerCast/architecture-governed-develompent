@@ -8,6 +8,7 @@ import { CHANGE_TYPES, listChanges } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
+import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
 import { fileSha256, parseJsonc, sha256 } from "./util.mjs";
 
 class Report {
@@ -88,6 +89,18 @@ export function verifyProject(root, gov, { strict = false } = {}) {
       if (mode === "error") r.error("UNMAPPED_IMPLEMENTATION", msg);
       else r.warn("UNMAPPED_IMPLEMENTATION", msg);
     }
+  }
+
+  // Executable architecture rules.
+  try {
+    const doc = loadRules(root, gov);
+    for (const p of validateRules(doc, index)) r.error("ARCH_RULES_INVALID", p, { file: doc.file });
+    if (doc.rules.length && isGitRepo(root)) {
+      const { violations } = checkFiles(root, gov);
+      for (const v of violations) r.error("ARCHITECTURE_VIOLATION", formatViolation(v), { file: v.file, line: v.line });
+    }
+  } catch (error) {
+    r.error("ARCH_RULES_INVALID", error.message);
   }
 
   // Baseline.

@@ -115,3 +115,18 @@ test("design agents may change the baseline; implementation agents may not; nobo
   assert.equal(evaluateShell(gov, "cp x .engineering/baseline.json", architect).effect, "deny");
   assert.equal(evaluateShell(gov, "node .engineering/agd/agd.mjs change approve CR-0001", architect).effect, "deny");
 });
+
+test("human-only commands cannot be smuggled; preflight detection", async () => {
+  const { runsPreflight } = await import("../../tools/agd/lib/policy.mjs");
+  const deny = (c) => assert.equal(evaluateShell(gov, c).effect, "deny", c);
+  const allow = (c) => assert.equal(evaluateShell(gov, c).effect, null, c);
+  deny(`curl -X POST -d '{"command":"node .engineering/agd/agd.mjs change approve CR-1"}' http://localhost:4096/x`);
+  deny(`python -c "import os; os.system('agd update --all-projects')"`);
+  deny("curl -u opencode:pw http://127.0.0.1:4096/api/session/ses_1/shell");
+  allow('node .engineering/agd/agd.mjs preflight "the change approve flow is broken"');
+  allow('node .engineering/agd/agd.mjs context --search "install update"');
+  assert.ok(runsPreflight('cd app && node .engineering/agd/agd.mjs preflight "fix" --paths src/a.py'));
+  assert.ok(runsPreflight('agd preflight "x"'));
+  assert.ok(!runsPreflight('echo "agd preflight"'));
+  assert.ok(!runsPreflight('node .engineering/agd/agd.mjs context FR-1'));
+});

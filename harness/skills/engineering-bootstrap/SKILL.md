@@ -47,6 +47,12 @@ for rules) and list open questions. Never present inferences as decisions.
   `{ "id": "alert-triage", "paths": ["src/triage/**"], "refs": ["FR-3", "BR-1", "ADR-0002"] }`.
   This lets implementation agents load only what governs the files they touch.
 - Contracts (ports, APIs, events) in `docs/contracts/`.
+- Executable rules in `docs/architecture/rules.json` for every structural ADR, e.g.
+  `{ "id": "AR-1", "adr": "ADR-0002", "description": "The detection core never depends on adapters",
+  "from": ["src/core/**"], "forbid_paths": ["src/adapters/**"], "forbid_modules": ["sqlalchemy*"] }`.
+  Run `node .engineering/agd/agd.mjs arch check`. On an existing codebase, put the files that already violate
+  a rule in its `"except": [...]` list (explicit, reviewable debt) and record it in the change request,
+  instead of weakening the rule; new code is held to the rule from day one.
 
 ## 3. Stories (agd-analyst + BMAD)
 
@@ -63,8 +69,8 @@ Run `node .engineering/agd/agd.mjs verify` and fix every error. Use `bmad-review
 
 The human accepts the baseline (v1.0.0):
 
-```bash
-agd change approve CR-XXXX
+```text
+!agd change approve CR-XXXX        (OpenCode shell mode; or `agd change approve CR-XXXX` in a terminal)
 ```
 
 and merges the design PR. Feature implementation starts only after that.

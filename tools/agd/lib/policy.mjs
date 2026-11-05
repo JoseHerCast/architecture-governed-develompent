@@ -137,7 +137,7 @@ const READ_ONLY_COMMANDS = new Set([
   "bat", "type", "get-content", "select-string", "test", "[", "cd",
 ]);
 const GIT_READ = new Set(["diff", "log", "show", "status", "blame", "ls-files", "grep", "rev-parse", "describe", "shortlog", "cat-file"]);
-const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "models", "doctor", "help", "--help", "version", "list"]);
+const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "models", "doctor", "help", "--help", "version", "list", "arch"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 
@@ -212,9 +212,21 @@ export function splitShell(command) {
   return parts.map((s) => s.trim()).filter(Boolean);
 }
 
+/** True when the command runs `agd preflight` (the agent consulted the baseline before editing). */
+export function runsPreflight(command) {
+  return splitShell(command).some((segment) => agdArgs(tokenize(segment))?.[0] === "preflight");
+}
+
+// Human-only agd operations, even when smuggled inside another command (curl JSON, python -c, scripts).
+const HIDDEN_HUMAN_COMMAND = /\bagd(?:\.mjs|\.cmd|\.ps1)?["'\\]*\s+["'\\]*(?:change\s+(?:approve|reject|promote|close|start|stop)|update|install)\b/;
+const SESSION_SHELL_API = /\/api\/session\/[^\s/]+\/shell/;
+
 /** Decide whether an agent may run a shell command. */
 export function evaluateShell(gov, command, _ctx = {}) {
   if (gov.runtime?.shell_guard === false) return PASS;
+  if (SESSION_SHELL_API.test(command)) {
+    return DENY("AGD_HUMAN_COMMAND", "AGD: agents may not drive OpenCode's session shell API; that channel is for the human (`!` shell mode).");
+  }
   for (const segment of splitShell(command)) {
     const args = agdArgs(tokenize(segment));
     if (args) {
@@ -225,6 +237,9 @@ export function evaluateShell(gov, command, _ctx = {}) {
         );
       }
     }
+  }
+  if (HIDDEN_HUMAN_COMMAND.test(command)) {
+    return DENY("AGD_HUMAN_COMMAND", "AGD: approvals, promotions, installs and updates are human-only. Ask the user to run it (in OpenCode: `!agd …`).");
   }
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
   const scanned = command.split(PATHS.vendoredCli).join(" agd ");

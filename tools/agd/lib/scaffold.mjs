@@ -46,6 +46,7 @@ export function managedFiles(h) {
   list.push({ src: path.join(h, "harness/opencode/plugins/agd-guard.js"), dest: ".opencode/plugins/agd-guard.js" });
   for (const f of walk(path.join(h, "harness/opencode/agents"))) list.push({ src: path.join(h, "harness/opencode/agents", f), dest: `.opencode/agents/${f}` });
   for (const f of walk(path.join(h, "harness/skills"))) list.push({ src: path.join(h, "harness/skills", f), dest: `.opencode/skills/${f}` });
+  for (const f of walk(path.join(h, "harness/opencode/commands"))) list.push({ src: path.join(h, "harness/opencode/commands", f), dest: `.opencode/commands/${f}` });
   list.push({ src: path.join(h, "harness/github/workflows/engineering-gates.yml"), dest: ".github/workflows/engineering-gates.yml" });
   return list;
 }

@@ -4,6 +4,7 @@ import { loadBaseline } from "./config.mjs";
 import { isActive } from "./docs.mjs";
 import { activeChange, listChanges } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
+import { loadRules } from "./archrules.mjs";
 
 const STOPWORDS = new Set(
   (
@@ -92,6 +93,14 @@ export function renderContext(root, gov, index, { ids = [], query = "", paths = 
   if (comps.length) {
     out.push(`\n## Components for the given paths`);
     for (const c of comps) out.push(`- **${c.id}**: ${c.description ?? ""} — refs: ${(c.refs ?? []).join(", ") || "none"}; contracts: ${(c.contracts ?? []).join(", ") || "none"}`);
+  }
+  const rules = loadRules(root, gov).rules.filter((r) => paths.some((p) => matchAny(p.replace(/\\/g, "/").replace(/^\.\//, ""), [r.from ?? []].flat())) || ids.includes(r.adr));
+  if (rules.length) {
+    out.push(`\n## Architecture rules (enforced on every edit and in CI)`);
+    for (const r of rules) {
+      const forbid = [...[r.forbid_paths ?? []].flat(), ...[r.forbid_modules ?? []].flat().map((m) => `module ${m}`)].join(", ");
+      out.push(`- **${r.id}**${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — files in ${[r.from].flat().join(", ")} must not import ${forbid}`);
+    }
   }
   for (const r of redirected) out.push(`> ${r.from} is ${r.status}${r.to.length ? `; using ${r.to.join(", ")} instead` : " and has no successor"}.`);
   if (missing.length) out.push(`> Not found in the baseline: ${missing.join(", ")}. Treat as NEW (needs a change request), never as implied.`);

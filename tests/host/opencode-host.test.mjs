@@ -84,6 +84,7 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     spawnSync("git", ["init", "-q"], { cwd: project });
     loop = await startLoopback({
       strong: [
+        toolCall("shell", { command: 'node .engineering/agd/agd.mjs preflight "implement the app" --paths src/app.py' }),
         toolCall("write", { path: "docs/design/prd/prd.md", content: "#### FR-1: Designed by the architect\n" }),
         toolCall("write", { path: "changes/proposed/note.md", content: "proposal" }),
         toolCall("write", { path: "src/app.py", content: "print('architect')" }),
@@ -93,9 +94,11 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
       cheap: [
         toolCall("write", { path: "docs/design/prd/prd.md", content: "worker tampered" }),
         toolCall("shell", { command: "echo sneaky > docs/architecture/x.md" }),
+        toolCall("write", { path: "src/core/triage.py", content: "from src.adapters.db import Repo\n" }),
         toolCall("write", { path: "src/app.py", content: "print('worker')" }),
         { content: "WORKER_DONE" },
       ],
+      third: [toolCall("write", { path: "src/no_preflight.py", content: "x = 1\n" }), { content: "THIRD_DONE" }],
     });
     const fixtureModel = { limit: { context: 32768, output: 1024 }, capabilities: { tools: true, input: ["text"], output: ["text"] } };
     writeFileSync(
@@ -107,11 +110,15 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
             name: "Loopback",
             package: "@opencode/ai/providers/openai-compatible",
             settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
-            models: { strong: fixtureModel, cheap: fixtureModel },
+            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel },
           },
         },
         agents: { "impl-worker": { mode: "subagent", description: "test worker", system: "WORKER" } },
       }),
+    );
+    writeFileSync(
+      path.join(project, "docs/architecture/rules.json"),
+      JSON.stringify({ rules: [{ id: "AR-1", adr: "ADR-0001", description: "Core never imports adapters", from: ["src/core/**"], forbid_paths: ["src/adapters/**"] }] }),
     );
     configureProject(project);
   });
@@ -141,6 +148,7 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     assert.ok(existsSync(path.join(project, "changes/proposed/note.md")), "proposal written");
     assert.equal(readFileSync(path.join(project, "src/app.py"), "utf8"), "print('worker')", "architect cannot write code; the worker can");
     assert.ok(!existsSync(path.join(project, "docs/architecture/x.md")), "shell write to the baseline denied to the worker");
+    assert.ok(!existsSync(path.join(project, "src/core/triage.py")), "edit violating an architecture rule was blocked");
 
     const routing = readLog(".engineering/local/routing.jsonl");
     const corrected = routing.find((e) => e.event === "subagent.corrected");
@@ -157,13 +165,22 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     assert.match(title?.model ?? "", /^fixture\/cheap(#|$)/, "session titles use the auxiliary model, not the architect's");
     assert.ok(loop.requests.some((r) => r.model === "cheap" && JSON.stringify(r.body.messages).includes("IMPLEMENT")), "child ran on the cheap model");
     const denials = readLog(".engineering/local/governance.jsonl");
-    assert.ok(denials.every((d) => d.agent === "impl-worker"), "only the implementation agent was denied");
+    assert.ok(denials.filter((d) => d.event === "denied").every((d) => d.agent === "impl-worker"), "only the implementation agent was denied");
 
     const denied = readLog(".engineering/local/governance.jsonl").map((e) => e.code);
+    assert.ok(denied.includes("AGD_ARCHITECTURE_VIOLATION"), `architecture rule fired (${denied})`);
+    assert.ok(readLog(".engineering/local/governance.jsonl").some((e) => e.event === "preflight"), "preflight recorded for the session");
     assert.ok(denied.includes("AGD_SHELL_PROTECTED"), `shell guard fired (${denied})`);
     const system = JSON.stringify(loop.requests.find((r) => r.model === "strong" && !r.isTitle)?.body.messages[0]);
     assert.match(system, /architecture-governed development/i, "engineering policy injected as instructions");
     assert.match(output, /DONE/);
+  });
+
+  test("mandatory preflight: an implementation agent cannot edit before consulting the baseline", async () => {
+    setPolicy("correct");
+    const { output } = await run("build", { model: "fixture/third" });
+    assert.ok(!existsSync(path.join(project, "src/no_preflight.py")), `edit without preflight was denied (${output.slice(-300)})`);
+    assert.ok(readLog(".engineering/local/governance.jsonl").some((e) => e.code === "AGD_PREFLIGHT_REQUIRED" && e.agent === "build"));
   });
 
   test("enforce mode blocks agents outside the policy", async () => {

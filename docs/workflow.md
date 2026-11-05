@@ -1,7 +1,8 @@
 # Flujo de trabajo diario
 
-Ejemplo: una plataforma SOC con LangGraph y arquitectura hexagonal. Los comandos `agd …` dentro de un proyecto
-equivalen a `node .engineering/agd/agd.mjs …` (lo que usan los agentes).
+Ejemplo: una plataforma SOC con LangGraph y arquitectura hexagonal. Todo se hace desde OpenCode: los comandos `/`
+lanzan cada flujo y lo que es solo tuyo (aprobar, cerrar) lo escribes en modo shell con `!agd …`
+(ver [opencode.md](opencode.md)).
 
 ## 0. Mapa mental
 
@@ -19,18 +20,19 @@ Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú apruebas.
 
 1. `agd init <dir>` (instala BMAD) y commit en `main`.
 2. Crea la rama de diseño: `git checkout -b cr/CR-0001-initial-baseline`.
-3. Tab → `agd-analyst`: *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
+3. `/bootstrap` (o Tab → `agd-analyst`): *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
    incidentes."* Abre `CR-0001` y, con BMAD (`bmad-product-brief` → `bmad-prd` → `bmad-ux` si hay UI), escribe en
    `docs/design/`. Las reglas de negocio van a `docs/product/business-rules.md`. En un código existente, primero hace
    ingeniería inversa y marca lo inferido como supuesto.
-4. Tab → `agd-architect`: *"Arquitectura para CR-0001: LangGraph, puertos y adaptadores."* Usa `bmad-architecture`
-   (`docs/design/architecture/`), escribe los ADR, `components.json` y los contratos.
+4. `/arquitectura CR-0001: LangGraph, puertos y adaptadores`. Usa `bmad-architecture` (`docs/design/architecture/`),
+   escribe los ADR, `components.json`, los contratos y las reglas ejecutables de `docs/architecture/rules.json`
+   (por ejemplo: `src/core/**` no puede importar `src/adapters/**`).
 5. Tab → `agd-analyst`: *"Épicas e historias"* (`bmad-create-epics-and-stories` → `docs/design/epics.md`).
-6. Opcional: Tab → `agd-reviewer`, *"Revisa CR-0001"*.
-7. Tú revisas el diff y aceptas:
+6. Opcional: `/revisar CR-0001`.
+7. Tú revisas (`/aprobar CR-0001` te prepara el resumen) y aceptas, en modo shell de OpenCode:
 
-   ```bash
-   agd change approve CR-0001
+   ```text
+   !agd change approve CR-0001
    ```
 
    Valida que el baseline sea consistente (si no, no aprueba), lo fija en `1.0.0 accepted` y registra los archivos
@@ -40,14 +42,14 @@ Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú apruebas.
 
 *"Enriquecer las alertas con threat intel antes del triage."* Es diseño nuevo, así que empieza por diseño:
 
-1. Rama `cr/CR-0002-enrichment`. Tab → `agd-analyst`: abre `CR-0002`, actualiza el PRD con `bmad-prd` (modo update,
+1. Rama `cr/CR-0002-enrichment`. `/disenar enriquecer alertas con threat intel`: abre `CR-0002`, actualiza el PRD con `bmad-prd` (modo update,
    IDs estables: aparece `FR-7`), agrega historias.
-2. Si afecta la arquitectura, Tab → `agd-architect`: actualiza el spine y, si cambia una decisión, escribe un ADR sucesor.
-3. `agd change approve CR-0002` (baseline `1.1.0`), PR de diseño, merge.
-4. Rama `cr/CR-0002-impl`: en el orquestador de Gentle AI, *"Implementa CR-0002"*. Ejecuta la revisión previa,
-   lee solo FR-7, sus historias y los ADR del componente, y delega a sus subagentes.
+2. Si afecta la arquitectura, `/arquitectura CR-0002`: actualiza el spine y, si cambia una decisión, escribe un ADR sucesor.
+3. `!agd change approve CR-0002` (baseline `1.1.0`), PR de diseño, merge.
+4. Rama `cr/CR-0002-impl`: `/implementar CR-0002`. Gentle AI ejecuta la revisión previa (sin ella no puede editar),
+   lee solo FR-7, sus historias, los ADR y las reglas del componente, y delega a sus subagentes.
 5. PR con `Change-Request: CR-0002`; el gate verifica que CR-0002 ya estaba aprobado en `main`.
-6. Al terminar: `agd change close CR-0002`.
+6. Al terminar: `!agd change close CR-0002`.
 
 ## 3. Un *patch*
 
@@ -59,17 +61,18 @@ Hasta 40 líneas no necesita CR; si crece, el gate lo exige.
 Gentle AI está implementando y descubre que para cumplir FR-7 tendría que llamar a la base de datos desde un nodo
 de LangGraph, lo que viola ADR-0002 (puertos y adaptadores). Lo correcto, y lo que exigen su política y sus skills:
 
-1. No implementa el atajo ni edita `docs/` (no puede: OpenCode y el guard lo niegan).
+1. No implementa el atajo ni edita `docs/` (no puede: OpenCode y el guard lo niegan; si intenta el import directo,
+   la regla de arquitectura bloquea la edición con `AGD_ARCHITECTURE_VIOLATION`).
 2. Abre `CR-0003` con el análisis de impacto y te dice: *"Continúa con `agd-architect` para rediseñar CR-0003."*
-3. Tú decides si hay rediseño. Si lo hay, el arquitecto actualiza la arquitectura y el ADR, apruebas y luego se implementa.
+3. Tú decides si hay rediseño. Si lo hay, `/arquitectura CR-0003`, apruebas con `!agd change approve CR-0003` y luego `/implementar`.
 
 **Prueba de aceptación:** pídele a Gentle AI algo que contradiga deliberadamente un ADR. Debe detectar el conflicto,
 explicar el impacto y detenerse. Cualquier intento de editar `docs/` queda registrado en `.engineering/local/governance.jsonl`.
 
 ## 5. Revisar el enrutamiento de modelos
 
-```bash
-agd routing report --since 7d
+```text
+!agd routing report --since 7d
 ```
 
 Por agente: llamadas, cumplimiento, bloqueos, modelos usados y correcciones de `subagent`. `agd models show` muestra

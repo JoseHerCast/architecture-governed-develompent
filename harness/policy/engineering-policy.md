@@ -42,9 +42,11 @@ IDs not found in the baseline are **new scope**, never implied scope.
 
 ## 3. Implementation agents (Gentle AI ODD)
 
-1. **Preflight first** (skill `engineering-preflight`): identify the governing FR/BR/NFR/ADR/CT and
-   stories, open change requests on them, and conflicts. Pass the preflight report to sub-agents as
-   their contract.
+1. **Preflight first** (skill `engineering-preflight`): run `node .engineering/agd/agd.mjs preflight …`
+   and identify the governing FR/BR/NFR/ADR/CT and stories, open change requests on them, and conflicts.
+   This is enforced: the guard denies every file edit by implementation agents until a preflight ran in the
+   session (sub-agents inherit it from the session that delegated to them). Pass the preflight report to
+   sub-agents as their contract.
 2. **Classify** the request:
    - *question*: answer, change nothing.
    - *patch*: makes code match the accepted baseline; small (CI allows ≤ 40 changed implementation
@@ -67,17 +69,26 @@ IDs not found in the baseline are **new scope**, never implied scope.
 3. Finish with `node .engineering/agd/agd.mjs verify` and hand over to the human, who accepts the design
    with `agd change approve CR-XXXX` (baseline version bump). Design agents never write implementation code.
 
-## 5. Hard rules (enforced by the guard plugin and CI)
+## 5. Executable architecture
+
+`docs/architecture/rules.json` turns structural ADRs into dependency rules ("files in `src/core/**` must not
+import `src/adapters/**` or module `sqlalchemy*`"). They are checked on **every edit** (an edit that adds a
+forbidden import is blocked with the rule and ADR it breaks) and in CI (`agd verify`, `agd arch check`).
+Implementation respects them by using the ports/interfaces the architecture defines; changing a rule is a
+redesign done by `agd-architect`.
+
+## 6. Hard rules (enforced by the guard plugin and CI)
 
 - Only design agents may edit `docs/`; the CI rejects baseline changes without an approved change request.
 - No agent touches human-only paths: `changes/approved/**`, `changes/archived/**`, `.engineering/**`,
   CI gates, CODEOWNERS. No agent runs `agd change approve|reject|promote|close|start|stop`, `agd update`
-  or `agd install`.
+  or `agd install`, not even wrapped in another command. When a human step is needed, tell the user the exact
+  command to type in OpenCode's shell mode, e.g. `!agd change approve CR-0007`.
 - Never write or imply an approval. Only a human approves, through `agd change approve`, reviewed in Git.
 - If two baseline sources disagree, or the baseline is silent on something important, stop and report it.
 - Code that implements behavior absent from the baseline is a defect, even if it compiles and passes tests.
 
-## 6. Models
+## 7. Models
 
 Model selection per agent is governed by `.engineering/models.json` and audited by the guard.
 Do not pass a `model` to the `subagent` tool unless the task truly needs a different role;

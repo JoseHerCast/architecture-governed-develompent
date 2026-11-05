@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export const AGD_VERSION = "0.3.0";
+export const AGD_VERSION = "0.4.0";
 
 /** Marker file that identifies a governed project root. */
 export const GOVERNANCE_FILE = ".engineering/governance.json";

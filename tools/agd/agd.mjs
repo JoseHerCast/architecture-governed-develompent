@@ -24,12 +24,13 @@ import {
 } from "./lib/changes.mjs";
 import { bmadStatus, importBmad, installBmad, pruneBmad, bmadConfig } from "./lib/bmad.mjs";
 import { renderContext, renderPreflight } from "./lib/context.mjs";
+import { checkFiles, formatViolation } from "./lib/archrules.mjs";
 import { userName } from "./lib/git.mjs";
 import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
-import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, which } from "./lib/stack.mjs";
+import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, which, writeLauncher } from "./lib/stack.mjs";
 import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
 import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot } from "./lib/util.mjs";
 import { verifyDiff, verifyProject } from "./lib/verify.mjs";
@@ -86,6 +87,7 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   verify  --diff <base> [--cr CR-0001]   CI change-control gate for a branch/PR
   context <IDs...> [--search q] [--paths p] [--depth 1] [--all]
   preflight "<request>" [--paths p] [--ids a,b]
+  arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
   configure                              Regenerate .opencode/opencode.jsonc, .claude/settings.json, AGENTS.md block
 
 Change requests:
@@ -165,6 +167,7 @@ async function main(argv) {
       for (const p of plan.problems) out(`✗ ${p}`);
       if (plan.problems.length && !flags.force) throw new AgdError("Fix the problems above (or pass --force to continue anyway).");
       executeInstall(plan, { dryRun: Boolean(flags["dry-run"]), log: out });
+      if (!flags["dry-run"] && harnessRoot()) out(`✓ agd launcher: ${writeLauncher(plan.binDir, harnessRoot())}  (use it in OpenCode's shell mode: !agd status)`);
       if (!plan.binOnPath) out(`\n⚠ Add ${plan.binDir} to PATH, e.g.:\n  ${process.platform === "win32" ? `setx PATH "%PATH%;${plan.binDir}"` : `echo 'export PATH="${plan.binDir}:$PATH"' >> ~/.profile`}`);
       if (!flags["dry-run"]) {
         out(`\nNext:\n  opencode auth login openai        # ChatGPT Plus\n  opencode auth login opencode-go   # OpenCode Go\n  opencode auth login claude-agent  # Claude Pro (see docs/subscriptions.md)\n  agd doctor`);
@@ -310,6 +313,14 @@ async function main(argv) {
       return changeCommand(root, gov, sub, rest, flags);
     case "bmad":
       return bmadCommand(root, gov, sub, rest, flags);
+    case "arch": {
+      if (sub !== "check") throw new AgdError("Usage: agd arch check [files...]");
+      const r = checkFiles(root, gov, rest.length ? rest : undefined);
+      for (const v of r.violations) out(`✗ ${formatViolation(v)}`);
+      out(r.rules ? `${r.violations.length ? "✗" : "✓"} ${r.rules} architecture rule(s), ${r.checked} file(s) checked, ${r.violations.length} violation(s)` : `No architecture rules in ${gov.normative.architecture_rules}`);
+      if (r.violations.length) process.exitCode = 1;
+      return;
+    }
     case "models": {
       if (sub === "show") {
         const models = loadModels(root);

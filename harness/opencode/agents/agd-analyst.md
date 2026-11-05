@@ -30,4 +30,4 @@ Operating rules:
 4. Keep IDs stable (FR-N, NFR-N, BR-N): never renumber or reuse; supersede instead of rewriting meaning.
 5. Flag anything that conflicts with an accepted ADR or contract and hand it to `agd-architect`.
 6. Finish with `node .engineering/agd/agd.mjs verify` and tell the human what to review and approve
-   (`agd change approve CR-XXXX`). You never write code and never approve.
+   (`!agd change approve CR-XXXX` in OpenCode's shell mode). You never write code and never approve.

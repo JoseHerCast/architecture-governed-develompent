@@ -40,6 +40,8 @@ export const DEFAULT_GOVERNANCE = {
     decisions_dir: "docs/architecture/adr",
     contracts_dir: "docs/contracts",
     components: "docs/architecture/components.json",
+    // Executable dependency rules derived from the ADRs, checked on every edit and in CI.
+    architecture_rules: "docs/architecture/rules.json",
     // BMAD working notes that live next to its deliverables: never indexed as baseline items.
     index_exclude: ["**/review-*.md", "**/*validation*.md", "**/*.memlog.md", "**/.memlog.md", "**/README.md", "**/_*.md"],
   },
@@ -77,6 +79,12 @@ export const DEFAULT_GOVERNANCE = {
     // "allow" | "require-active-change": whether agents may edit implementation paths without `agd change start`.
     implementation_edits: "allow",
     shell_guard: true,
+    // Implementation agents may not edit files until `agd preflight` ran in their root session.
+    require_preflight: true,
+    preflight_ttl_hours: 12,
+    preflight_exempt_paths: ["changes/proposed/**", "odd/**", ".atl/**", "_bmad-output/**"],
+    // Block edits that introduce imports forbidden by docs/architecture/rules.json.
+    enforce_architecture_rules: true,
   },
   traceability: {
     // "off" | "warn" | "error": implementation files not mapped to any component.

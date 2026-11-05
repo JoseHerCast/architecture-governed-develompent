@@ -7,13 +7,19 @@
 //    the BMAD skills they run); implementation agents (Gentle AI ODD) are denied edits and shell writes there.
 //    Human-only paths (approvals, governance config, gates) are denied to every agent.
 //
-// Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before",
-// session "context" / "model.request", permission "evaluate".
-import { appendFileSync, mkdirSync } from "node:fs";
+// 3. Mandatory preflight: implementation agents cannot edit files until `agd preflight` ran in their root
+//    session (subagents inherit their parent's preflight).
+// 4. Executable architecture rules (docs/architecture/rules.json): edits that add forbidden imports are blocked.
+//
+// Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before"/"execute.after",
+// session "context" / "model.request", permission "evaluate", session.get (parentID).
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_GOVERNANCE, DEFAULT_MODELS, PATHS, loadGovernance, loadModels } from "../../.engineering/agd/lib/config.mjs";
 import { discoverAgentIds } from "../../.engineering/agd/lib/agents.mjs";
+import { checkContent, formatViolation, languageOf, loadRules } from "../../.engineering/agd/lib/archrules.mjs";
+import { matchAny } from "../../.engineering/agd/lib/glob.mjs";
 import { activeChange } from "../../.engineering/agd/lib/changes.mjs";
 import {
   agentRule,
@@ -22,10 +28,12 @@ import {
   evaluateEdit,
   evaluateShell,
   formatModelRef,
+  isDesignAgent,
   isEditAction,
   isShellAction,
   modelMatches,
   parseModelRef,
+  runsPreflight,
   shouldBlock,
 } from "../../.engineering/agd/lib/policy.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
@@ -170,9 +178,98 @@ export default {
       }),
     );
 
+    // --- Preflight tracking (per root session, persisted so restarts keep it) -------------------------
+    const preflightFile = path.join(root, PATHS.local, "preflight.json");
+    const parents = new Map();
+    const rootSession = async (sessionID) => {
+      let sid = sessionID;
+      for (let depth = 0; sid && depth < 10; depth++) {
+        if (!parents.has(sid)) {
+          let parent = null;
+          try {
+            parent = (await ctx.session.get({ sessionID: sid }))?.parentID ?? null;
+          } catch {
+            parent = null;
+          }
+          parents.set(sid, parent);
+        }
+        const parent = parents.get(sid);
+        if (!parent) return sid;
+        sid = parent;
+      }
+      return sid;
+    };
+    const readPreflight = () => {
+      try {
+        return JSON.parse(readFileSync(preflightFile, "utf8"));
+      } catch {
+        return { sessions: {} };
+      }
+    };
+    const preflightDone = (sid, g) => {
+      const entry = readPreflight().sessions?.[sid];
+      if (!entry) return false;
+      const ttl = (g.runtime?.preflight_ttl_hours ?? 12) * 3600e3;
+      return Date.now() - Date.parse(entry.at) < ttl;
+    };
+    registrations.push(
+      await ctx.tool.hook("execute.after", async (call) => {
+        if (call.tool !== "shell" || call.status !== "completed") return;
+        const command = typeof call.input === "object" ? call.input?.command : null;
+        if (!command || !runsPreflight(command)) return;
+        const sid = await rootSession(call.sessionID);
+        const data = readPreflight();
+        data.sessions = { ...(data.sessions ?? {}), [sid]: { at: nowIso(), agent: call.agent, command: command.slice(0, 300) } };
+        try {
+          mkdirSync(path.join(root, PATHS.local), { recursive: true });
+          writeFileSync(preflightFile, JSON.stringify(data, null, 2));
+        } catch {
+          // best effort
+        }
+        log(PATHS.governanceLog, { event: "preflight", agent: call.agent, session: sid });
+      }),
+    );
+
+    // --- Executable architecture rules: block the edit before it happens -----------------------------
+    registrations.push(
+      await ctx.tool.hook("execute.before", (call) => {
+        if (!["write", "edit"].includes(call.tool) || !call.input || typeof call.input !== "object") return;
+        const g = gov();
+        if (g.runtime?.enforce_architecture_rules === false) return;
+        const rel = relPath(root, String(call.input.path ?? call.input.filePath ?? ""));
+        if (!rel || !languageOf(rel)) return;
+        let doc;
+        try {
+          doc = loadRules(root, g);
+        } catch {
+          return;
+        }
+        if (!doc.rules.length) return;
+        let content = null;
+        if (call.tool === "write") content = String(call.input.content ?? "");
+        else {
+          try {
+            const current = readFileSync(path.join(root, rel), "utf8");
+            const { oldString, newString, replaceAll } = call.input;
+            content = replaceAll ? current.split(oldString).join(newString) : current.replace(oldString, () => newString);
+          } catch {
+            return;
+          }
+        }
+        const violations = checkContent(root, doc, rel, content);
+        if (!violations.length) return;
+        log(PATHS.governanceLog, { event: "denied", code: "AGD_ARCHITECTURE_VIOLATION", agent: call.agent, tool: call.tool, file: rel, rules: violations.map((v) => v.rule), session: call.sessionID });
+        throw new Error(
+          `AGD_ARCHITECTURE_VIOLATION: this edit breaks the approved architecture:\n` +
+            violations.map((v) => `- ${formatViolation(v)}`).join("\n") +
+            `\nRespect the architecture (use the port/interface it defines). If the design itself must change, stop and open a change request for a design agent.`,
+        );
+      }),
+    );
+
     // --- 2. Governance over file edits and shell commands --------------------------------------------
     registrations.push(
-      await ctx.permission.hook("evaluate", (request) => {
+      await ctx.permission.hook("evaluate", async (request) => {
         if (request.effect === "deny") return;
         const g = gov();
         const active = activeChange(root);
@@ -180,10 +277,25 @@ export default {
         let decision = null;
         if (isEditAction(request.action)) {
           for (const resource of request.resources ?? []) {
-            const d = evaluateEdit(g, relPath(root, resource), state);
+            const rel = relPath(root, resource);
+            const d = evaluateEdit(g, rel, state);
             if (d.effect === "deny") {
               decision = d;
               break;
+            }
+            // Mandatory preflight: implementation agents read the baseline before touching files.
+            if (rel !== null && g.runtime?.require_preflight !== false && !isDesignAgent(g, request.agent) && !matchAny(rel, g.runtime?.preflight_exempt_paths ?? [])) {
+              const sid = await rootSession(request.sessionID);
+              if (!preflightDone(sid, g)) {
+                decision = {
+                  code: "AGD_PREFLIGHT_REQUIRED",
+                  message:
+                    `AGD: no preflight in this session. Before editing, consult the approved baseline: ` +
+                    `node ${PATHS.vendoredCli} preflight "<the task in one sentence>" --paths <files you will touch> ` +
+                    `(skill engineering-preflight), read the governing items with "agd context", then retry.`,
+                };
+                break;
+              }
             }
           }
         } else if (isShellAction(request.action)) {

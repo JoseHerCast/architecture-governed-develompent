@@ -312,6 +312,21 @@ export function doctorStack(stack) {
   return checks;
 }
 
+/** Put an `agd` launcher next to the installed binaries so `!agd …` works in OpenCode's shell mode. */
+export function writeLauncher(binDir, harness) {
+  ensureDir(binDir);
+  const cli = path.join(harness, "tools", "agd", "agd.mjs");
+  if (IS_WIN) {
+    const file = path.join(binDir, "agd.cmd");
+    writeFileSync(file, `@echo off\r\nnode "${cli}" %*\r\n`);
+    return file;
+  }
+  const file = path.join(binDir, "agd");
+  writeFileSync(file, `#!/usr/bin/env sh\n# agd launcher written by agd install (harness: ${harness})\nexec node "${cli}" "$@"\n`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
 export function opencodeDebugAgents(root = process.cwd()) {
   // With Gentle AI installed each agent carries hundreds of permission rules: the JSON is several MB.
   // `opencode` resolves the project from $PWD, so pin it to the project root.

@@ -27,6 +27,8 @@ con binarios reales descargados por el propio instalador.
 | Claude Pro vía `claude-agent` | ⚠️ con reserva | la integración existe y resuelve; ver [subscriptions.md](subscriptions.md) |
 | Langfuse plugin 0.7.0 | ⚠️ no verificado aquí | requiere Langfuse ≥ 4.59.0 ([langfuse.md](langfuse.md)) |
 | BMAD 6.12.4 en un proyecto gobernado | ✅ verificado | instalación no interactiva vía `agd init`, poda a 18 skills; sus resolvers confirman `planning_artifacts = docs/design`, rutas fijas y `persistent_facts`; `AGENTS.md` intacto; actualización a 6.12.3 y rollback |
+| Preflight obligatorio y reglas de arquitectura | ✅ verificado | prueba de host: `build` sin preflight no puede editar; un preflight del agente principal habilita a su subagente; una escritura que viola `AR-1` se bloquea antes de escribirse |
+| Comandos `/` y modo shell `!` | ✅ verificado | OpenCode 2.2.5 carga `.opencode/commands/*.md`; un comando con `agent:` es atendido por ese agente con `$ARGUMENTS`; el shell de sesión (modo `!`) ejecuta `agd change approve` sin pasar por los permisos de los agentes |
 | Separación diseño / implementación | ✅ verificado | OpenCode 2.2.5 + Gentle AI 4.3.1: última regla sobre `docs/**` = `allow` en `agd-analyst`/`agd-architect`, `deny` en revisor y agentes de Gentle AI; prueba de host: el arquitecto escribe el PRD y no código, el worker escribe código y no el PRD (ni por shell) |
 | `agd update` | ✅ verificado | Engram 3.6.2 ⇄ 3.6.1, OpenCode + SDK 2.2.5 ⇄ 2.2.4 (con `gentle-ai sync`), BMAD 6.12.4 ⇄ 6.12.3, `--locked`, bloqueo de versión mayor |
 
@@ -67,6 +69,13 @@ Todos reproducidos contra OpenCode 2.2.5 salvo que se indique lo contrario.
     `_bmad/custom/*.toml`, que el instalador nunca toca.
 17. **No se puede sobrescribir un binario en ejecución en Linux** (`ETXTBSY`, p. ej. el servidor de Engram). → el instalador
     reemplaza de forma atómica (renombrado).
+
+18. **El modo shell `!` de OpenCode ejecuta comandos del usuario sin pasar por los permisos de agentes**, y la contraseña del
+    servidor no se expone al entorno de los comandos. → las aprobaciones humanas se hacen con `!agd …`; el guard niega a los
+    agentes la API de shell de sesión y los comandos humanos escondidos en otros comandos.
+19. **`ctx.session.get({ sessionID })` devuelve `parentID`** para sesiones de subagentes → el preflight se registra por sesión raíz.
+20. **Lanzar un error en `tool.execute.before` cancela la herramienta** con ese mensaje para el agente → bloqueo de ediciones
+    que violan reglas de arquitectura antes de escribir.
 
 ## Política de versiones
 

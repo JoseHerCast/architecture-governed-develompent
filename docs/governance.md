@@ -65,7 +65,9 @@ concurrencia (si el original cambió, exige `agd change rebase`).
 |---|---|---|
 | Política + skills | instrucciones inyectadas a todos los agentes, `AGENTS.md`, skills `engineering-*`, overrides de BMAD | Implementar sin preflight; leer historial como verdad; renumerar IDs |
 | Permisos nativos de OpenCode | `.opencode/opencode.jsonc` (deny `docs/**` global) + allow solo en los agentes de diseño | Que un agente de implementación edite `docs/`; que cualquiera toque aprobaciones o `.engineering/` |
-| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente |
+| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando |
+| Preflight obligatorio | plugin | Que un agente de implementación edite archivos sin haber consultado el baseline en su sesión |
+| Reglas de arquitectura | plugin + CI (`docs/architecture/rules.json`) | Ediciones que introducen dependencias prohibidas por un ADR (bloqueo al editar, error en `agd verify`) |
 | Gate de CI | `engineering-gates.yml` | Cambios en `docs/` sin un CR aprobado en el mismo PR; ediciones posteriores a la aprobación (huella SHA-256); código no trivial sin un CR aprobado **antes** en la rama base |
 | CODEOWNERS + branch protection | GitHub | Que alguien (o un agente con tus credenciales) integre cambios de diseño sin revisión humana |
 
@@ -79,6 +81,36 @@ La garantía dura está en Git. Configura en GitHub, para `main`: *Require a pul
 - **Implementación:** más de 40 líneas en rutas de implementación exigen `Change-Request: CR-XXXX` (commit o descripción
   del PR, o rama `cr/CR-XXXX-…`) de un CR que ya estuviera aprobado en la rama base: el diseño se integra antes que el código.
 - Todo es configurable en `.engineering/governance.json` (`design_agents`, `normative_paths`, `implementation_paths`, umbrales).
+
+## Reglas de arquitectura ejecutables
+
+```json
+{
+  "python_roots": ["src", "."],
+  "rules": [
+    {
+      "id": "AR-1", "adr": "ADR-0002",
+      "description": "El núcleo de detección no depende de adaptadores ni de infraestructura",
+      "from": ["src/core/**"],
+      "forbid_paths": ["src/adapters/**"],
+      "forbid_modules": ["sqlalchemy*", "httpx*"],
+      "except": ["src/core/legacy_loader.py"]
+    }
+  ]
+}
+```
+
+- Lenguajes: Python (absolutos y relativos), TypeScript/JavaScript (`import`, `export … from`, `require`, `import()`),
+  Go (resuelve el módulo de `go.mod`), Java/Kotlin y C# (por nombre de paquete o namespace, vía `forbid_modules`).
+- `except` es deuda conocida y explícita para código existente; el código nuevo cumple la regla desde el primer día.
+- Las escribe `agd-architect` dentro de un CR (son parte del baseline). `agd verify` valida que cada regla apunte a un ADR vigente.
+- `agd context --paths src/core/x.py` muestra a los agentes las reglas que aplican a ese archivo antes de editarlo.
+
+## Preflight obligatorio
+
+`runtime.require_preflight` (activado por defecto): ningún agente de implementación puede editar archivos hasta que se
+ejecutó `agd preflight` en su sesión raíz; los subagentes lo heredan. Vigencia: `preflight_ttl_hours` (12 h). Exentos:
+los agentes de diseño y `changes/proposed/**`, `odd/**`, `.atl/**`, `_bmad-output/**`.
 
 ## Runtime estricto (opcional)
 

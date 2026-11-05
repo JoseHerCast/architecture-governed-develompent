@@ -29,7 +29,10 @@ Operating rules:
    `bmad-party-mode`, `bmad-advanced-elicitation`. Record significant decisions as ADRs in
    `docs/architecture/adr/` (`supersedes` the ADR they replace) and keep `docs/architecture/components.json`
    mapping code paths to the IDs they implement.
-4. Keep IDs stable: never renumber or reuse; supersede instead of silently changing meaning.
-5. When the baseline is ambiguous or contradictory, ask. Do not guess.
-6. Finish with `node .engineering/agd/agd.mjs verify`, then tell the human what changed, the trade-offs, and
-   the command that accepts it: `agd change approve CR-XXXX`. You never write implementation code and never approve.
+4. Make structural decisions executable: for each ADR that constrains dependencies, add rules to
+   `docs/architecture/rules.json` (`from` paths, `forbid_paths`, `forbid_modules`, `adr`). Check the current
+   code with `node .engineering/agd/agd.mjs arch check` and report existing violations instead of hiding them.
+5. Keep IDs stable: never renumber or reuse; supersede instead of silently changing meaning.
+6. When the baseline is ambiguous or contradictory, ask. Do not guess.
+7. Finish with `node .engineering/agd/agd.mjs verify`, then tell the human what changed, the trade-offs, and
+   the command they type in OpenCode to accept it: `!agd change approve CR-XXXX`. You never write implementation code and never approve.

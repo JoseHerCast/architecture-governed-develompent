@@ -1,6 +1,6 @@
 // Exercises the guard plugin with a fake OpenCode context (the host test covers the real runtime).
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,7 +21,10 @@ async function setup(mode) {
     }),
   );
   const hooks = {};
+  const on = (key, cb) => ((hooks[key] ??= []).push(cb), { dispose() {} });
   const agents = new Map([["build", {}], ["title", {}]]);
+  // Session tree: orchestrator session "root" delegates to child session "child".
+  const parents = { child: "root", grandchild: "child" };
   const ctx = {
     location: { directory: root },
     agent: {
@@ -30,9 +33,9 @@ async function setup(mode) {
         return { dispose() {} };
       },
     },
-    tool: { hook: async (name, cb) => ((hooks[`tool.${name}`] = cb), { dispose() {} }) },
-    session: { hook: async (name, cb) => ((hooks[`session.${name}`] = cb), { dispose() {} }) },
-    permission: { hook: async (name, cb) => ((hooks[`permission.${name}`] = cb), { dispose() {} }) },
+    tool: { hook: async (name, cb) => on(`tool.${name}`, cb) },
+    session: { hook: async (name, cb) => on(`session.${name}`, cb), get: async ({ sessionID }) => ({ id: sessionID, parentID: parents[sessionID] }) },
+    permission: { hook: async (name, cb) => on(`permission.${name}`, cb) },
   };
   // Gentle AI defines its agents in the global OpenCode config.
   const home = mkdtempSync(path.join(os.tmpdir(), "agd-home-"));
@@ -42,7 +45,11 @@ async function setup(mode) {
   await plugin.setup(ctx);
   delete process.env.OPENCODE_CONFIG_DIR;
   const log = (f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
-  return { root, hooks, agents, log };
+  const fire = async (key, payload) => {
+    for (const cb of hooks[key] ?? []) await cb(payload);
+    return payload;
+  };
+  return { root, hooks, fire, agents, log };
 }
 
 test("transform assigns role models only to agents that exist", async () => {
@@ -56,15 +63,15 @@ test("transform assigns role models only to agents that exist", async () => {
 });
 
 test("subagent model overrides are corrected; compliant ones are kept", async () => {
-  const { hooks, log } = await setup("correct");
+  const { fire, log } = await setup("correct");
   const call = { tool: "subagent", agent: "gentle-orchestrator", sessionID: "s", input: { agent: "gentle-ai-worker", model: "openai/gpt-6.1-sol" } };
-  await hooks["tool.execute.before"](call);
+  await fire("tool.execute.before", call);
   assert.equal(call.input.model, "opencode-go/glm-5.3-flash");
   const ok = { tool: "subagent", agent: "x", input: { agent: "gentle-ai-worker", model: "opencode-go/glm-5.3-flash" } };
-  await hooks["tool.execute.before"](ok);
+  await fire("tool.execute.before", ok);
   assert.equal(ok.input.model, "opencode-go/glm-5.3-flash");
   const missing = { tool: "subagent", agent: "x", input: { agent: "gentle-ai-worker" } };
-  await hooks["tool.execute.before"](missing);
+  await fire("tool.execute.before", missing);
   assert.equal(missing.input.model, "opencode-go/glm-5.3-flash", "explicit model pinned when absent");
   const corrected = log(".engineering/local/routing.jsonl").filter((e) => e.event === "subagent.corrected");
   assert.equal(corrected[0].requested, "openai/gpt-6.1-sol");
@@ -73,34 +80,75 @@ test("subagent model overrides are corrected; compliant ones are kept", async ()
 test("observe mode never changes anything; enforce mode blocks violations", async () => {
   const observe = await setup("observe");
   const call = { tool: "subagent", input: { agent: "gentle-ai-worker", model: "openai/gpt-6.1-sol" } };
-  await observe.hooks["tool.execute.before"](call);
+  await observe.fire("tool.execute.before", call);
   assert.equal(call.input.model, "openai/gpt-6.1-sol");
   assert.equal(observe.agents.get("agd-architect"), undefined);
 
   const enforce = await setup("enforce");
   const sol = { id: "gpt-6.1-sol", providerID: "openai" };
-  assert.throws(() => enforce.hooks["session.context"]({ agent: "gentle-ai-worker", model: sol, sessionID: "s" }), /AGD_MODEL_POLICY_VIOLATION/);
-  assert.doesNotThrow(() => enforce.hooks["session.context"]({ agent: "gentle-ai-worker", model: { id: "glm-5.3-flash", providerID: "opencode-go" } }));
-  assert.doesNotThrow(() => enforce.hooks["session.context"]({ agent: "build", model: sol }), "unmapped agents observed by default");
-  enforce.hooks["session.model.request"]({ agent: "gentle-ai-worker", model: sol, kind: "primary", sessionID: "s" });
+  await assert.rejects(enforce.fire("session.context", { agent: "gentle-ai-worker", model: sol, sessionID: "s" }), /AGD_MODEL_POLICY_VIOLATION/);
+  await enforce.fire("session.context", { agent: "gentle-ai-worker", model: { id: "glm-5.3-flash", providerID: "opencode-go" } });
+  await enforce.fire("session.context", { agent: "build", model: sol }); // unmapped agents observed by default
+  await enforce.fire("session.model.request", { agent: "gentle-ai-worker", model: sol, kind: "primary", sessionID: "s" });
   const events = enforce.log(".engineering/local/routing.jsonl").filter((e) => e.event === "model.request");
   assert.ok(events.some((e) => e.blocked && e.status === "violation"));
 });
 
-test("permission hook denies normative and human-only edits and shell writes", async () => {
-  const { root, hooks, log } = await setup("correct");
-  const ask = (action, resources) => {
-    const req = { action, resources, effect: "allow", agent: "gentle-ai-worker", sessionID: "s" };
-    hooks["permission.evaluate"](req);
-    return req;
-  };
-  assert.equal(ask("edit", ["docs/product/requirements.md"]).effect, "deny");
-  assert.equal(ask("edit", [path.join(root, "changes/approved/CR-0001-x/change.md")]).effect, "deny", "absolute paths are normalized");
-  assert.equal(ask("edit", ["src/app.py"]).effect, "allow");
-  assert.equal(ask("edit", ["changes/proposed/CR-0001-x/drafts/docs/product/requirements.md"]).effect, "allow");
-  assert.equal(ask("shell", ["echo x > docs/architecture/x.md"]).effect, "deny");
-  assert.equal(ask("shell", ["npm test"]).effect, "allow");
-  const denied = ask("shell", ["node .engineering/agd/agd.mjs change approve CR-0001"]);
-  assert.match(denied.message, /human-only command/);
-  assert.equal(log(".engineering/local/governance.jsonl").length, 4);
+const ask = (fire, action, resources, { agent = "gentle-ai-worker", sessionID = "child" } = {}) =>
+  fire("permission.evaluate", { action, resources, effect: "allow", agent, sessionID });
+
+const preflight = (fire, sessionID = "root") =>
+  fire("tool.execute.after", { tool: "shell", status: "completed", agent: "gentle-orchestrator", sessionID, input: { command: 'node .engineering/agd/agd.mjs preflight "fix triage" --paths src/app.py' } });
+
+test("permission hook: baseline closed to implementation, human-only closed to all, shell guarded", async () => {
+  const { root, fire, log } = await setup("correct");
+  await preflight(fire);
+  assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"])).effect, "deny");
+  assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"], { agent: "agd-architect" })).effect, "allow", "design agents edit the baseline");
+  assert.equal((await ask(fire, "edit", [path.join(root, "changes/approved/CR-0001-x/change.md")], { agent: "agd-architect" })).effect, "deny", "absolute paths are normalized");
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "allow");
+  assert.equal((await ask(fire, "edit", ["changes/proposed/CR-0001-x/change.md"])).effect, "allow");
+  assert.equal((await ask(fire, "shell", ["echo x > docs/architecture/x.md"])).effect, "deny");
+  assert.equal((await ask(fire, "shell", ["npm test"])).effect, "allow");
+  const denied = await ask(fire, "shell", ["node .engineering/agd/agd.mjs change approve CR-0001"]);
+  assert.match(denied.message, /human-only/);
+  assert.equal(log(".engineering/local/governance.jsonl").filter((e) => e.event === "denied").length, 4);
+});
+
+test("mandatory preflight: implementation edits wait for a preflight in the root session", async () => {
+  const { root, fire, log } = await setup("correct");
+  const before = await ask(fire, "edit", ["src/app.py"], { sessionID: "grandchild" });
+  assert.equal(before.effect, "deny");
+  assert.match(before.message, /no preflight in this session/);
+  assert.equal((await ask(fire, "edit", ["changes/proposed/CR-0002-x/change.md"], { sessionID: "grandchild" })).effect, "allow", "exempt paths");
+  assert.equal((await ask(fire, "edit", ["docs/design/epics.md"], { agent: "agd-analyst", sessionID: "other" })).effect, "allow", "design agents are exempt");
+  await fire("tool.execute.after", { tool: "shell", status: "completed", sessionID: "root", input: { command: "echo preflight" } });
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "deny", "only a real agd preflight counts");
+  await preflight(fire, "child"); // run by a subagent: recorded for the root session
+  assert.equal((await ask(fire, "edit", ["src/app.py"], { sessionID: "grandchild" })).effect, "allow", "subagents inherit the root session's preflight");
+  assert.equal((await ask(fire, "edit", ["src/app.py"], { sessionID: "unrelated" })).effect, "deny", "other sessions still need their own");
+  const state = JSON.parse(readFileSync(path.join(root, ".engineering/local/preflight.json"), "utf8"));
+  assert.ok(state.sessions.root);
+  assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "preflight" && e.session === "root"));
+});
+
+test("architecture rules block edits that add forbidden imports", async () => {
+  const { root, fire, log } = await setup("correct");
+  writeFileSync(
+    path.join(root, "docs/architecture/rules.json"),
+    JSON.stringify({ rules: [{ id: "AR-1", adr: "ADR-0001", description: "Core is pure", from: ["src/core/**"], forbid_paths: ["src/adapters/**"], forbid_modules: ["sqlalchemy*"] }] }),
+  );
+  await assert.rejects(
+    fire("tool.execute.before", { tool: "write", agent: "gentle-ai-worker", sessionID: "child", input: { path: "src/core/triage.py", content: "from src.adapters.db import Repo\n" } }),
+    /AGD_ARCHITECTURE_VIOLATION[\s\S]*AR-1[\s\S]*ADR-0001/,
+  );
+  await fire("tool.execute.before", { tool: "write", agent: "gentle-ai-worker", input: { path: "src/core/triage.py", content: "from .ports import Repo\n" } });
+  mkdirSync(path.join(root, "src/core"), { recursive: true });
+  writeFileSync(path.join(root, "src/core/triage.py"), "from .ports import Repo\n");
+  await assert.rejects(
+    fire("tool.execute.before", { tool: "edit", agent: "gentle-ai-worker", input: { path: "src/core/triage.py", oldString: "from .ports import Repo", newString: "import sqlalchemy" } }),
+    /sqlalchemy/,
+  );
+  await fire("tool.execute.before", { tool: "write", agent: "gentle-ai-worker", input: { path: "src/adapters/db.py", content: "import sqlalchemy\n" } });
+  assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.code === "AGD_ARCHITECTURE_VIOLATION"));
 });

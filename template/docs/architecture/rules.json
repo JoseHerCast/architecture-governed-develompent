@@ -1,0 +1,5 @@
+{
+  "_comment": "Normative, executable architecture rules: one or more per structural ADR. Checked on every agent edit (the edit is blocked) and in CI (agd verify / agd arch check). Written by agd-architect inside a change request. Example: { \"id\": \"AR-1\", \"adr\": \"ADR-0002\", \"description\": \"The domain core never depends on adapters or infrastructure libraries\", \"from\": [\"src/core/**\"], \"forbid_paths\": [\"src/adapters/**\"], \"forbid_modules\": [\"sqlalchemy*\", \"httpx*\"] }",
+  "python_roots": ["src", "."],
+  "rules": []
+}
