@@ -1,0 +1,183 @@
+{
+  "$comment": "MANAGED BY agd. Catálogo estándar de documentación ('happy path'). El TAMAÑO decide el nivel (1 = todo proyecto; 2 = en crecimiento; 3 = escala o crítico declarado). El RIESGO no sube el nivel: sus señales ('triggers') vuelven obligatorio solo el documento que lo cubre (desde 'triggers_min_level'). Ajustes por proyecto en .engineering/governance.json → documentation.",
+  "schema_version": 1,
+  "levels": {
+    "1": { "name": "Esencial", "summary": "Todo proyecto: qué se construye, para quién, cómo está armado y por qué." },
+    "2": { "name": "En crecimiento", "summary": "Varias personas o módulos, más requisitos: reglas, calidad medible, historias, pruebas y reglas de arquitectura." },
+    "3": { "name": "Escala o crítico", "summary": "Mucho código, equipo grande o datos sensibles: operación, seguridad profunda, capacidad y continuidad." }
+  },
+  "thresholds": {
+    "level2": { "impl_loc": 3000, "impl_files": 40, "contributors": 3, "components": 4, "requirements": 15 },
+    "level3": { "impl_loc": 25000, "impl_files": 300, "contributors": 8, "components": 10, "requirements": 60 }
+  },
+  "documents": [
+    {
+      "key": "brief", "level": 1, "owner": "agd-analyst",
+      "title": "Visión / brief de producto",
+      "purpose": "Problema, usuarios, objetivos y no-objetivos. Evita construir lo que nadie pidió.",
+      "present": { "any_paths": ["docs/design/brief/**", "docs/product/vision.md", "docs/product/brief.md"], "min_chars": 300 },
+      "create": { "bmad": "bmad-product-brief", "template": "vision.md", "path": "docs/product/vision.md" }
+    },
+    {
+      "key": "requirements", "level": 1, "owner": "agd-analyst",
+      "title": "Requisitos funcionales con criterios de aceptación (FR)",
+      "purpose": "Qué debe hacer el sistema, verificable. Es el contrato con la implementación.",
+      "present": { "ids": { "prefix": "FR", "min": 1 } },
+      "create": { "bmad": "bmad-prd", "template": "requirements.md", "path": "docs/product/requirements.md" }
+    },
+    {
+      "key": "architecture", "level": 1, "owner": "agd-architect",
+      "title": "Arquitectura: contexto y bloques principales",
+      "purpose": "Límites del sistema, módulos, dependencias permitidas y dónde vive cada responsabilidad.",
+      "present": { "any_paths": ["docs/design/architecture/**", "docs/architecture/architecture.md"], "min_chars": 400 },
+      "create": { "bmad": "bmad-architecture", "template": "architecture.md", "path": "docs/architecture/architecture.md" }
+    },
+    {
+      "key": "decisions", "level": 1, "owner": "agd-architect",
+      "title": "Decisiones de arquitectura (ADR)",
+      "purpose": "Por qué se eligió cada cosa importante; evita rediscutir y deshacer decisiones.",
+      "present": { "ids": { "prefix": "ADR", "min": 2 } },
+      "create": { "agd": "agd change adr <CR> \"<decisión>\"" }
+    },
+    {
+      "key": "components", "level": 1, "owner": "agd-architect", "requires_signal": "has_code",
+      "title": "Mapa de componentes (código → requisitos y decisiones)",
+      "purpose": "Permite a los agentes cargar solo lo que gobierna el archivo que tocan.",
+      "present": { "components_min": 1 },
+      "create": { "path": "docs/architecture/components.json" }
+    },
+    {
+      "key": "readme", "level": 1, "owner": "agd-architect", "requires_signal": "has_code",
+      "title": "README: cómo ejecutar, probar y desplegar",
+      "purpose": "Que cualquier persona (o agente) pueda arrancar el proyecto sin preguntar.",
+      "present": { "any_paths": ["README.md"], "min_chars": 300 },
+      "create": { "template": "readme.md", "path": "README.md" }
+    },
+    {
+      "key": "ux", "level": null, "triggers": ["has_ui"], "owner": "agd-analyst",
+      "title": "UX: experiencia y diseño de interfaz",
+      "purpose": "Flujos de usuario, estados y comportamiento de la interfaz antes de codificarla.",
+      "present": { "any_paths": ["docs/design/ux/**", "docs/product/ux.md"], "min_chars": 300 },
+      "create": { "bmad": "bmad-ux", "template": "ux.md", "path": "docs/product/ux.md" }
+    },
+    {
+      "key": "contracts", "level": 2, "triggers": ["has_api", "has_events"], "owner": "agd-architect",
+      "title": "Contratos: APIs, eventos y puertos",
+      "purpose": "Interfaces estables entre componentes y con terceros; cambios incompatibles visibles.",
+      "present": { "any_paths": ["docs/contracts/**"], "exclude": ["docs/contracts/README.md"], "min_files": 1 },
+      "create": { "template": "contract.md", "path": "docs/contracts/api.md" }
+    },
+    {
+      "key": "data-model", "level": 2, "triggers": ["has_database"], "owner": "agd-architect",
+      "title": "Modelo de datos",
+      "purpose": "Entidades, relaciones, dueño de cada dato, invariantes y estrategia de migraciones.",
+      "present": { "any_paths": ["docs/architecture/data-model.md"], "min_chars": 300 },
+      "create": { "template": "data-model.md", "path": "docs/architecture/data-model.md" }
+    },
+    {
+      "key": "security", "level": 2, "triggers": ["has_auth", "has_pii"], "owner": "agd-architect",
+      "title": "Seguridad: autenticación, autorización y amenazas principales",
+      "purpose": "Quién puede hacer qué, fronteras de confianza, secretos y controles mínimos.",
+      "present": { "any_paths": ["docs/architecture/security.md"], "min_chars": 300 },
+      "create": { "template": "security.md", "path": "docs/architecture/security.md" }
+    },
+    {
+      "key": "data-governance", "level": 3, "triggers": ["has_pii"], "owner": "agd-analyst",
+      "title": "Gobierno de datos y privacidad",
+      "purpose": "Clasificación de datos personales, base legal, retención, borrado y acceso.",
+      "present": { "any_paths": ["docs/product/data-governance.md"], "min_chars": 300 },
+      "create": { "template": "data-governance.md", "path": "docs/product/data-governance.md" }
+    },
+    {
+      "key": "business-rules", "level": 2, "triggers": ["many_requirements"], "owner": "agd-analyst",
+      "title": "Reglas de negocio (BR)",
+      "purpose": "Políticas del dominio con su porqué; evita que cada agente las reinvente en el código.",
+      "present": { "ids": { "prefix": "BR", "min": 1 } },
+      "create": { "path": "docs/product/business-rules.md" }
+    },
+    {
+      "key": "nfr", "level": 2, "owner": "agd-analyst",
+      "title": "Requisitos no funcionales medibles (NFR)",
+      "purpose": "Rendimiento, disponibilidad, seguridad y costo con números verificables.",
+      "present": { "ids": { "prefix": "NFR", "min": 1 } },
+      "create": { "bmad": "bmad-prd", "template": "non-functional.md", "path": "docs/product/non-functional.md" }
+    },
+    {
+      "key": "stories", "level": 2, "owner": "agd-analyst",
+      "title": "Épicas e historias de usuario",
+      "purpose": "Trabajo entregable por partes, trazado a los requisitos.",
+      "present": { "any_paths": ["docs/design/epics.md", "docs/product/stories.md"], "min_chars": 300 },
+      "create": { "bmad": "bmad-create-epics-and-stories", "template": "stories.md", "path": "docs/product/stories.md" }
+    },
+    {
+      "key": "glossary", "level": 2, "owner": "agd-analyst",
+      "title": "Glosario del dominio",
+      "purpose": "Un solo significado por término; reduce malentendidos entre personas y agentes.",
+      "present": { "any_of": [{ "any_paths": ["docs/product/glossary.md"], "min_chars": 200 }, { "any_paths": ["docs/design/prd/**"], "contains": "^#+\\s*(\\d+\\.\\s*)?(glossary|glosario)\\b", "flags": "im" }] },
+      "create": { "template": "glossary.md", "path": "docs/product/glossary.md" }
+    },
+    {
+      "key": "architecture-rules", "level": 2, "triggers": ["multi_component"], "owner": "agd-architect",
+      "title": "Reglas de arquitectura ejecutables",
+      "purpose": "Las decisiones estructurales se verifican en cada edición y en CI.",
+      "present": { "rules_min": 1 },
+      "create": { "path": "docs/architecture/rules.json" }
+    },
+    {
+      "key": "testing-strategy", "level": 2, "owner": "agd-architect",
+      "title": "Estrategia de pruebas",
+      "purpose": "Qué se prueba en cada nivel, datos de prueba y qué evidencia exige un cambio.",
+      "present": { "any_paths": ["docs/architecture/testing-strategy.md"], "min_chars": 300 },
+      "create": { "template": "testing-strategy.md", "path": "docs/architecture/testing-strategy.md" }
+    },
+    {
+      "key": "runbook", "level": 3, "triggers": ["has_deployment"], "triggers_min_level": 2, "owner": "agd-architect",
+      "title": "Despliegue y operación (runbook)",
+      "purpose": "Cómo se despliega, configura, revierte y diagnostica en producción.",
+      "present": { "any_paths": ["docs/operations/runbook.md"], "min_chars": 300 },
+      "create": { "template": "runbook.md", "path": "docs/operations/runbook.md" }
+    },
+    {
+      "key": "integration-map", "level": 3, "triggers": ["many_integrations"], "triggers_min_level": 2, "owner": "agd-architect",
+      "title": "Mapa de integraciones externas",
+      "purpose": "Cada sistema externo: propósito, contrato, credenciales, límites y qué pasa si falla.",
+      "present": { "any_paths": ["docs/architecture/integrations.md"], "min_chars": 300 },
+      "create": { "template": "integrations.md", "path": "docs/architecture/integrations.md" }
+    },
+    {
+      "key": "observability", "level": 3, "owner": "agd-architect",
+      "title": "Observabilidad y SLOs",
+      "purpose": "Qué se mide, objetivos de servicio, alertas y cómo se investiga un incidente.",
+      "present": { "any_paths": ["docs/operations/observability.md"], "min_chars": 300 },
+      "create": { "template": "observability.md", "path": "docs/operations/observability.md" }
+    },
+    {
+      "key": "threat-model", "level": 3, "triggers": ["exposes_sensitive_data"], "triggers_min_level": 2, "owner": "agd-architect",
+      "title": "Modelo de amenazas (STRIDE)",
+      "purpose": "Amenazas por componente y frontera de confianza, con controles y riesgo residual.",
+      "present": { "any_paths": ["docs/architecture/threat-model.md"], "min_chars": 300 },
+      "create": { "template": "threat-model.md", "path": "docs/architecture/threat-model.md" }
+    },
+    {
+      "key": "capacity", "level": 3, "owner": "agd-architect",
+      "title": "Capacidad y rendimiento",
+      "purpose": "Cargas esperadas, límites medidos, cuellos de botella y plan de escalamiento.",
+      "present": { "any_paths": ["docs/operations/capacity.md"], "min_chars": 300 },
+      "create": { "template": "capacity.md", "path": "docs/operations/capacity.md" }
+    },
+    {
+      "key": "disaster-recovery", "level": 3, "owner": "agd-architect",
+      "title": "Respaldo y recuperación (RPO/RTO)",
+      "purpose": "Qué se respalda, cuánto dato se puede perder, cuánto tarda volver y cómo se prueba.",
+      "present": { "any_paths": ["docs/operations/disaster-recovery.md"], "min_chars": 300 },
+      "create": { "template": "disaster-recovery.md", "path": "docs/operations/disaster-recovery.md" }
+    },
+    {
+      "key": "c4", "level": 3, "owner": "agd-architect",
+      "title": "Modelo C4 como código (Structurizr)",
+      "purpose": "Diagramas de contexto, contenedores y componentes versionados y siempre al día.",
+      "present": { "any_paths": ["docs/architecture/workspace.dsl"], "min_chars": 200 },
+      "create": { "template": "workspace.dsl", "path": "docs/architecture/workspace.dsl" }
+    }
+  ]
+}

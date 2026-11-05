@@ -141,7 +141,9 @@ const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 
-function agentMayRun(args) {
+function agentMayRun(args, design = false) {
+  // `agd docs new` writes into the baseline: design agents only. `agd docs` / `agd docs assess` are read-only.
+  if (args[0] === "docs") return args[1] === "new" ? design : true;
   if (AGD_AGENT_SUBCOMMANDS.has(args[0])) return true;
   if (args[0] === "change") return AGD_AGENT_CHANGE_SUBCOMMANDS.has(args[1]);
   if (args[0] === "bmad") return AGD_AGENT_BMAD_SUBCOMMANDS.has(args[1] ?? "status");
@@ -182,7 +184,7 @@ function segmentIsReadOnly(segment) {
   }
   if (cmd === "find") return !tokens.some((t) => ["-delete", "-exec", "-execdir", "-ok", "-fprint"].includes(t));
   const agd = agdArgs(tokens);
-  if (agd) return agentMayRun(agd);
+  if (agd) return agentMayRun(agd, true); // writes by `docs new` are already restricted to design agents below
   return READ_ONLY_COMMANDS.has(cmd);
 }
 
@@ -230,7 +232,7 @@ export function evaluateShell(gov, command, _ctx = {}) {
   for (const segment of splitShell(command)) {
     const args = agdArgs(tokenize(segment));
     if (args) {
-      if (!agentMayRun(args)) {
+      if (!agentMayRun(args, isDesignAgent(gov, _ctx.agent))) {
         return DENY(
           "AGD_HUMAN_COMMAND",
           `AGD: "agd ${args.slice(0, 2).join(" ")}" is a human-only command (approvals, promotion, installs, updates). Ask the user to run it.`,

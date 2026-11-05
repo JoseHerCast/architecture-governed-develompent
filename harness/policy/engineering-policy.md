@@ -69,7 +69,16 @@ IDs not found in the baseline are **new scope**, never implied scope.
 3. Finish with `node .engineering/agd/agd.mjs verify` and hand over to the human, who accepts the design
    with `agd change approve CR-XXXX` (baseline version bump). Design agents never write implementation code.
 
-## 5. Executable architecture
+## 5. Proportional documentation
+
+`node .engineering/agd/agd.mjs docs` says which documents this project needs now: level 1 essentials for
+every project, level 2 when it grows (size, team, components, requirements), level 3 at scale or when
+declared critical, plus documents required by risk signals (UI → UX, API → contracts, database → data
+model, auth or personal data → security and privacy…). Design agents keep the baseline at its level
+(skill `engineering-docs`); nobody pads it with documents it does not need. When verify reports
+`DOC_LEVEL_UP`, tell the user the project grew and what it now needs.
+
+## 6. Executable architecture
 
 `docs/architecture/rules.json` turns structural ADRs into dependency rules ("files in `src/core/**` must not
 import `src/adapters/**` or module `sqlalchemy*`"). They are checked on **every edit** (an edit that adds a
@@ -77,7 +86,7 @@ forbidden import is blocked with the rule and ADR it breaks) and in CI (`agd ver
 Implementation respects them by using the ports/interfaces the architecture defines; changing a rule is a
 redesign done by `agd-architect`.
 
-## 6. Hard rules (enforced by the guard plugin and CI)
+## 7. Hard rules (enforced by the guard plugin and CI)
 
 - Only design agents may edit `docs/`; the CI rejects baseline changes without an approved change request.
 - No agent touches human-only paths: `changes/approved/**`, `changes/archived/**`, `.engineering/**`,
@@ -88,7 +97,7 @@ redesign done by `agd-architect`.
 - If two baseline sources disagree, or the baseline is silent on something important, stop and report it.
 - Code that implements behavior absent from the baseline is a defect, even if it compiles and passes tests.
 
-## 7. Models
+## 8. Models
 
 Model selection per agent is governed by `.engineering/models.json` and audited by the guard.
 Do not pass a `model` to the `subagent` tool unless the task truly needs a different role;

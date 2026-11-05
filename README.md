@@ -12,7 +12,7 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
 | [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Motor de diseño: escribe el baseline (brief, PRD, UX, arquitectura, historias); sin sus skills de ejecución |
-| **agd** (este repo) | 0.4.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| **agd** (este repo) | 0.5.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
 | Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
@@ -51,14 +51,18 @@ flowchart LR
    que haber consultado el baseline (`agd preflight`): si no, la edición se niega. Y las decisiones de arquitectura son
    ejecutables (`docs/architecture/rules.json`): una edición que introduce un import prohibido (p. ej. el núcleo importando un
    adaptador) se bloquea al momento y el CI la rechaza.
-4. **Specs que no se acumulan ni quedan obsoletas.** Una ubicación fija por documento (BMAD actualiza en su lugar), IDs estables
+4. **Documentación proporcional.** Un catálogo estándar en tres niveles: lo esencial para todo proyecto, lo que conviene
+   cuando crece y lo que exige la escala. Además, documentos específicos que activa el riesgo (API → contratos, base de
+   datos → modelo de datos, datos personales → seguridad y privacidad…). `agd docs` mide el repositorio y dice "con esto
+   basta" o "ya creció, conviene definir X porque Y". → [docs/documentation.md](docs/documentation.md)
+5. **Specs que no se acumulan ni quedan obsoletas.** Una ubicación fija por documento (BMAD actualiza en su lugar), IDs estables
    con estados (`superseded` redirige al sucesor), y `odd/`, Engram y lo archivado son historial, nunca autoridad. Los agentes
    consultan solo lo relevante (`agd context FR-12`). Tres barreras: instrucciones y skills; permisos en tiempo de ejecución
    (OpenCode + guard); y CI (código no trivial sin un CR aprobado **antes**, o `docs/` modificado sin aprobación o después de
    ella, no se integra).
-5. **Diseño con BMAD, ejecución con Gentle AI.** BMAD queda configurado para escribir en `docs/design/` con rutas fijas y las
+6. **Diseño con BMAD, ejecución con Gentle AI.** BMAD queda configurado para escribir en `docs/design/` con rutas fijas y las
    reglas del baseline inyectadas; agd elimina sus 11 skills de ejecución, que competirían con ODD. → [docs/bmad.md](docs/bmad.md)
-6. **Replicable y actualizable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
+7. **Replicable y actualizable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
    versiones fijadas y checksums SHA-256 verificados. `agd update` actualiza OpenCode, Gentle AI, Engram, BMAD y el
    plugin de Langfuse de forma controlada, con rollback. → [docs/upgrade.md](docs/upgrade.md)
 
@@ -142,7 +146,7 @@ A partir de ahí implementas con el orquestador de Gentle AI. El flujo completo,
 
 No necesitas la terminal para el día a día. Dentro de OpenCode:
 
-- **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/revisar`, `/aprobar`, `/implementar`, `/estado`.
+- **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/documentacion`, `/revisar`, `/aprobar`, `/implementar`, `/estado`.
   Cada uno abre el flujo con el agente y las reglas correctas.
 - **Conversación normal** con **Tab** para cambiar entre `agd-analyst`, `agd-architect` y el orquestador de Gentle AI.
 - **Modo shell `!`** para lo que solo tú decides: `!agd change approve CR-0007`, `!agd status`, `!agd routing report`.
@@ -175,6 +179,7 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 | `agd change approve CR-0007` · `close` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas) · cerrar |
 | `agd verify` · `agd verify --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR |
 | `agd arch check [archivos]` | agente / humano / CI | Reglas de arquitectura ejecutables (`docs/architecture/rules.json`) |
+| `agd docs [--expect has_api,…]` · `agd docs new <clave>` | agente / humano | Qué documentación corresponde ahora y por qué · crearla desde su plantilla |
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
 | `agd update [--check] [--all-projects] [--rollback]` | **humano** | Actualizar las herramientas del stack y los proyectos |
@@ -214,6 +219,7 @@ docs/             documentación
 ## Documentación
 
 - [docs/opencode.md](docs/opencode.md): trabajar desde OpenCode (comandos `/` y `!`).
+- [docs/documentation.md](docs/documentation.md): qué documentación lleva cada proyecto según su tamaño y riesgo.
 - [docs/workflow.md](docs/workflow.md): uso diario, del bootstrap a un feature, con ejemplo.
 - [docs/model-routing.md](docs/model-routing.md): política de modelos, modos, auditoría.
 - [docs/governance.md](docs/governance.md): baseline, change requests, gates, modelo de amenazas.

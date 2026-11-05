@@ -5,6 +5,7 @@ import { isActive } from "./docs.mjs";
 import { activeChange, listChanges } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { loadRules } from "./archrules.mjs";
+import { assessDocumentation } from "./docsplan.mjs";
 
 const STOPWORDS = new Set(
   (
@@ -157,6 +158,15 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
     lines.push(`\n## Protected paths in scope`);
     for (const p of touchesNormative) lines.push(`- ${p}: normative → only via change-request drafts`);
     for (const p of touchesHuman) lines.push(`- ${p}: human-only`);
+  }
+  try {
+    const a = assessDocumentation(root, gov);
+    if (a.missing.length || a.grew) {
+      lines.push(`\n## Documentation (level ${a.level}${a.grew ? `, grew from ${a.recorded}` : ""})`);
+      lines.push(`- Missing for this level: ${a.missing.map((d) => d.title).join("; ") || "none"}. Mention it to the user if this work touches those areas; \`agd docs\` has the details.`);
+    }
+  } catch {
+    // documentation assessment is advisory here
   }
   lines.push(`\n## Next steps (agent)`);
   lines.push(`1. Read the exact text: \`node .engineering/agd/agd.mjs context ${candidateIds.slice(0, 8).join(" ") || "--search \"<terms>\""}\``);

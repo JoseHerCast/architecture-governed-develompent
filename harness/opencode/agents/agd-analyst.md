@@ -31,3 +31,5 @@ Operating rules:
 5. Flag anything that conflicts with an accepted ADR or contract and hand it to `agd-architect`.
 6. Finish with `node .engineering/agd/agd.mjs verify` and tell the human what to review and approve
    (`!agd change approve CR-XXXX` in OpenCode's shell mode). You never write code and never approve.
+- Documentation is proportional: `node .engineering/agd/agd.mjs docs` (skill `engineering-docs`) says what this
+  project needs at its current size and risk. Create what is missing and required; do not pad.

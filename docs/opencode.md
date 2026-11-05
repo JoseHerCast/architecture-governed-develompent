@@ -22,6 +22,7 @@ aprobaciones van por ahí, y el guard impide que un agente las ejecute (ni direc
 | `/bootstrap <contexto>` | `agd-analyst` | Diseño inicial del proyecto con BMAD: brief, PRD, reglas, UX e historias |
 | `/disenar <petición>` | `agd-analyst` | Cambiar requisitos, reglas de negocio, UX o historias, dentro de un change request |
 | `/arquitectura <petición>` | `agd-architect` | Diseñar o rediseñar la arquitectura: spine, ADR, componentes, contratos y reglas ejecutables |
+| `/documentacion` | `agd-architect` | Qué documentación necesita el proyecto ahora (tamaño y riesgo), qué basta y qué falta |
 | `/revisar CR-0007` | `agd-reviewer` | Revisión independiente con otro modelo; escribe `review.md` |
 | `/aprobar CR-0007` | `agd-reviewer` | Prepara tu decisión: qué cambia, riesgos, verificaciones y el comando exacto |
 | `/implementar CR-0007` o `/implementar <bug>` | `gentle-orchestrator` | Implementación ODD con preflight obligatorio y respeto del diseño |
@@ -36,6 +37,7 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd change reject CR-0007 --reason "…"
 !agd change close CR-0007            cerrar cuando la implementación terminó
 !agd status                          estado rápido
+!agd docs                            qué documentación corresponde al proyecto ahora
 !agd routing report --since 7d       qué modelo corrió en cada fase
 !agd models check                    ¿están disponibles los modelos de la política?
 !agd update --check                  ¿hay versiones nuevas del stack?

@@ -86,6 +86,15 @@ export const DEFAULT_GOVERNANCE = {
     // Block edits that introduce imports forbidden by docs/architecture/rules.json.
     enforce_architecture_rules: true,
   },
+  documentation: {
+    // "auto" or a fixed level 1 | 2 | 3. "high" criticality (security, finance, health…) means level 3.
+    level: "auto",
+    criticality: "normal",
+    // "warn" | "error": how `agd verify` treats documents the current level requires but are missing.
+    enforce: "warn",
+    exclude: [],
+    require: [],
+  },
   traceability: {
     // "off" | "warn" | "error": implementation files not mapped to any component.
     unmapped_implementation: "warn",

@@ -8,7 +8,8 @@
 //   archived/...                           <- implemented / rejected / withdrawn
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CHANGE_STATES, PATHS, loadBaseline } from "./config.mjs";
+import { CHANGE_STATES, PATHS, loadBaseline, loadGovernance } from "./config.mjs";
+import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
 import { git } from "./git.mjs";
@@ -242,12 +243,19 @@ function acceptBaseline(root, cr, by, files) {
   const first = baseline.status !== "accepted";
   const version = first && baseline.version === "0.0.0" ? "1.0.0" : first ? baseline.version : bumpSemver(baseline.version, level);
   const at = nowIso();
+  let documentationLevel = baseline.documentation_level ?? null;
+  try {
+    documentationLevel = assessDocumentation(root, loadGovernance(root)).level;
+  } catch {
+    // keep the previous value
+  }
   writeJson(baselineFile, {
     ...baseline,
     schema_version: 1,
     version,
     status: "accepted",
     accepted_at: at,
+    documentation_level: documentationLevel,
     history: [...(baseline.history ?? []), { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files) }],
   });
   return { version, previous, baselineFile };

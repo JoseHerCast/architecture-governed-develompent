@@ -14,11 +14,15 @@ The baseline is designed once with engineering rigor, approved by a human and th
 source of truth by every implementation agent. Use the strongest reasoning models (roles
 `requirements` and `architecture`).
 
-## 0. Open the change request
+## 0. Open the change request and size the documentation
 
 ```bash
 node .engineering/agd/agd.mjs change new "Initial engineering baseline" --type structural
+node .engineering/agd/agd.mjs docs --expect <signals the product will have, e.g. has_api,has_database,has_pii>
 ```
+
+The documentation report (skill `engineering-docs`) is the checklist of this bootstrap: produce exactly the
+documents it requires for the project's level and risks, no more. The sections below say how.
 
 ## 1. Product and requirements (agd-analyst + BMAD)
 
@@ -61,7 +65,8 @@ They are part of the baseline: implementation follows them, it does not rewrite 
 
 ## 4. Review loop
 
-Run `node .engineering/agd/agd.mjs verify` and fix every error. Use `bmad-review` /
+Run `node .engineering/agd/agd.mjs docs` (nothing required may be missing) and
+`node .engineering/agd/agd.mjs verify`, and fix every error. Use `bmad-review` /
 `bmad-party-mode` to challenge the design, and recommend an independent review by `agd-reviewer`
 (different model family). Summarize for the user: key decisions, open questions, risks.
 

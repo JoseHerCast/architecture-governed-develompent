@@ -36,3 +36,5 @@ Operating rules:
 6. When the baseline is ambiguous or contradictory, ask. Do not guess.
 7. Finish with `node .engineering/agd/agd.mjs verify`, then tell the human what changed, the trade-offs, and
    the command they type in OpenCode to accept it: `!agd change approve CR-XXXX`. You never write implementation code and never approve.
+- Documentation is proportional: `node .engineering/agd/agd.mjs docs` (skill `engineering-docs`) says what this
+  project needs at its current size and risk. Create what is missing and required; do not pad.

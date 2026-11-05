@@ -43,6 +43,8 @@ export function managedFiles(h) {
   for (const f of walk(path.join(h, "tools/agd"))) list.push({ src: path.join(h, "tools/agd", f), dest: `.engineering/agd/${f}` });
   list.push({ src: path.join(h, "stack.lock.json"), dest: ".engineering/agd/stack.lock.json" });
   list.push({ src: path.join(h, "harness/policy/engineering-policy.md"), dest: PATHS.policy });
+  list.push({ src: path.join(h, "harness/policy/documentation.json"), dest: ".engineering/policy/documentation.json" });
+  for (const f of walk(path.join(h, "harness/docs-templates"))) list.push({ src: path.join(h, "harness/docs-templates", f), dest: `.engineering/templates/docs/${f}` });
   list.push({ src: path.join(h, "harness/opencode/plugins/agd-guard.js"), dest: ".opencode/plugins/agd-guard.js" });
   for (const f of walk(path.join(h, "harness/opencode/agents"))) list.push({ src: path.join(h, "harness/opencode/agents", f), dest: `.opencode/agents/${f}` });
   for (const f of walk(path.join(h, "harness/skills"))) list.push({ src: path.join(h, "harness/skills", f), dest: `.opencode/skills/${f}` });

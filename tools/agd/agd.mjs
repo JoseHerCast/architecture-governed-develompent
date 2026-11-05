@@ -2,7 +2,7 @@
 // agd — Architecture-Governed Development for OpenCode + Gentle AI + Engram.
 // Zero dependencies; Node >= 22. Vendored into projects at .engineering/agd/.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PATHS, loadBaseline, loadGovernance, loadModels } from "./lib/config.mjs";
@@ -25,6 +25,7 @@ import {
 import { bmadStatus, importBmad, installBmad, pruneBmad, bmadConfig } from "./lib/bmad.mjs";
 import { renderContext, renderPreflight } from "./lib/context.mjs";
 import { checkFiles, formatViolation } from "./lib/archrules.mjs";
+import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
 import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
@@ -88,6 +89,8 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   context <IDs...> [--search q] [--paths p] [--depth 1] [--all]
   preflight "<request>" [--paths p] [--ids a,b]
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
+  docs [--expect has_ui,has_api,…]       Documentation happy path: level, what is missing and why
+  docs new <key>                         Create a document from its template (design agents / human)
   configure                              Regenerate .opencode/opencode.jsonc, .claude/settings.json, AGENTS.md block
 
 Change requests:
@@ -313,6 +316,31 @@ async function main(argv) {
       return changeCommand(root, gov, sub, rest, flags);
     case "bmad":
       return bmadCommand(root, gov, sub, rest, flags);
+    case "docs": {
+      if (sub === "new") {
+        const key = rest[0];
+        const a = assessDocumentation(root, gov);
+        const doc = a.docs.find((d) => d.key === key);
+        if (!doc) throw new AgdError(`Unknown document "${key}". Keys: ${a.docs.map((d) => d.key).join(", ")}`);
+        if (!doc.create?.template || !doc.create?.path) throw new AgdError(`"${key}" has no template: ${doc.create?.bmad ? `use BMAD ${doc.create.bmad}` : doc.create?.agd ?? `edit ${doc.create?.path}`}`);
+        const src = [path.join(root, ".engineering/templates/docs", doc.create.template), path.join(HERE, "../../harness/docs-templates", doc.create.template)].find((f) => existsSync(f));
+        if (!src) throw new AgdError(`Template ${doc.create.template} not found (run "agd upgrade")`);
+        const dest = path.join(root, doc.create.path);
+        if (existsSync(dest) && !flags.force) throw new AgdError(`${doc.create.path} already exists (edit it, or --force)`);
+        mkdirSync(path.dirname(dest), { recursive: true });
+        copyFileSync(src, dest);
+        out(`✓ ${doc.create.path} created from the "${key}" template. Fill it inside the current change request.`);
+        return;
+      }
+      if (sub && sub !== "assess") throw new AgdError("Usage: agd docs [assess] [--json] [--expect has_ui,has_api,…] | agd docs new <key>");
+      const a = assessDocumentation(root, gov, { expect: list(flags.expect) });
+      if (flags.json) {
+        const { catalog, ...rest_ } = a;
+        return out(JSON.stringify({ ...rest_, docs: a.docs.map(({ key, title, level, required, present, why, owner }) => ({ key, title, level, required, present, why, owner })), missing: a.missing.map((d) => d.key), upcoming: a.upcoming.map((d) => d.key) }, null, 2));
+      }
+      out(renderAssessment(a));
+      return;
+    }
     case "arch": {
       if (sub !== "check") throw new AgdError("Usage: agd arch check [files...]");
       const r = checkFiles(root, gov, rest.length ? rest : undefined);

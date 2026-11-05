@@ -9,6 +9,7 @@ import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
+import { assessDocumentation } from "./docsplan.mjs";
 import { fileSha256, parseJsonc, sha256 } from "./util.mjs";
 
 class Report {
@@ -101,6 +102,16 @@ export function verifyProject(root, gov, { strict = false } = {}) {
     }
   } catch (error) {
     r.error("ARCH_RULES_INVALID", error.message);
+  }
+
+  // Documentation happy path for the project's current size and features.
+  try {
+    const a = assessDocumentation(root, gov);
+    const severity = gov.documentation?.enforce === "error" ? "error" : "warn";
+    if (a.grew) r.warn("DOC_LEVEL_UP", `The project grew from documentation level ${a.recorded} to ${a.level} (${a.reasons.join("; ")}). Run "agd docs" and plan the new documents.`);
+    for (const d of a.missing) r[severity]("DOC_MISSING", `Missing documentation for level ${a.level}: ${d.title} (${d.why.join(", ")}) — "agd docs" explains how to create it`);
+  } catch (error) {
+    r.warn("DOC_ASSESS_FAILED", error.message);
   }
 
   // Baseline.
