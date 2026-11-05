@@ -11,27 +11,28 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [OpenCode](https://www.npmjs.com/package/@opencode/cli) V2 | 2.2.5 | Interfaz única; conecta Claude Pro, ChatGPT Plus y OpenCode Go |
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
-| [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Descubrimiento y diseño (brief, PRD, UX, arquitectura); sin sus skills de implementación |
-| **agd** (este repo) | 0.2.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Motor de diseño: escribe el baseline (brief, PRD, UX, arquitectura, historias); sin sus skills de ejecución |
+| **agd** (este repo) | 0.3.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
 | Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
 flowchart LR
-  subgraph Diseño["Diseño (antes del código)"]
-    BM[Skills BMAD<br/>brief · PRD · UX · arquitectura] -. agd bmad import .-> CR
-    A[agd-analyst<br/>GPT-6.1 Sol high] --> CR[Change request<br/>changes/proposed]
-    B[agd-architect<br/>Opus 5.5 high] --> CR
-    R[agd-reviewer<br/>Sol high] -. revisa .-> CR
+  subgraph Diseño["Diseño / rediseño explícito"]
+    A[agd-analyst + BMAD<br/>GPT-6.1 Sol high] -->|edita| D[docs/design · docs/product]
+    B[agd-architect + BMAD<br/>Opus 5.5 high] -->|edita| E[docs/design/architecture · ADR · contratos]
+    R[agd-reviewer<br/>Sol high] -. revisa .-> CR[Change request]
+    D --- CR
+    E --- CR
   end
-  CR -->|humano: agd change approve| AP[changes/approved]
-  AP -->|humano: agd change promote| BL[(Baseline normativo<br/>docs/ + baseline.json)]
+  CR -->|humano: agd change approve| BL[(Baseline aceptado<br/>docs/ + baseline.json vX.Y)]
   subgraph Ejecución["Ejecución (Gentle AI ODD)"]
     O[gentle-orchestrator<br/>Sol medium] --> W[gentle-ai-worker<br/>GLM 5.3 Flash]
     O --> X[gentle-ai-explore<br/>GLM / Luna]
     O --> V[gentle-ai-verify<br/>Sol medium]
   end
   BL -->|agd context / preflight| O
-  G{{agd-guard<br/>plugin OpenCode}} -. asigna/corrige/bloquea modelo<br/>niega escrituras normativas .- Ejecución
+  O -. "necesita otro diseño → abre CR y se detiene" .-> CR
+  G{{agd-guard<br/>plugin OpenCode}} -. asigna/corrige/bloquea modelo<br/>niega a implementación editar docs/ .- Ejecución
   CI{{engineering-gates<br/>CI}} -. bloquea merge sin CR aprobado<br/>o con docs alterados .- BL
 ```
 
@@ -42,16 +43,17 @@ flowchart LR
    `subagent`, que **sobrescribe** el modelo del agente. El plugin `agd-guard` asigna a cada agente el
    modelo de su rol, corrige esas sobrescrituras, registra cada petición y, en modo `enforce`, bloquea
    cualquier agente que corra en un modelo fuera de su rol. → [docs/model-routing.md](docs/model-routing.md)
-2. **Specs que se acumulan y quedan obsoletas.** El baseline (FR, BR, NFR, ADR, contratos) tiene IDs
-   estables y estados (`accepted`, `superseded`…). Solo cambia mediante *change requests* cuyos borradores
-   aprueba y promueve un humano. `odd/`, Engram y los cambios archivados son historial, nunca autoridad.
-   Los agentes consultan solo lo relevante (`agd context FR-012`) en vez de leer todo. → [docs/governance.md](docs/governance.md)
-3. **Diseñar antes de codificar, de verdad.** Tres barreras independientes: instrucciones + skills
-   (preflight), permisos en tiempo de ejecución (el guard niega editar `docs/` y aprobar), y CI
-   (código no trivial sin CR aprobado previamente, o docs que no coinciden con lo aprobado, no se integran).
-4. **Descubrimiento con BMAD, ejecución con Gentle AI.** BMAD aporta sus talleres de producto y arquitectura;
-   agd elimina sus 12 skills de implementación (que competirían con ODD), envía su salida fuera de `docs/` y la
-   congela dentro del CR como evidencia. → [docs/bmad.md](docs/bmad.md)
+2. **El diseño manda sobre la implementación.** Los agentes de diseño (`agd-analyst`, `agd-architect`) usan BMAD para escribir
+   directamente el baseline en `docs/`: PRD, reglas de negocio, UX, arquitectura, ADR, historias. Los agentes de
+   implementación (Gentle AI ODD) lo leen y lo respetan, **pero no pueden cambiarlo**: si el trabajo exige otro diseño,
+   abren un change request y se detienen. Tú aceptas cada cambio de diseño con `agd change approve`. → [docs/governance.md](docs/governance.md)
+3. **Specs que no se acumulan ni quedan obsoletas.** Una ubicación fija por documento (BMAD actualiza en su lugar), IDs estables
+   con estados (`superseded` redirige al sucesor), y `odd/`, Engram y lo archivado son historial, nunca autoridad. Los agentes
+   consultan solo lo relevante (`agd context FR-12`). Tres barreras: instrucciones y skills; permisos en tiempo de ejecución
+   (OpenCode + guard); y CI (código no trivial sin un CR aprobado **antes**, o `docs/` modificado sin aprobación o después de
+   ella, no se integra).
+4. **Diseño con BMAD, ejecución con Gentle AI.** BMAD queda configurado para escribir en `docs/design/` con rutas fijas y las
+   reglas del baseline inyectadas; agd elimina sus 11 skills de ejecución, que competirían con ODD. → [docs/bmad.md](docs/bmad.md)
 5. **Replicable y actualizable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
    versiones fijadas y checksums SHA-256 verificados. `agd update` actualiza OpenCode, Gentle AI, Engram, BMAD y el
    plugin de Langfuse de forma controlada, con rollback. → [docs/upgrade.md](docs/upgrade.md)
@@ -127,8 +129,9 @@ agd models check
 `.agents/skills/bmad-*`, salvo `--no-bmad`), el gate de CI, `CODEOWNERS` y un bloque en `AGENTS.md`, y registra
 el proyecto para `agd update --all-projects`. Haz commit de todo (lo local ya queda en `.gitignore`).
 
-Después abre `opencode`, cambia con **Tab** al agente `agd-architect` y pídele:
-*"Haz el bootstrap del baseline de ingeniería de este proyecto."* El flujo completo, con ejemplos, está en
+Después abre `opencode`, cambia con **Tab** a `agd-analyst` y pídele: *"Haz el bootstrap del baseline de ingeniería
+de este proyecto"*; sigue con `agd-architect` para la arquitectura. Cuando estés conforme: `agd change approve CR-0001`.
+A partir de ahí implementas con el orquestador de Gentle AI. El flujo completo, con ejemplos, está en
 [docs/workflow.md](docs/workflow.md).
 
 ## Mantener todo actualizado
@@ -152,13 +155,11 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 |---|---|---|
 | `agd preflight "<petición>" --paths src/x.py` | agente / humano | Qué dice el baseline sobre la petición, conflictos, CRs abiertos |
 | `agd context FR-012 ADR-0003` · `--search` · `--paths` | agente | Texto normativo exacto, solo lo relevante, redirige lo *superseded* |
-| `agd change new "<título>" --type feature --affects FR-012` | agente | Crear change request |
-| `agd change draft CR-0007 docs/product/requirements.md` | agente | Copia editable del documento normativo dentro del CR |
-| `agd change approve CR-0007` · `promote` · `close` | **humano** | Aprobar, aplicar al baseline (sube versión), cerrar |
+| `agd change new "<título>" --type feature --affects FR-12` | agente | Abrir un change request (diseño o rediseño) |
+| `agd change approve CR-0007` · `close` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas) · cerrar |
 | `agd verify` · `agd verify --diff origin/main` | CI / humano | Consistencia del baseline · gate de cambios del PR |
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
-| `agd bmad import CR-0001` | agente / humano | Congelar los documentos de BMAD dentro del CR como evidencia |
 | `agd update [--check] [--all-projects] [--rollback]` | **humano** | Actualizar las herramientas del stack y los proyectos |
 | `agd upgrade` | humano | Actualizar archivos gestionados de un proyecto (respeta tus modificaciones) |
 
@@ -170,7 +171,9 @@ Verificado el 2026-11-05 en Linux con binarios reales (detalle en [docs/compatib
 - Con Gentle AI 4.3.1 real instalado, OpenCode 2.2.5 carga los 17 agentes de la política y cada uno resuelve el modelo de su rol, sin perder sus prompts.
 - Prueba de host automatizada (`tests/host/`) contra OpenCode 2.2.5 con un proveedor de modelo simulado: asignación de modelos, corrección de `subagent`, bloqueo en `enforce`, negación de escrituras normativas por edición y por shell, inyección de la política.
 - `gentle-ai sync` no modifica ningún archivo gestionado por agd.
-- BMAD 6.12.4 real instalado por `agd init`: quedan 17 skills de diseño, salida en `_bmad-output/`, registro de Gentle AI correcto.
+- BMAD 6.12.4 real instalado por `agd init`: sus propios resolvers confirman que escribe en `docs/design/` con rutas fijas; quedan 18 skills de diseño.
+- Separación diseño/implementación en OpenCode real: los agentes de diseño pueden editar `docs/` y todos los de Gentle AI no
+  (ni por edición ni por shell); el arquitecto no puede escribir código.
 - `agd update` con versiones reales: Engram, OpenCode + SDK y BMAD hacia atrás y rollback, con `gentle-ai sync`.
 
 No verificado: llamadas a los modelos comerciales reales (los IDs de la política se validan en tu máquina con

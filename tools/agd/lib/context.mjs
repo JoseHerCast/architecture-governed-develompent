@@ -151,7 +151,7 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
   }
   lines.push(`\n## Next steps (agent)`);
   lines.push(`1. Read the exact text: \`node .engineering/agd/agd.mjs context ${candidateIds.slice(0, 8).join(" ") || "--search \"<terms>\""}\``);
-  lines.push(`2. Classify: question | patch (fits accepted baseline, ≤ ${gov.change_control.trivial_max_changed_lines} lines) | feature | structural | conflict.`);
-  lines.push(`3. patch → implement with ODD, citing the IDs. feature/structural → \`agd change new\` and STOP for approval. conflict → report it and STOP.`);
+  lines.push(`2. Classify: question | patch (fits accepted baseline, ≤ ${gov.change_control.trivial_max_changed_lines} lines) | authorized (approved CR) | design needed | conflict.`);
+  lines.push(`3. patch/authorized → implement with ODD, citing the IDs. design needed/conflict → \`agd change new\` with the impact analysis and STOP: a design agent (${(gov.design_agents ?? []).join(", ")}) redesigns, a human approves.`);
   return lines.join("\n");
 }

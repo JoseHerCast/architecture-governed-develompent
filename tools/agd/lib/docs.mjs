@@ -4,10 +4,13 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ID_PATTERN, INACTIVE_STATUSES, ITEM_STATUSES, loadComponents } from "./config.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
+import { literalPrefix, matchAny, matchGlob } from "./glob.mjs";
 import { toPosix } from "./util.mjs";
 
 const KIND_BY_PREFIX = { FR: "requirement", BR: "business-rule", NFR: "non-functional", CT: "contract", ADR: "decision" };
-const HEADING = /^(#{1,6})\s+((?:FR|BR|NFR|CT)-\d{3,4})\b\s*[:\-–—.]?\s*(.*)$/;
+const HEADING = /^(#{1,6})\s+(?:\*\*)?((?:FR|BR|NFR|CT)-\d+)\b(?:\*\*)?\s*[:\-–—.]?\s*(.*)$/;
+// BMAD also defines items as bold bullets: "- **NFR-2**: p95 latency below 2 s".
+const BULLET = /^(\s*)[-*]\s+\*\*((?:FR|BR|NFR|CT)-\d+)\b[^*]*\*\*\s*[:\-–—.]?\s*(.*)$/;
 const META = /^\s*(?:[-*]\s*)?(?:\*\*)?(status|superseded[ -]by|supersedes|owner|since)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$/i;
 
 function idsIn(text) {
@@ -18,45 +21,59 @@ function normalizeKey(k) {
   return k.toLowerCase().replace(/[ -]/g, "_");
 }
 
-/** Parse "## FR-001: Title" sections out of a Markdown document. */
+function makeItem(relFile, id, title, sectionLines, line) {
+  const meta = {};
+  for (const l of sectionLines.slice(1)) {
+    const m = META.exec(l);
+    if (m) meta[normalizeKey(m[1])] = m[2].replace(/\*\*/g, "").trim();
+  }
+  const text = sectionLines.join("\n").trimEnd();
+  return {
+    id,
+    kind: KIND_BY_PREFIX[id.split("-")[0]],
+    title: title.replace(/\*\*/g, "").trim(),
+    status: (meta.status ?? "accepted").toLowerCase().split(/[\s(]/)[0],
+    supersededBy: meta.superseded_by ? idsIn(meta.superseded_by) : [],
+    supersedes: meta.supersedes ? idsIn(meta.supersedes) : [],
+    refs: idsIn(text).filter((x) => x !== id),
+    file: relFile,
+    line: line + 1,
+    text,
+  };
+}
+
+/** Parse "## FR-001: Title" sections and "- **FR-1**: …" bullets out of a Markdown document. */
 export function parseMarkdownItems(relFile, text) {
   const lines = text.split(/\r?\n/);
-  const heads = [];
-  lines.forEach((line, i) => {
-    const m = HEADING.exec(line);
-    if (m) heads.push({ level: m[1].length, id: m[2], title: m[3].trim(), line: i });
-  });
   const anyHeading = /^(#{1,6})\s/;
-  return heads.map((h) => {
-    let end = lines.length;
-    for (let j = h.line + 1; j < lines.length; j++) {
-      const m = anyHeading.exec(lines[j]);
-      if (m && m[1].length <= h.level) {
-        end = j;
-        break;
+  const items = [];
+  let fence = false;
+  lines.forEach((line, i) => {
+    if (/^\s*```/.test(line)) fence = !fence;
+    if (fence) return;
+    const h = HEADING.exec(line);
+    if (h) {
+      const level = h[1].length;
+      let end = lines.length;
+      for (let j = i + 1; j < lines.length; j++) {
+        const m = anyHeading.exec(lines[j]);
+        if (m && m[1].length <= level) {
+          end = j;
+          break;
+        }
       }
+      items.push(makeItem(relFile, h[2], h[3], lines.slice(i, end), i));
+      return;
     }
-    const sectionLines = lines.slice(h.line, end);
-    const meta = {};
-    for (const l of sectionLines.slice(1)) {
-      const m = META.exec(l);
-      if (m) meta[normalizeKey(m[1])] = m[2].replace(/\*\*/g, "").trim();
+    const b = BULLET.exec(line);
+    if (b) {
+      const indent = b[1].length;
+      let end = i + 1;
+      while (end < lines.length && lines[end].trim() !== "" && !anyHeading.test(lines[end]) && !(new RegExp(`^\\s{0,${indent}}[-*]\\s`).test(lines[end]))) end++;
+      items.push(makeItem(relFile, b[2], b[3], lines.slice(i, end), i));
     }
-    const text = sectionLines.join("\n").trimEnd();
-    const prefix = h.id.split("-")[0];
-    return {
-      id: h.id,
-      kind: KIND_BY_PREFIX[prefix],
-      title: h.title,
-      status: (meta.status ?? "accepted").toLowerCase().split(/[\s(]/)[0],
-      supersededBy: meta.superseded_by ? idsIn(meta.superseded_by) : [],
-      supersedes: meta.supersedes ? idsIn(meta.supersedes) : [],
-      refs: idsIn(text).filter((x) => x !== h.id),
-      file: relFile,
-      line: h.line + 1,
-      text,
-    };
   });
+  return items;
 }
 
 function listFiles(dir, filter) {
@@ -121,16 +138,29 @@ export function buildIndex(root, gov) {
   };
 
   const n = gov.normative;
-  const mdSources = [...(n.requirements ?? []), ...(n.business_rules ?? []), ...(n.non_functional ?? []), ...(n.architecture ?? [])];
-  for (const rel of mdSources) {
-    const file = path.join(root, rel);
-    if (!existsSync(file)) {
-      errors.push({ code: "MISSING_SOURCE", file: rel, message: `Normative source ${rel} does not exist` });
-      continue;
+  const decisionsDir = n.decisions_dir ? `${n.decisions_dir.replace(/\/$/, "")}/` : null;
+  const contractsDir = n.contracts_dir ? `${n.contracts_dir.replace(/\/$/, "")}/` : null;
+  const mdSources = new Set();
+  for (const glob of gov.normative_paths ?? []) {
+    const base = literalPrefix(glob).replace(/\/$/, "");
+    const dir = path.join(root, base);
+    if (!existsSync(dir)) continue;
+    const files = statSync(dir).isDirectory() ? listFiles(dir, (f) => f.endsWith(".md")) : [dir];
+    for (const file of files) {
+      const rel = toPosix(path.relative(root, file));
+      if (!matchGlob(rel, glob) || !rel.endsWith(".md")) continue;
+      if ((decisionsDir && rel.startsWith(decisionsDir)) || (contractsDir && rel.startsWith(contractsDir))) continue;
+      if (matchAny(rel, n.index_exclude ?? [])) continue;
+      mdSources.add(rel);
     }
+  }
+  // Legacy explicit source lists (projects created by agd 0.1/0.2) must still exist if declared.
+  for (const rel of [...(n.requirements ?? []), ...(n.business_rules ?? []), ...(n.non_functional ?? []), ...(n.architecture ?? [])]) {
+    if (!existsSync(path.join(root, rel))) warnings.push({ code: "MISSING_SOURCE", message: `Declared normative source ${rel} does not exist` });
+  }
+  for (const rel of [...mdSources].sort()) {
     sources.push(rel);
-    if (!rel.endsWith(".md")) continue;
-    for (const item of parseMarkdownItems(rel, readFileSync(file, "utf8"))) add(item);
+    for (const item of parseMarkdownItems(rel, readFileSync(path.join(root, rel), "utf8"))) add(item);
   }
 
   if (n.decisions_dir) {

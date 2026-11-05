@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -42,11 +42,12 @@ test("generated OpenCode config denies protected paths and merges extras", () =>
   configureProject(root);
   const cfg = parseJsonc(readFileSync(path.join(root, ".opencode/opencode.jsonc"), "utf8"));
   assert.deepEqual(cfg.instructions, [".engineering/policy/engineering-policy.md"]);
-  assert.ok(cfg.permissions.some((p) => p.resource === "docs/product/**" && p.effect === "deny"));
   assert.ok(cfg.permissions.some((p) => p.action === "shell"), "extra permissions appended");
   assert.deepEqual(cfg.plugins, ["@langfuse/opencode-observability-plugin@0.7.0"]);
+  assert.ok(cfg.permissions.some((p) => p.resource === "docs/**" && p.effect === "deny"), "baseline closed to agents by default");
   const claude = JSON.parse(readFileSync(path.join(root, ".claude/settings.json"), "utf8"));
-  assert.ok(claude.permissions.deny.includes("Edit(docs/architecture/**)"));
+  assert.ok(claude.permissions.deny.includes("Edit(changes/approved/**)"));
+  assert.ok(!claude.permissions.deny.some((d) => d.includes("docs/")), "Claude Code design sessions may edit the baseline");
 });
 
 test("AGENTS.md region is replaced in place, user content preserved", () => {
@@ -56,4 +57,19 @@ test("AGENTS.md region is replaced in place, user content preserved", () => {
   assert.match(twice, /\nB\n/);
   assert.doesNotMatch(twice, /\nA\n/);
   assert.equal(twice.match(/agd:begin/g).length, 1);
+});
+
+test("design agents get a native allow for the baseline; seeding follows BMAD mode", () => {
+  const root = tmp();
+  initProject(root, {});
+  const architect = readFileSync(path.join(root, ".opencode/agents/agd-architect.md"), "utf8");
+  assert.match(architect, /resource: "docs\/\*\*"\n    effect: allow/);
+  assert.doesNotMatch(readFileSync(path.join(root, ".opencode/agents/agd-reviewer.md"), "utf8"), /resource: "docs\/\*\*"/);
+  assert.ok(!existsSync(path.join(root, "docs/product/requirements.md")), "with BMAD the PRD is the requirements source");
+  assert.ok(existsSync(path.join(root, "docs/design/README.md")));
+  const plain = tmp();
+  initProject(plain, { bmad: false });
+  assert.ok(existsSync(path.join(plain, "docs/product/requirements.md")));
+  assert.ok(!existsSync(path.join(plain, "docs/design")));
+  assert.equal(loadGovernance(plain).bmad.enabled, false);
 });

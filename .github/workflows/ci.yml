@@ -52,8 +52,10 @@ jobs:
           node tools/agd/agd.mjs init "$RUNNER_TEMP/bmad-demo" --name bmad-demo --owner @ci
           cd "$RUNNER_TEMP/bmad-demo"
           node .engineering/agd/agd.mjs bmad status
-          test "$(ls .agents/skills | grep -c '^bmad-')" -eq 17
+          test "$(ls .agents/skills | grep -c '^bmad-')" -eq 18
           test ! -e .agents/skills/bmad-build
+          test -d .agents/skills/bmad-create-epics-and-stories
+          python3 _bmad/scripts/resolve_config.py -p "$PWD" -k modules.bmm.planning_artifacts | grep -q 'docs/design'
           node .engineering/agd/agd.mjs verify
       - name: Update check reaches npm and GitHub
         run: node tools/agd/agd.mjs update --check

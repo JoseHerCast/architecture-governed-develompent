@@ -90,6 +90,11 @@ export function changeIsApproved(root, gov, id) {
 }
 
 const DENY = (code, message) => ({ effect: "deny", code, message });
+
+/** Design agents (and the BMAD skills they run) may edit the baseline; implementation agents may not. */
+export function isDesignAgent(gov, agent) {
+  return Boolean(agent) && (gov.design_agents ?? []).includes(agent);
+}
 const PASS = { effect: null };
 
 /**
@@ -106,12 +111,13 @@ export function evaluateEdit(gov, rel, ctx = {}) {
         `Agents cannot change it. If a change is needed, describe it in a change request under ${gov.changes_dir}/proposed/.`,
     );
   }
-  if (matchAny(path_, gov.normative_paths)) {
+  if (matchAny(path_, gov.normative_paths) && !isDesignAgent(gov, ctx.agent)) {
     return DENY(
       "AGD_NORMATIVE",
-      `AGD: "${path_}" is part of the approved engineering baseline. Do not edit it directly. ` +
-        `Run "node ${PATHS.vendoredCli} change draft <CR-ID> ${path_}" and edit the copy under the change request's drafts/ folder; ` +
-        `a human approves and promotes it.`,
+      `AGD: "${path_}" is part of the approved engineering baseline (design, architecture, business rules, stories). ` +
+        `Implementation must respect it, not change it. If this work needs a different design, stop and open a change request ` +
+        `("node ${PATHS.vendoredCli} change new …" with the impact analysis); the redesign is done by a design agent ` +
+        `(${(gov.design_agents ?? []).join(", ")}) and approved by a human.`,
     );
   }
   if (gov.runtime?.implementation_edits === "require-active-change" && matchAny(path_, gov.implementation_paths)) {
@@ -223,7 +229,8 @@ export function evaluateShell(gov, command, _ctx = {}) {
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
   const scanned = command.split(PATHS.vendoredCli).join(" agd ");
   // Directory prefixes without the trailing slash also catch `cd docs/architecture && …`.
-  const prefixes = [...gov.human_only_paths, ...gov.normative_paths].map((g) => literalPrefix(g).replace(/\/$/, "")).filter((p) => p.length > 1);
+  const guarded = isDesignAgent(gov, _ctx.agent) ? gov.human_only_paths : [...gov.human_only_paths, ...gov.normative_paths];
+  const prefixes = guarded.map((g) => literalPrefix(g).replace(/\/$/, "")).filter((p) => p.length > 1);
   const mentioned = prefixes.filter((p) => scanned.includes(p));
   if (!mentioned.length) return PASS;
   // Fail closed: once a protected path is mentioned, every segment must be read-only.
@@ -232,6 +239,6 @@ export function evaluateShell(gov, command, _ctx = {}) {
   return DENY(
     "AGD_SHELL_PROTECTED",
     `AGD: shell command would modify protected paths (${mentioned.join(", ")}). ` +
-      `Normative documents change only through change-request drafts; approvals and baseline are human-only.`,
+      `The baseline (docs/) is changed only by design agents within a change request; approvals and governance files are human-only.`,
   );
 }

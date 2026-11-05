@@ -10,7 +10,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline } from "./config.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
-import { matchAny } from "./glob.mjs";
+import { literalPrefix, matchAny } from "./glob.mjs";
+import { git } from "./git.mjs";
 import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, readJsonc, slugify, today, toPosix, writeJson } from "./util.mjs";
 
 export const CHANGE_TYPES = ["patch", "feature", "structural"];
@@ -209,7 +210,54 @@ function move(cr, root, gov, state, fields) {
   return readChange(dest, state, root);
 }
 
-export function approveChange(root, gov, id, { by, note }) {
+/** Normative files changed on this branch (committed vs the default branch, plus uncommitted). Best effort. */
+export function changedNormativeFiles(root, gov) {
+  const files = new Set();
+  const prefixes = (gov.normative_paths ?? []).map((g) => literalPrefix(g).replace(/\/$/, "")).filter(Boolean);
+  const status = git(root, ["status", "--porcelain", "--untracked-files=all", "--", ...prefixes], { allowFail: true }) ?? "";
+  for (const line of status.split("\n").filter(Boolean)) files.add(line.slice(3).split(" -> ").pop());
+  const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"], { allowFail: true });
+  for (const base of ["origin/main", "origin/master", "main", "master"]) {
+    if (base.endsWith(branch ?? "\0")) continue;
+    const mb = git(root, ["merge-base", base, "HEAD"], { allowFail: true });
+    if (!mb) continue;
+    const diff = git(root, ["diff", "--name-only", mb, "HEAD", "--", ...prefixes], { allowFail: true }) ?? "";
+    for (const f of diff.split("\n").filter(Boolean)) files.add(f);
+    break;
+  }
+  return [...files].filter((f) => matchAny(f, gov.normative_paths)).sort();
+}
+
+/** Content fingerprint of each accepted file (null when the change deletes it). */
+function hashes(root, files) {
+  return Object.fromEntries(files.map((f) => [f, existsSync(path.join(root, f)) ? fileSha256(path.join(root, f)) : null]));
+}
+
+/** Record a new accepted baseline version for a change request. Returns { version, previous } for rollback. */
+function acceptBaseline(root, cr, by, files) {
+  const baselineFile = path.join(root, PATHS.baseline);
+  const previous = existsSync(baselineFile) ? readFileSync(baselineFile) : null;
+  const baseline = loadBaseline(root);
+  const level = BUMP_BY_TYPE[cr.meta.type] ?? "minor";
+  const first = baseline.status !== "accepted";
+  const version = first && baseline.version === "0.0.0" ? "1.0.0" : first ? baseline.version : bumpSemver(baseline.version, level);
+  const at = nowIso();
+  writeJson(baselineFile, {
+    ...baseline,
+    schema_version: 1,
+    version,
+    status: "accepted",
+    accepted_at: at,
+    history: [...(baseline.history ?? []), { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files) }],
+  });
+  return { version, previous, baselineFile };
+}
+
+/**
+ * Approve a change request (human-only). If design agents edited docs/ directly (no drafts), approval
+ * also accepts those edits into the baseline: version bump + history. With drafts, `promote` does that.
+ */
+export function approveChange(root, gov, id, { by, note, validate }) {
   if (!by) throw new AgdError("Approval requires --by <name> (a human approver)");
   const cr = findChange(root, gov, id);
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}, only proposed changes can be approved`);
@@ -222,9 +270,19 @@ export function approveChange(root, gov, id, { by, note }) {
   if (stale.length) {
     throw new AgdError(`${id} was drafted against an older version of: ${stale.join(", ")}. Re-draft (agd change rebase ${id}) and re-review before approving.`, { code: "STALE_DRAFTS" });
   }
+  const direct = cr.drafts.filter((d) => d !== ".gitkeep").length === 0;
+  if (direct && validate) {
+    const problems = validate();
+    if (problems.length) throw new AgdError(`Cannot approve ${id}: the baseline in docs/ is inconsistent:\n  - ${problems.join("\n  - ")}`, { code: "BASELINE_INVALID" });
+  }
   const fields = { status: "approved", approved_by: by, approved_at: nowIso() };
   if (note) fields.approval_note = note;
   if (cr.meta.baseline && cr.meta.baseline !== baseline.version) fields.approved_against_baseline = baseline.version;
+  if (direct) {
+    const files = changedNormativeFiles(root, gov);
+    const { version } = acceptBaseline(root, cr, by, files);
+    Object.assign(fields, { baseline_after: version, accepted_files: files });
+  }
   return move(cr, root, gov, "approved", fields);
 }
 
@@ -281,21 +339,8 @@ export function promoteChange(root, gov, id, { by, validate }) {
     ensureDir(path.dirname(file));
     cpSync(path.join(cr.dir, "drafts", target), file);
   }
-  const baselineFile = path.join(root, PATHS.baseline);
-  const baselineBefore = existsSync(baselineFile) ? readFileSync(baselineFile) : null;
-  const baseline = loadBaseline(root);
-  const level = BUMP_BY_TYPE[cr.meta.type] ?? "minor";
-  const first = baseline.status !== "accepted";
-  const version = first && baseline.version === "0.0.0" ? "1.0.0" : first ? baseline.version : bumpSemver(baseline.version, level);
+  const { version, previous: baselineBefore, baselineFile } = acceptBaseline(root, cr, by, targets);
   const at = nowIso();
-  writeJson(baselineFile, {
-    ...baseline,
-    schema_version: 1,
-    version,
-    status: "accepted",
-    accepted_at: at,
-    history: [...(baseline.history ?? []), { version, change: id, title: cr.meta.title, at, by, files: targets }],
-  });
   const restore = () => {
     for (const [file, content] of backups) {
       if (content === null) rmSync(file, { force: true });

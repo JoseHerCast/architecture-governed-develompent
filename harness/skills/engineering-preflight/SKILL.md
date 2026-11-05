@@ -38,12 +38,13 @@ anyone plans or writes code. Spend tokens on the relevant items only.
    | Class | Meaning | Next |
    |---|---|---|
    | question | No change requested | Answer with citations |
-   | patch | Code is wrong w.r.t. the accepted baseline, small and local | Implement via ODD |
-   | feature | New/changed behavior, rule, API or data | `engineering-change` skill, then stop |
-   | structural | Architecture, boundaries, ADR, ownership, contracts | `engineering-change` skill, then stop |
-   | conflict | Contradicts an accepted BR, ADR or contract | Report, propose CR, stop |
+   | patch | Code is wrong w.r.t. the accepted baseline, small and local | Implement via ODD, cite the IDs |
+   | authorized | An approved change request covers it | Implement via ODD with `Change-Request: CR-XXXX` |
+   | design needed | New/changed behavior, rule, story, UX, API, data, boundary or ADR; or the work cannot be done without deviating from the architecture | `engineering-change` skill, then **stop** and hand over to `agd-analyst` / `agd-architect` |
+   | conflict | The request contradicts an accepted BR, ADR, story or contract | Report it, open a CR, **stop** |
 
-   When unsure between patch and feature, choose feature.
+   When unsure between patch and design needed, choose design needed. Implementation agents never
+   edit `docs/`; design agents may, inside a change request.
 
 ## Output (always produce this block)
 
@@ -51,7 +52,7 @@ anyone plans or writes code. Spend tokens on the relevant items only.
 ### Preflight report
 - Request: <one sentence>
 - Baseline: v<version>
-- Classification: <question|patch|feature|structural|conflict>
+- Classification: <question|patch|authorized|design needed|conflict>
 - Governing items: FR-…, BR-…, NFR-…, ADR-…, CT-… (status of each)
 - Conflicts: <none | item → why>
 - Open change requests on the same items: <none | CR-… status>
@@ -62,8 +63,8 @@ anyone plans or writes code. Spend tokens on the relevant items only.
 
 ## Rules
 
-- Never start implementation when the classification is feature, structural or conflict and
-  there is no approved change request for it.
+- Never start implementation when the classification is design needed or conflict and there is
+  no approved change request for it. Never work around the architecture to "make it fit".
 - An ID that does not exist in the baseline is new scope, not "implied".
 - If normative sources disagree with each other, stop and report it.
 - Pass this report (not the whole conversation) to ODD sub-agents as their contract.

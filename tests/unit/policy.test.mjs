@@ -100,3 +100,18 @@ test("shell governance", () => {
   deny("python - <<'EOF'\nopen('docs/product/requirements.md','w').write('x')\nEOF");
   assert.equal(evaluateShell({ ...gov, runtime: { shell_guard: false } }, "echo x > docs/product/a.md").effect, null);
 });
+
+test("design agents may change the baseline; implementation agents may not; nobody touches human-only paths", () => {
+  const architect = { agent: "agd-architect" };
+  const worker = { agent: "gentle-ai-worker" };
+  assert.equal(evaluateEdit(gov, "docs/design/prd/prd.md", architect).effect, null);
+  assert.equal(evaluateEdit(gov, "docs/architecture/adr/ADR-0007-x.md", { agent: "agd-analyst" }).effect, null);
+  assert.equal(evaluateEdit(gov, "docs/design/prd/prd.md", worker).code, "AGD_NORMATIVE");
+  assert.match(evaluateEdit(gov, "docs/design/epics.md", worker).message, /open a change request/);
+  assert.equal(evaluateEdit(gov, "changes/approved/CR-0001-x/change.md", architect).code, "AGD_HUMAN_ONLY");
+  assert.equal(evaluateEdit(gov, ".engineering/baseline.json", architect).code, "AGD_HUMAN_ONLY");
+  assert.equal(evaluateShell(gov, "echo x >> docs/design/epics.md", architect).effect, null);
+  assert.equal(evaluateShell(gov, "echo x >> docs/design/epics.md", worker).effect, "deny");
+  assert.equal(evaluateShell(gov, "cp x .engineering/baseline.json", architect).effect, "deny");
+  assert.equal(evaluateShell(gov, "node .engineering/agd/agd.mjs change approve CR-0001", architect).effect, "deny");
+});

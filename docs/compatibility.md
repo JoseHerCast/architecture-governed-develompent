@@ -26,7 +26,8 @@ con binarios reales descargados por el propio instalador.
 | Modelos comerciales reales (Sol, Terra, Luna, Opus, GLM…) | ⚠️ no verificado aquí | IDs de OpenAI y Anthropic presentes en el catálogo embebido de OpenCode 2.2.5; los de OpenCode Go se validan con `agd models check` |
 | Claude Pro vía `claude-agent` | ⚠️ con reserva | la integración existe y resuelve; ver [subscriptions.md](subscriptions.md) |
 | Langfuse plugin 0.7.0 | ⚠️ no verificado aquí | requiere Langfuse ≥ 4.59.0 ([langfuse.md](langfuse.md)) |
-| BMAD 6.12.4 en un proyecto gobernado | ✅ verificado | instalación no interactiva vía `agd init`, poda a 17 skills, salida en `_bmad-output/`, `AGENTS.md` intacto, registro de Gentle AI (17 + 3), actualización a 6.12.3 y rollback |
+| BMAD 6.12.4 en un proyecto gobernado | ✅ verificado | instalación no interactiva vía `agd init`, poda a 18 skills; sus resolvers confirman `planning_artifacts = docs/design`, rutas fijas y `persistent_facts`; `AGENTS.md` intacto; actualización a 6.12.3 y rollback |
+| Separación diseño / implementación | ✅ verificado | OpenCode 2.2.5 + Gentle AI 4.3.1: última regla sobre `docs/**` = `allow` en `agd-analyst`/`agd-architect`, `deny` en revisor y agentes de Gentle AI; prueba de host: el arquitecto escribe el PRD y no código, el worker escribe código y no el PRD (ni por shell) |
 | `agd update` | ✅ verificado | Engram 3.6.2 ⇄ 3.6.1, OpenCode + SDK 2.2.5 ⇄ 2.2.4 (con `gentle-ai sync`), BMAD 6.12.4 ⇄ 6.12.3, `--locked`, bloqueo de versión mayor |
 
 ## Hallazgos que condicionaron el diseño
@@ -61,7 +62,9 @@ Todos reproducidos contra OpenCode 2.2.5 salvo que se indique lo contrario.
     ejecución puede tardar o colgarse si ese host está bloqueado.
 15. **BMAD 6.12 instala skills en `.agents/skills`, OpenCode 2.2.5 las carga y Gentle AI las indexa**, incluidas las de
     implementación (`bmad-build`, `bmad-agent-dev`…). → agd las elimina tras cada instalación o actualización.
-16. **BMAD guarda "project knowledge" en `docs/` por defecto**, que aquí es normativo. → se redirige a `_bmad-output/`.
+16. **BMAD guarda cada PRD/arquitectura/UX en carpetas fechadas por ejecución** (`prd-<proyecto>-<fecha>/`) y regenera
+    `_bmad/config.toml` en cada actualización. → agd fija rutas en `docs/design/` mediante los overrides de equipo
+    `_bmad/custom/*.toml`, que el instalador nunca toca.
 17. **No se puede sobrescribir un binario en ejecución en Linux** (`ETXTBSY`, p. ej. el servidor de Engram). → el instalador
     reemplaza de forma atómica (renombrado).
 

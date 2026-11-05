@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { BMAD_DEFAULTS, bmadInstallArgs, bmadStatus, importBmad, pruneBmad } from "../../tools/agd/lib/bmad.mjs";
+import { BMAD_DEFAULTS, bmadInstallArgs, bmadStatus, importBmad, pruneBmad, writeBmadOverrides } from "../../tools/agd/lib/bmad.mjs";
 import { createChange } from "../../tools/agd/lib/changes.mjs";
 import { loadGovernance } from "../../tools/agd/lib/config.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
@@ -34,13 +34,28 @@ test("init seeds BMAD config and ignores its working output", () => {
   assert.ok(gov.historical_paths.includes("_bmad-output/**"));
 });
 
-test("install arguments keep BMAD output out of the normative docs/", () => {
+test("BMAD writes the baseline in docs/design with fixed locations, via durable overrides", () => {
   const { root, gov } = project();
   const args = bmadInstallArgs(root, gov, { version: "6.12.4", action: "update" });
   assert.ok(args.includes("bmad-method@6.12.4"));
-  assert.ok(args.includes("bmm.project_knowledge=_bmad-output/project-knowledge"));
   assert.deepEqual(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2), ["--tools", "opencode"]);
   assert.deepEqual(args.slice(-2), ["--action", "update"]);
+  assert.ok(!gov.bmad.excluded_skills.includes("bmad-create-epics-and-stories"), "stories are design artifacts");
+
+  mkdirSync(path.join(root, "_bmad/custom"), { recursive: true });
+  writeFileSync(path.join(root, "_bmad/custom/config.toml"), "# Team overrides\n[agents.bmad-agent-pm]\ndescription = \"Short PRDs\"\n");
+  const changed = writeBmadOverrides(root, gov);
+  assert.ok(changed.includes("_bmad/custom/config.toml") && changed.includes("_bmad/custom/bmad-prd.toml"));
+  const central = readFileSync(path.join(root, "_bmad/custom/config.toml"), "utf8");
+  assert.match(central, /planning_artifacts = "\{project-root\}\/docs\/design"/);
+  assert.match(central, /communication_language = "Spanish"/);
+  assert.match(central, /\[agents\.bmad-agent-pm\]/, "user overrides outside the agd block are kept");
+  const prd = readFileSync(path.join(root, "_bmad/custom/bmad-prd.toml"), "utf8");
+  assert.match(prd, /prd_output_path = "\{planning_artifacts\}"/);
+  assert.match(prd, /run_folder_pattern = "prd"/, "no dated run folders");
+  assert.match(prd, /engineering-policy\.md/);
+  assert.deepEqual(writeBmadOverrides(root, gov), [], "idempotent");
+  assert.ok(existsSync(path.join(root, "docs/design")));
 });
 
 test("prune removes implementation-phase skills and commands only", () => {

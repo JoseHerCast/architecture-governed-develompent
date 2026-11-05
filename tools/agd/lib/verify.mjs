@@ -136,6 +136,10 @@ export function verifyProject(root, gov, { strict = false } = {}) {
     }
   }
 
+  const designDir = gov.bmad?.design_folder ?? gov.normative?.design_dir;
+  if (designDir && gov.bmad?.enabled !== false && existsSync(path.join(root, "_bmad")) && !matchAny(`${designDir}/prd/prd.md`, gov.normative_paths)) {
+    r.warn("DESIGN_NOT_NORMATIVE", `${designDir}/ (BMAD documents) is not covered by normative_paths in ${PATHS.governance}: add "docs/**" so implementation agents cannot change it`);
+  }
   if ((gov.owners ?? []).some((o) => /your-github-user/.test(o))) r.warn("OWNERS_PLACEHOLDER", `${PATHS.governance}: set "owners" and .github/CODEOWNERS to real reviewers`);
   if (!existsSync(path.join(root, PATHS.policy))) r.error("NO_POLICY", `Missing ${PATHS.policy} (run "agd upgrade")`);
 
@@ -205,13 +209,13 @@ export function verifyDiff(root, gov, options = {}) {
     const known = new Set((baseBaseline.history ?? []).map((h) => `${h.version}|${h.change}`));
     const promoted = (headBaseline.history ?? []).filter((h) => !known.has(`${h.version}|${h.change}`));
     if (!promoted.length) {
-      r.error("NORMATIVE_WITHOUT_PROMOTION", `Normative files changed without promoting an approved change request: ${normative.map((f) => f.path).join(", ")}. Use "agd change draft" + approval + "agd change promote".`);
+      r.error("NORMATIVE_WITHOUT_PROMOTION", `Baseline files changed without an approved change request: ${normative.map((f) => f.path).join(", ")}. Design changes are made by design agents inside a change request and accepted by a human with "agd change approve".`);
     }
     if (cc.normative_changes_must_match_drafts) {
       for (const f of normative) {
         const entry = promoted.find((h) => (h.files ?? []).includes(f.path));
         if (!entry) {
-          if (promoted.length) r.error("NORMATIVE_NOT_IN_PROMOTION", `${f.path} changed but is not part of promoted ${promoted.map((h) => h.change).join(", ")}`);
+          if (promoted.length) r.error("NORMATIVE_NOT_IN_PROMOTION", `${f.path} changed but is not part of the approval of ${promoted.map((h) => h.change).join(", ")} (edited after approval: put further edits in a new change request)`);
           continue;
         }
         const state = stateAtHead.get(entry.change);
@@ -222,7 +226,14 @@ export function verifyDiff(root, gov, options = {}) {
         const dirs = showTreeDirs(root, head, `${gov.changes_dir}/${state}`).filter((d) => d.startsWith(entry.change));
         const draft = dirs.length ? showFile(root, head, `${gov.changes_dir}/${state}/${dirs[0]}/drafts/${f.path}`) : null;
         const actual = showFile(root, head, f.path);
-        if (!draft || !actual || sha256(draft) !== sha256(actual)) {
+        // What the human accepted is fingerprinted at approval time: later edits are not approved.
+        if (entry.sha256 && f.path in entry.sha256 && (actual ? sha256(actual) : null) !== entry.sha256[f.path]) {
+          r.error("NORMATIVE_CHANGED_AFTER_APPROVAL", `${f.path} changed after ${entry.change} was approved; put further edits in a new change request`);
+          continue;
+        }
+        // Direct design edits (no draft for this file) were reviewed as part of the approval itself.
+        if (!draft) continue;
+        if (!actual || sha256(draft) !== sha256(actual)) {
           r.error("NORMATIVE_DIFFERS_FROM_DRAFT", `${f.path} does not match the approved draft in ${entry.change}`);
         }
       }

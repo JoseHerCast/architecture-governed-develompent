@@ -80,3 +80,21 @@ test("verify catches stale, unknown and duplicate references", () => {
   assert.ok(codes.includes("DUPLICATE_ID"));
   assert.ok(codes.includes("SUPERSEDED_WITHOUT_SUCCESSOR"));
 });
+
+test("BMAD PRD format is indexed; working notes are not", () => {
+  const root = fixture({
+    ...BASE,
+    "docs/design/prd/prd.md": "---\ntitle: PRD\nstatus: final\n---\n## 4. Features\n### 4.1 Triage\n**Functional Requirements:**\n\n#### FR-1: Analyst triages an alert\n\nAnalyst can triage. Realizes UJ-1. Constrained by BR-001.\n\n#### FR-2: Enrichment\n\nSee FR-1 and NFR-1.\n\n## 8. Cross-Cutting NFRs\n- **NFR-1**: p95 enrichment under 2 s.\n- **NFR-2** — Audit every triage decision.\n",
+    "docs/product/requirements.md": "## FR-001: Legacy hand-written requirement\n",
+    "docs/design/prd/review-adversarial.md": "#### FR-1: quoted in a review, must not duplicate\n",
+    "docs/design/architecture/.memlog.md": "## FR-2: decision log mention\n",
+  });
+  const index = buildIndex(root, DEFAULT_GOVERNANCE);
+  assert.deepEqual(index.errors, []);
+  for (const id of ["FR-1", "FR-2", "NFR-1", "NFR-2", "BR-001", "ADR-0002"]) assert.ok(index.items.has(id), id);
+  assert.equal(index.items.get("NFR-2").title, "Audit every triage decision.");
+  assert.deepEqual(index.items.get("FR-2").refs.sort(), ["FR-1", "NFR-1"]);
+  assert.ok(!index.sources.some((s) => s.includes("review-") || s.includes("memlog")));
+  const { report } = verifyProject(root, DEFAULT_GOVERNANCE);
+  assert.deepEqual(report.errors, []);
+});

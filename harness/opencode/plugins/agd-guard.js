@@ -3,8 +3,9 @@
 // 1. Model routing: assigns each governed agent the model of its role (.engineering/models.json),
 //    corrects `model` overrides passed to the `subagent` tool, records every model request in
 //    .engineering/local/routing.jsonl and, in "enforce" mode, blocks agents running on the wrong model.
-// 2. Governance: denies agent edits and shell writes to normative and human-only paths
-//    (.engineering/governance.json). Normative documents change only through change-request drafts.
+// 2. Governance: the baseline (docs/) may be edited only by design agents (agd-analyst, agd-architect and
+//    the BMAD skills they run); implementation agents (Gentle AI ODD) are denied edits and shell writes there.
+//    Human-only paths (approvals, governance config, gates) are denied to every agent.
 //
 // Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before",
 // session "context" / "model.request", permission "evaluate".
@@ -175,7 +176,7 @@ export default {
         if (request.effect === "deny") return;
         const g = gov();
         const active = activeChange(root);
-        const state = { activeChange: active, activeChangeApproved: active ? changeIsApproved(root, g, active.id) : false };
+        const state = { agent: request.agent, activeChange: active, activeChangeApproved: active ? changeIsApproved(root, g, active.id) : false };
         let decision = null;
         if (isEditAction(request.action)) {
           for (const resource of request.resources ?? []) {

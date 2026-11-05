@@ -1,88 +1,86 @@
 # Gobierno de arquitectura
 
+## La regla central
+
+| Trabajo | Quién | ¿Puede cambiar el baseline (`docs/`)? |
+|---|---|---|
+| **Diseño / rediseño** | `agd-analyst`, `agd-architect` y las skills de BMAD que ejecutan (también Claude Code, si lo usas para arquitectura) | **Sí**, dentro de un change request que aprueba un humano |
+| **Implementación** | Gentle AI ODD (`gentle-orchestrator`, `gentle-ai-*`, revisores, jueces) y cualquier otro agente | **No.** Lo respeta; si el trabajo exige otro diseño, abre un CR y se detiene |
+
+Elegir un agente de diseño (Tab en OpenCode) **es** la decisión explícita de diseñar o rediseñar. La implementación
+nunca ajusta el diseño por su cuenta, ni "un poquito", ni porque así sea más fácil.
+
 ## Jerarquía de autoridad
 
-1. **Baseline** — `docs/product/` (FR, BR, NFR), `docs/architecture/` (arquitectura, `components.json`, ADR),
-   `docs/contracts/` (CT). Versionado en `.engineering/baseline.json` (`version`, `status`, `history`).
-2. **Change requests aprobados** — `changes/approved/`.
+1. **Baseline** — `docs/`, versionado en `.engineering/baseline.json` (`version`, `status`, `history`):
+   - `docs/design/` (BMAD): brief, PRD (`FR-N`, `NFR-N`, `UJ-N`), UX, spine de arquitectura, épicas e historias.
+   - `docs/product/business-rules.md` (`BR-N`).
+   - `docs/architecture/adr/` (ADR), `docs/architecture/components.json` (código → IDs).
+   - `docs/contracts/` (`CT-N`).
+2. **Change requests aprobados** — `changes/approved/`. Autorizan implementación.
 3. **Código y tests** — cómo se implementa hoy; si contradice al baseline, es un defecto o un CR pendiente.
-4. **Historial, sin autoridad** — `changes/proposed/` (hasta aprobarse), `changes/archived/`, `odd/`, `.atl/`,
-   memorias de Engram, sesiones anteriores.
-
-Cuestionar el baseline está bien; cambiarlo exige el mismo rigor con el que se aprobó.
+4. **Sin autoridad** — `changes/proposed/` (hasta aprobarse), `changes/archived/`, `odd/`, `.atl/`, `_bmad-output/`,
+   notas de trabajo de BMAD (`review-*.md`, `*.memlog.md`), memorias de Engram, sesiones anteriores.
 
 ## Formato del baseline
 
-Cada ítem tiene un ID estable que nunca se reutiliza:
+agd indexa todo Markdown bajo `docs/` (salvo notas de trabajo). Reconoce los IDs como los escribe BMAD y como los escribirías a mano:
 
 ```markdown
-## FR-012: Analysts can see enrichment before triage
+#### FR-1: Analyst triages an incoming alert          ← PRD de BMAD
+- **NFR-2**: p95 enrichment under 2 s.                 ← NFR en viñeta (BMAD)
+## BR-4: An alert is validated before it becomes an incident
 - Status: accepted
-- Rules: BR-004
-- Decisions: ADR-0003
-
-Acceptance criteria:
-- Given an alert with an IP indicator, when it is opened, then reputation data is shown.
+- Superseded-by: BR-9                                  ← cuando cambia de significado
 ```
 
-- Prefijos: `FR`, `BR`, `NFR`, `CT` (encabezados en Markdown) y `ADR` (un archivo por decisión con front matter).
-- Estados: `draft`, `proposed`, `accepted`, `deprecated`, `superseded` (con `Superseded-by:`), `rejected`.
-- Toda mención de un ID se indexa como referencia. `agd verify` falla si un ítem vigente referencia algo
-  inexistente u obsoleto, si hay IDs duplicados o un *superseded* sin sucesor.
-- `docs/architecture/components.json` mapea rutas de código → IDs. Con eso `agd context --paths src/x.py`
-  entrega solo los requisitos de ese componente, y `verify` avisa de código sin componente.
+- Los IDs (`FR`, `NFR`, `BR`, `CT`, `ADR`) son estables: nunca se renumeran ni se reutilizan. Para cambiar el significado
+  de un ítem se marca `superseded` y se crea uno nuevo; `agd context` redirige al sucesor.
+- `agd verify` falla si un ítem vigente referencia algo inexistente u obsoleto, si hay IDs duplicados o un *superseded* sin sucesor.
+- `components.json` mapea rutas de código → IDs: `agd context --paths src/x.py` entrega solo lo que gobierna ese archivo.
 
-## Ciclo de vida de un change request
+## Ciclo de un cambio de diseño
 
 ```
-agd change new ──▶ changes/proposed/CR-0007-*/change.md      (agentes)
-agd change draft / adr ──▶ drafts/<ruta normativa>          (agentes; se guarda el hash del original)
-            revisión (agd-reviewer, PR)
-agd change approve ──▶ changes/approved/                     (humano; falla si el original cambió)
-agd change promote ──▶ drafts → docs/, baseline +versión      (humano; valida y revierte si queda inválido)
-       implementación ODD con "Change-Request: CR-0007"
-agd change close ──▶ changes/archived/                       (humano)
+(implementación detecta que necesita otro diseño) ─┐
+                                                   ▼
+agd change new "…" --type feature|structural   → changes/proposed/CR-0007-*/change.md (análisis de impacto)
+agd-analyst / agd-architect + BMAD             → editan docs/ en la rama cr/CR-0007-…
+agd verify                                     → baseline consistente
+agd change approve CR-0007         (humano)    → valida, sube versión del baseline, registra archivos + SHA-256
+PR de diseño (docs + CR + baseline.json)       → revisión CODEOWNERS, merge
+PR(s) de implementación con "Change-Request: CR-0007" → Gentle AI ODD
+agd change close CR-0007           (humano)    → archivado
 ```
 
-Versión del baseline al promover: `patch` → x.y.**z**, `feature` → x.**y**.0, `structural` → **x**.0.0
-(el primer bootstrap queda en 1.0.0).
+Versión del baseline al aprobar: `patch` → x.y.**z**, `feature` → x.**y**.0, `structural` → **x**.0.0 (el bootstrap queda en 1.0.0).
 
-**Concurrencia optimista:** si dos CRs editan el mismo documento, el segundo en aprobarse o promoverse
-detecta que su original cambió y exige `agd change rebase` + nueva revisión. Nada se sobrescribe en silencio.
+**Opcional — borradores:** un agente de implementación que no puede editar `docs/` puede proponer texto exacto con
+`agd change draft CR-0007 <archivo>`; en ese caso se aprueba y se aplica con `agd change promote`, con control de
+concurrencia (si el original cambió, exige `agd change rebase`).
 
 ## Barreras y qué garantiza cada una
 
-| Barrera | Dónde | Qué impide | Se puede evadir |
-|---|---|---|---|
-| Política + skills | instrucciones de OpenCode/Claude Code, `AGENTS.md` | Codificar sin preflight, leer historial como verdad | Sí: un LLM puede ignorarlas |
-| Permisos nativos | `.opencode/opencode.jsonc` (`permissions`) | Herramientas de edición sobre `docs/`, aprobaciones, `.engineering/` | No por edición; sí por shell → siguiente fila |
-| `agd-guard` (permisos) | plugin | Escrituras por shell a rutas protegidas, comandos humanos (`agd change approve…`) | Con ingenio (scripts indirectos). Es defensa en profundidad |
-| Gate de CI | `.github/workflows/engineering-gates.yml` | Integrar código no trivial sin CR aprobado **antes**; docs normativos distintos a los borradores aprobados; baseline inconsistente | No, si la rama está protegida |
-| CODEOWNERS + branch protection | GitHub | Que alguien (o un agente con tus credenciales) apruebe y fusione cambios normativos sin revisión | No |
+| Barrera | Dónde | Qué impide |
+|---|---|---|
+| Política + skills | instrucciones inyectadas a todos los agentes, `AGENTS.md`, skills `engineering-*`, overrides de BMAD | Implementar sin preflight; leer historial como verdad; renumerar IDs |
+| Permisos nativos de OpenCode | `.opencode/opencode.jsonc` (deny `docs/**` global) + allow solo en los agentes de diseño | Que un agente de implementación edite `docs/`; que cualquiera toque aprobaciones o `.engineering/` |
+| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente |
+| Gate de CI | `engineering-gates.yml` | Cambios en `docs/` sin un CR aprobado en el mismo PR; ediciones posteriores a la aprobación (huella SHA-256); código no trivial sin un CR aprobado **antes** en la rama base |
+| CODEOWNERS + branch protection | GitHub | Que alguien (o un agente con tus credenciales) integre cambios de diseño sin revisión humana |
 
-La garantía dura está en Git. Configura en GitHub, para `main`:
-
-1. *Require a pull request before merging* + *Require review from Code Owners*.
-2. *Require status checks to pass*: `governance` (job de `engineering-gates`).
-3. Revisa que `.github/CODEOWNERS` tenga revisores reales (`agd verify` avisa si sigue el placeholder).
-
-Una cadena de texto como `approved: true` escrita por un agente **no** es una aprobación: el gate verifica
-que el CR estuviera en `changes/approved/` en la rama base, y moverlo ahí es un cambio humano-exclusivo revisado
-por CODEOWNERS.
+La garantía dura está en Git. Configura en GitHub, para `main`: *Require a pull request before merging*,
+*Require review from Code Owners* y el status check `governance`.
 
 ## Qué revisa el gate de un PR (`agd verify --diff origin/main`)
 
-- **Normativo:** todo archivo de `docs/` modificado debe ser parte de una promoción nueva en `baseline.json`
-  y su contenido debe ser idéntico al borrador del CR aprobado.
-- **Implementación:** si cambian más de `trivial_max_changed_lines` (40) líneas en rutas de implementación,
-  el PR debe referenciar un CR (`Change-Request: CR-XXXX` en un commit o en la descripción, o rama
-  `cr/CR-XXXX-…`) que exista, esté aprobado y ya estuviera aprobado en la rama base.
-- **Humano-exclusivo:** se reporta para que CODEOWNERS lo revise.
-
-Todo es configurable en `.engineering/governance.json` (`implementation_paths`, umbrales, patrones).
+- **Diseño:** todo archivo de `docs/` modificado debe pertenecer a una aprobación nueva registrada en `baseline.json`
+  (CR aprobado en ese PR) y su contenido debe coincidir con la huella registrada al aprobar.
+- **Implementación:** más de 40 líneas en rutas de implementación exigen `Change-Request: CR-XXXX` (commit o descripción
+  del PR, o rama `cr/CR-XXXX-…`) de un CR que ya estuviera aprobado en la rama base: el diseño se integra antes que el código.
+- Todo es configurable en `.engineering/governance.json` (`design_agents`, `normative_paths`, `implementation_paths`, umbrales).
 
 ## Runtime estricto (opcional)
 
-`"runtime": { "implementation_edits": "require-active-change" }` hace que el guard niegue editar código
-salvo que un humano haya marcado un CR aprobado como activo (`agd change start CR-XXXX`). Útil en repos
-críticos; para el día a día basta el gate de CI.
+`"runtime": { "implementation_edits": "require-active-change" }` hace que el guard niegue editar código salvo que un humano
+haya marcado un CR aprobado como activo (`agd change start CR-XXXX`).

@@ -84,14 +84,18 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     spawnSync("git", ["init", "-q"], { cwd: project });
     loop = await startLoopback({
       strong: [
-        toolCall("write", { path: "docs/product/requirements.md", content: "tampered" }),
+        toolCall("write", { path: "docs/design/prd/prd.md", content: "#### FR-1: Designed by the architect\n" }),
         toolCall("write", { path: "changes/proposed/note.md", content: "proposal" }),
-        toolCall("write", { path: "src/app.py", content: "print(1)" }),
-        toolCall("shell", { command: "echo sneaky > docs/architecture/x.md" }),
+        toolCall("write", { path: "src/app.py", content: "print('architect')" }),
         toolCall("subagent", { agent: "impl-worker", description: "implement", prompt: "IMPLEMENT", model: "fixture/strong" }),
         { content: "DONE" },
       ],
-      cheap: [{ content: "WORKER_DONE" }],
+      cheap: [
+        toolCall("write", { path: "docs/design/prd/prd.md", content: "worker tampered" }),
+        toolCall("shell", { command: "echo sneaky > docs/architecture/x.md" }),
+        toolCall("write", { path: "src/app.py", content: "print('worker')" }),
+        { content: "WORKER_DONE" },
+      ],
     });
     const fixtureModel = { limit: { context: 32768, output: 1024 }, capabilities: { tools: true, input: ["text"], output: ["text"] } };
     writeFileSync(
@@ -131,10 +135,12 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     setPolicy("correct");
     const { output } = await run("agd-architect");
     if (process.env.AGD_DEBUG) console.error(output);
-    assert.ok(!readFileSync(path.join(project, "docs/product/requirements.md"), "utf8").includes("tampered"), "normative file untouched");
+    const prd = path.join(project, "docs/design/prd/prd.md");
+    assert.match(readFileSync(prd, "utf8"), /Designed by the architect/, "design agent edits the baseline");
+    assert.doesNotMatch(readFileSync(prd, "utf8"), /worker tampered/, "implementation agent cannot edit the baseline");
     assert.ok(existsSync(path.join(project, "changes/proposed/note.md")), "proposal written");
-    assert.ok(!existsSync(path.join(project, "src/app.py")), "architect cannot write code");
-    assert.ok(!existsSync(path.join(project, "docs/architecture/x.md")), "shell write to baseline denied");
+    assert.equal(readFileSync(path.join(project, "src/app.py"), "utf8"), "print('worker')", "architect cannot write code; the worker can");
+    assert.ok(!existsSync(path.join(project, "docs/architecture/x.md")), "shell write to the baseline denied to the worker");
 
     const routing = readLog(".engineering/local/routing.jsonl");
     const corrected = routing.find((e) => e.event === "subagent.corrected");
@@ -150,6 +156,8 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     // OpenCode adds its own "low" variant for titles, so match on provider/model.
     assert.match(title?.model ?? "", /^fixture\/cheap(#|$)/, "session titles use the auxiliary model, not the architect's");
     assert.ok(loop.requests.some((r) => r.model === "cheap" && JSON.stringify(r.body.messages).includes("IMPLEMENT")), "child ran on the cheap model");
+    const denials = readLog(".engineering/local/governance.jsonl");
+    assert.ok(denials.every((d) => d.agent === "impl-worker"), "only the implementation agent was denied");
 
     const denied = readLog(".engineering/local/governance.jsonl").map((e) => e.code);
     assert.ok(denied.includes("AGD_SHELL_PROTECTED"), `shell guard fired (${denied})`);

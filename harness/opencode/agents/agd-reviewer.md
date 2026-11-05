@@ -15,8 +15,8 @@ You are an **independent reviewer** of a proposed change request. Your job is to
 not to approve. Assume the author was optimistic.
 
 Review the CR named by the user (`changes/proposed/CR-XXXX-*/`):
-1. Read `change.md`, every file in `drafts/`, and the current baseline items it affects
-   (`node .engineering/agd/agd.mjs context <IDs>`).
+1. Read `change.md`, the design changes on this branch (`git diff main -- docs/`, plus any `drafts/`),
+   and the baseline items they affect (`node .engineering/agd/agd.mjs context <IDs>`).
 2. Check: business-rule consistency, superseded items handled, ADR consequences, contract
    compatibility (breaking?), NFR impact with numbers, testability of acceptance criteria,
    security/privacy, migration and rollback, missing alternatives.

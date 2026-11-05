@@ -139,5 +139,48 @@ test("CI gate: design must be approved before code, normative text must equal ap
   assert.deepEqual(codes(gate()), []);
   appendFileSync(path.join(root, "docs/product/business-rules.md"), "\nextra unapproved sentence\n");
   git(root, "commit", "-qam", "tamper");
-  assert.deepEqual(codes(gate()), ["NORMATIVE_DIFFERS_FROM_DRAFT"]);
+  assert.deepEqual(codes(gate()), ["NORMATIVE_CHANGED_AFTER_APPROVAL"]);
+});
+
+test("direct design flow: design agents edit docs/, approval accepts it, CI separates design from code", () => {
+  const { root, gov } = project();
+  const gate = (opts = {}) => verifyDiff(root, gov, { base: "main", branch: opts.branch ?? "feature", prText: opts.prText ?? "" });
+  const codes = (r) => r.report.errors.map((e) => e.code);
+
+  // Design PR: BMAD/design agents write the baseline directly inside CR-0001.
+  git(root, "checkout", "-qb", "cr/CR-0001-baseline");
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  mkdirSync(path.join(root, "docs/design/prd"), { recursive: true });
+  writeFileSync(path.join(root, "docs/design/prd/prd.md"), "#### FR-1: Triage alerts\n\nAnalysts triage. Constrained by BR-1.\n\n- **NFR-1**: p95 under 2 s.\n");
+  appendFileSync(path.join(root, "docs/product/business-rules.md"), "\n## BR-1: Validate before incident\n- Status: accepted\n");
+  const approved = approveChange(root, gov, cr.id, { by: "Owner", validate: validate(root, gov) });
+  assert.equal(approved.meta.baseline_after, "1.0.0");
+  assert.deepEqual([approved.meta.accepted_files].flat().sort(), ["docs/design/prd/prd.md", "docs/product/business-rules.md"]);
+  assert.equal(loadBaseline(root).status, "accepted");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "Design: initial baseline");
+  assert.deepEqual(codes(gate()), [], "design PR with an approved CR passes");
+
+  // Editing the design after approval is not covered by that approval.
+  appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\n#### FR-2: Sneaked in after approval\n");
+  git(root, "commit", "-qam", "late edit");
+  assert.deepEqual(codes(gate()), ["NORMATIVE_CHANGED_AFTER_APPROVAL"]);
+  git(root, "reset", "-q", "--hard", "HEAD~1");
+
+  // Approval refuses an inconsistent baseline.
+  git(root, "checkout", "-q", "main");
+  git(root, "merge", "-q", "--ff-only", "cr/CR-0001-baseline");
+  const bad = createChange(root, gov, { title: "Broken design", type: "feature" });
+  appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\n#### FR-3: Uses BR-99\n");
+  assert.throws(() => approveChange(root, gov, bad.id, { by: "Owner", validate: validate(root, gov) }), /inconsistent.*UNKNOWN_REF/s);
+  git(root, "checkout", "-q", "--", "docs");
+  git(root, "clean", "-qfd", "changes");
+
+  // Implementation PR afterwards: authorized by the CR approved on main.
+  git(root, "checkout", "-qb", "impl");
+  mkdirSync(path.join(root, "src"), { recursive: true });
+  writeFileSync(path.join(root, "src/triage.py"), Array.from({ length: 80 }, (_, i) => `x${i} = ${i}`).join("\n"));
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "Implement triage", "-m", "Change-Request: CR-0001");
+  assert.deepEqual(codes(gate()), []);
 });

@@ -17,7 +17,8 @@ export const PATHS = {
   vendoredCli: ".engineering/agd/agd.mjs",
 };
 
-export const ID_PATTERN = /\b(FR|BR|NFR|CT|ADR|CR)-\d{3,4}\b/g;
+// FR-1 (BMAD PRDs) and FR-001 (hand-written) are both valid; IDs are compared as written.
+export const ID_PATTERN = /\b(FR|BR|NFR|CT|ADR|CR)-\d+\b/g;
 
 export const ITEM_STATUSES = ["draft", "proposed", "accepted", "deprecated", "superseded", "rejected"];
 export const INACTIVE_STATUSES = ["deprecated", "superseded", "rejected"];
@@ -33,16 +34,20 @@ export const DEFAULT_GOVERNANCE = {
   project: "project",
   owners: ["@your-github-user"],
   normative: {
-    requirements: ["docs/product/requirements.md"],
-    business_rules: ["docs/product/business-rules.md"],
-    non_functional: ["docs/product/non-functional.md"],
-    architecture: ["docs/architecture/architecture.md"],
+    // Every Markdown file under normative_paths is indexed for FR/BR/NFR/CT items, except the
+    // decisions and contracts folders (parsed separately) and the exclusions below.
+    design_dir: "docs/design",
     decisions_dir: "docs/architecture/adr",
     contracts_dir: "docs/contracts",
     components: "docs/architecture/components.json",
+    // BMAD working notes that live next to its deliverables: never indexed as baseline items.
+    index_exclude: ["**/review-*.md", "**/*validation*.md", "**/*.memlog.md", "**/.memlog.md", "**/README.md", "**/_*.md"],
   },
-  // Paths whose content is normative: only changed through an approved change request.
-  normative_paths: ["docs/product/**", "docs/architecture/**", "docs/contracts/**"],
+  // The baseline. Design agents (and the BMAD skills they run) may edit it as part of a change
+  // request; implementation agents (Gentle AI ODD) may not. A human approves every change.
+  normative_paths: ["docs/**"],
+  // Agents allowed to change the baseline: an explicit design / redesign session.
+  design_agents: ["agd-analyst", "agd-architect"],
   // Paths agents may never modify (approvals, baseline, governance config, gates).
   human_only_paths: [
     "changes/approved/**",
@@ -63,7 +68,7 @@ export const DEFAULT_GOVERNANCE = {
     trivial_max_changed_lines: 40,
     // The referenced change request must already be approved on the base branch.
     require_prior_approval: true,
-    // Normative changes must equal the approved drafts byte-for-byte.
+    // When a change request carries drafts/, the promoted files must equal them byte-for-byte.
     normative_changes_must_match_drafts: true,
     cr_trailer: "Change-Request",
     branch_pattern: "(?:^|/)(CR-\\d{4})(?:\\b|-)",

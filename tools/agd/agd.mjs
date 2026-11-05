@@ -209,7 +209,7 @@ async function main(argv) {
     case "init": {
       const target = sub ?? flags.dir;
       if (!target) throw new AgdError("Usage: agd init <project-dir> [--name N] [--owner @user]");
-      const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force) });
+      const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force), bmad: !flags["no-bmad"] });
       printActions(actions);
       registerProject(root);
       const gov = loadGovernance(root);
@@ -533,8 +533,11 @@ function changeCommand(root, gov, sub, rest, flags) {
       return;
     }
     case "approve": {
-      const cr = approveChange(root, gov, rest[0], { by: humanName(root, flags), note: flags.note });
-      out(`✓ ${cr.id} approved by ${cr.meta.approved_by} → ${cr.relDir}\n  Commit this approval (reviewed by CODEOWNERS), then: agd change promote ${cr.id}`);
+      const cr = approveChange(root, gov, rest[0], { by: humanName(root, flags), note: flags.note, validate });
+      if (cr.meta.baseline_after) {
+        const files = [cr.meta.accepted_files ?? []].flat();
+        out(`✓ ${cr.id} approved by ${cr.meta.approved_by}: baseline v${cr.meta.baseline_after} accepted${files.length ? `\n${files.map((f) => `  ~ ${f}`).join("\n")}` : ""}\n  Commit docs/, the change request and .engineering/baseline.json together (CODEOWNERS reviews the PR).\n  Implementation then references it: "Change-Request: ${cr.id}".`);
+      } else out(`✓ ${cr.id} approved by ${cr.meta.approved_by} → ${cr.relDir}\n  It carries drafts: apply them with "agd change promote ${cr.id}".`);
       return;
     }
     case "reject": {

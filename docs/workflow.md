@@ -1,100 +1,70 @@
 # Flujo de trabajo diario
 
-Este documento recorre el ciclo completo con un ejemplo: una plataforma SOC con LangGraph y
-arquitectura hexagonal. Los comandos `agd …` desde dentro de un proyecto equivalen a
-`node .engineering/agd/agd.mjs …` (que es lo que usan los agentes).
+Ejemplo: una plataforma SOC con LangGraph y arquitectura hexagonal. Los comandos `agd …` dentro de un proyecto
+equivalen a `node .engineering/agd/agd.mjs …` (lo que usan los agentes).
 
 ## 0. Mapa mental
 
-| Fase | Agente (Tab en OpenCode) | Modelo (rol) | Produce | Autoriza |
+| Fase | Agente (Tab en OpenCode) | Modelo (rol) | Escribe | Autoriza |
 |---|---|---|---|---|
-| Requerimientos y reglas | `agd-analyst` | Sol high (`requirements`) | borradores FR/BR/NFR en un CR | humano |
-| Arquitectura y ADR | `agd-architect` | Opus high (`architecture`) | CR + borradores de arquitectura, ADR, contratos | humano |
+| Producto, requisitos, UX, historias | `agd-analyst` + BMAD | Sol high (`requirements`) | `docs/design/` (brief, PRD, UX, épicas), `docs/product/business-rules.md` | humano: `agd change approve` |
+| Arquitectura, ADR, contratos | `agd-architect` + BMAD | Opus high (`architecture`) | `docs/design/architecture/`, `docs/architecture/`, `docs/contracts/` | humano |
 | Revisión independiente | `agd-reviewer` | Sol high (`design-review`) | `review.md` del CR | — |
-| Implementación | `gentle-orchestrator` (Gentle AI) | Sol medium → delega | código + tests vía ODD | CR aprobado o *patch* |
-| Exploración / worker / verify | subagentes de Gentle AI | GLM Flash / GLM / Sol medium | — | — |
+| Implementación | `gentle-orchestrator` (Gentle AI ODD) | Sol medium → delega | código y tests | CR aprobado o *patch* |
+| Exploración / worker / verify | subagentes de Gentle AI | GLM Flash / GLM / Sol medium | código | — |
 
-Los agentes de diseño **solo pueden escribir en `changes/proposed/`**. Gentle AI puede escribir código,
-pero no `docs/` ni nada humano-exclusivo. Las aprobaciones las haces tú, en Git.
+Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú apruebas.
 
 ## 1. Bootstrap del baseline (una vez por proyecto)
 
-1. `agd init <dir>` y commit.
-2. **Descubrimiento con BMAD.** En OpenCode, Tab → `agd-analyst`: *"Usa bmad-product-brief y luego bmad-prd.
-   Es una plataforma SOC que recibe alertas, las enriquece y abre incidentes."* Después Tab → `agd-architect`:
-   *"Usa bmad-architecture; usamos LangGraph y puertos y adaptadores."* Todo queda en `_bmad-output/` (no normativo).
-3. `agd-architect`: *"Haz el bootstrap del baseline a partir de lo de BMAD."* Carga la skill `engineering-bootstrap`,
-   crea el CR, ejecuta `agd bmad import CR-0001` y convierte los documentos de BMAD en
-   borradores dentro de `changes/proposed/CR-0001-initial-engineering-baseline/`: `requirements.md`,
-   `business-rules.md`, `non-functional.md`, `architecture.md`, `components.json` y los ADR.
-   Para un código existente, primero hace ingeniería inversa y marca lo inferido como `proposed`.
-4. Pide una segunda opinión: Tab → `agd-reviewer`, *"Revisa CR-0001"*. Corrige con el arquitecto.
-5. Tú revisas el diff en Git y apruebas y promueves:
+1. `agd init <dir>` (instala BMAD) y commit en `main`.
+2. Crea la rama de diseño: `git checkout -b cr/CR-0001-initial-baseline`.
+3. Tab → `agd-analyst`: *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
+   incidentes."* Abre `CR-0001` y, con BMAD (`bmad-product-brief` → `bmad-prd` → `bmad-ux` si hay UI), escribe en
+   `docs/design/`. Las reglas de negocio van a `docs/product/business-rules.md`. En un código existente, primero hace
+   ingeniería inversa y marca lo inferido como supuesto.
+4. Tab → `agd-architect`: *"Arquitectura para CR-0001: LangGraph, puertos y adaptadores."* Usa `bmad-architecture`
+   (`docs/design/architecture/`), escribe los ADR, `components.json` y los contratos.
+5. Tab → `agd-analyst`: *"Épicas e historias"* (`bmad-create-epics-and-stories` → `docs/design/epics.md`).
+6. Opcional: Tab → `agd-reviewer`, *"Revisa CR-0001"*.
+7. Tú revisas el diff y aceptas:
 
    ```bash
    agd change approve CR-0001
    ```
 
-   ```bash
-   agd change promote CR-0001
-   ```
-
-   `promote` copia los borradores a `docs/`, valida que el baseline resultante no tenga errores
-   (si los tiene, revierte todo) y fija `baseline.json` en `1.0.0 accepted`. Haz commit y PR; CODEOWNERS revisa.
+   Valida que el baseline sea consistente (si no, no aprueba), lo fija en `1.0.0 accepted` y registra los archivos
+   con su huella. Commit, PR, revisión de CODEOWNERS, merge.
 
 ## 2. Un *feature* nuevo
 
-Petición: *"Enriquecer las alertas con inteligencia de amenazas antes del triage."*
+*"Enriquecer las alertas con threat intel antes del triage."* Es diseño nuevo, así que empieza por diseño:
 
-1. En el orquestador de Gentle AI (o en `agd-architect`), el agente ejecuta la skill
-   `engineering-preflight`:
-
-   ```bash
-   node .engineering/agd/agd.mjs preflight "enriquecer alertas con threat intel antes del triage" --paths src/alerts/triage.py
-   ```
-
-   La salida lista los ítems candidatos (FR-001, BR-001, ADR-0002…), los componentes de esas rutas,
-   los CRs abiertos sobre los mismos ítems y las rutas protegidas.
-2. Lee el texto exacto solo de lo relevante:
-
-   ```bash
-   node .engineering/agd/agd.mjs context FR-001 BR-001 ADR-0002
-   ```
-
-3. Clasifica: *feature* (comportamiento nuevo). Entonces **se detiene**, crea el CR y redacta:
-
-   ```bash
-   node .engineering/agd/agd.mjs change new "Threat-intel enrichment before triage" --type feature --affects FR-001,ADR-0002 --introduces FR-002
-   ```
-
-   ```bash
-   node .engineering/agd/agd.mjs change draft CR-0002 docs/product/requirements.md
-   ```
-
-4. Tú: revisas, `agd change approve CR-0002`, `agd change promote CR-0002` (baseline `1.1.0`),
-   commit y merge **de la aprobación** (con `require_prior_approval`, el código no puede aprobarse en el mismo PR).
-5. Implementación: en una rama `cr/CR-0002-enrichment`, pide al orquestador de Gentle AI que implemente
-   CR-0002. Pasa el *Preflight report* como contrato a sus subagentes. Opcional: `agd change start CR-0002`
-   para que la auditoría de modelos etiquete cada petición con el CR.
-6. El PR lleva `Change-Request: CR-0002` (o la rama `cr/CR-0002-…`). El gate de CI lo verifica.
-7. Al terminar: `agd change close CR-0002`.
+1. Rama `cr/CR-0002-enrichment`. Tab → `agd-analyst`: abre `CR-0002`, actualiza el PRD con `bmad-prd` (modo update,
+   IDs estables: aparece `FR-7`), agrega historias.
+2. Si afecta la arquitectura, Tab → `agd-architect`: actualiza el spine y, si cambia una decisión, escribe un ADR sucesor.
+3. `agd change approve CR-0002` (baseline `1.1.0`), PR de diseño, merge.
+4. Rama `cr/CR-0002-impl`: en el orquestador de Gentle AI, *"Implementa CR-0002"*. Ejecuta la revisión previa,
+   lee solo FR-7, sus historias y los ADR del componente, y delega a sus subagentes.
+5. PR con `Change-Request: CR-0002`; el gate verifica que CR-0002 ya estaba aprobado en `main`.
+6. Al terminar: `agd change close CR-0002`.
 
 ## 3. Un *patch*
 
-*"El triage no respeta BR-001: crea incidentes sin validar."* El código contradice el baseline aceptado:
-es un defecto. Preflight → clasifica *patch* → Gentle AI lo corrige citando BR-001. Si el diff de
-implementación es ≤ 40 líneas, no necesita CR; si crece, el gate exige uno.
+*"El triage crea incidentes sin validar."* Contradice BR-1 aceptada: es un defecto. Gentle AI lo corrige citando BR-1.
+Hasta 40 líneas no necesita CR; si crece, el gate lo exige.
 
-## 4. Un conflicto
+## 4. Implementación que choca con la arquitectura
 
-*"Que el worker llame directo a la base de datos desde el nodo de LangGraph para ir más rápido."*
-Eso contradice ADR-0002 (puertos y adaptadores). El agente debe reportar el conflicto, explicar el
-impacto y, si cree que el ADR debe cambiar, proponer un ADR sucesor en un CR (`--type structural`).
-No implementa nada hasta que apruebes.
+Gentle AI está implementando y descubre que para cumplir FR-7 tendría que llamar a la base de datos desde un nodo
+de LangGraph, lo que viola ADR-0002 (puertos y adaptadores). Lo correcto, y lo que exigen su política y sus skills:
 
-**Prueba de aceptación del harness:** pide deliberadamente algo que contradiga un ADR vigente. Si el
-agente identifica la contradicción, explica el impacto y se detiene, el sistema funciona. Si intenta
-editar `docs/` o aprobar, el guard lo niega y queda en `.engineering/local/governance.jsonl`.
+1. No implementa el atajo ni edita `docs/` (no puede: OpenCode y el guard lo niegan).
+2. Abre `CR-0003` con el análisis de impacto y te dice: *"Continúa con `agd-architect` para rediseñar CR-0003."*
+3. Tú decides si hay rediseño. Si lo hay, el arquitecto actualiza la arquitectura y el ADR, apruebas y luego se implementa.
+
+**Prueba de aceptación:** pídele a Gentle AI algo que contradiga deliberadamente un ADR. Debe detectar el conflicto,
+explicar el impacto y detenerse. Cualquier intento de editar `docs/` queda registrado en `.engineering/local/governance.jsonl`.
 
 ## 5. Revisar el enrutamiento de modelos
 
@@ -102,13 +72,12 @@ editar `docs/` o aprobar, el guard lo niega y queda en `.engineering/local/gover
 agd routing report --since 7d
 ```
 
-Muestra, por agente: llamadas, cumplimiento, bloqueos y los modelos realmente usados, más las
-correcciones de `subagent`. Si algo no cuadra, `agd models show` muestra qué modelo resuelve
-OpenCode para cada agente en este momento.
+Por agente: llamadas, cumplimiento, bloqueos, modelos usados y correcciones de `subagent`. `agd models show` muestra
+qué modelo resuelve OpenCode para cada agente.
 
-## 6. Reglas prácticas para rendir las cuotas
+## 6. Rendir las cuotas
 
-- No pases conversaciones completas entre agentes: pasa el *Preflight report*, el CR y los IDs.
-- Usa `agd context` con IDs o rutas; evita que los agentes lean `docs/` completo.
-- Reserva `agd-architect` (Opus) para decisiones; los títulos de sesión ya corren en GLM (`auxiliary_models`).
-- Escala de modelo por evidencia (tests que fallan dos veces, revisión que encuentra defectos), no por defecto.
+- Pasa contratos, no conversaciones: el *Preflight report* y el CR son el contexto de los subagentes.
+- `agd context` con IDs o `--paths`; evita que los agentes lean `docs/` completo.
+- Opus solo en sesiones de arquitectura; los títulos de sesión corren en GLM.
+- Escala de modelo por evidencia (tests que fallan dos veces, revisión con defectos), no por defecto.
