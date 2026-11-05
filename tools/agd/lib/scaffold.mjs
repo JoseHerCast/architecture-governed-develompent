@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BMAD_DEFAULTS, bmadStatus, writeBmadOverrides } from "./bmad.mjs";
 import { DEFAULT_GOVERNANCE, PATHS, loadGovernance } from "./config.mjs";
-import { AGD_VERSION, AgdError, ensureDir, fileSha256, parseJsonc, readJsonc, sha256, toPosix, writeJson } from "./util.mjs";
+import { AGD_VERSION, AgdError, contentSha256, ensureDir, fileSha256, parseJsonc, readJsonc, toPosix, writeJson } from "./util.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -166,7 +166,7 @@ function placeManaged(root, dest, content, lock, nextLock, { force, actions }) {
   const existed = existsSync(file);
   if (existed) {
     const current = fileSha256(file);
-    if (current === sha256(content)) {
+    if (current === contentSha256(content)) {
       nextLock.files[dest] = current;
       return;
     }
@@ -182,7 +182,7 @@ function placeManaged(root, dest, content, lock, nextLock, { force, actions }) {
   }
   ensureDir(path.dirname(file));
   writeFileSync(file, content);
-  nextLock.files[dest] = sha256(content);
+  nextLock.files[dest] = contentSha256(content);
   actions.push({ kind: existed ? "updated" : "created", path: dest });
 }
 

@@ -31,7 +31,7 @@ import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
-import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, which, writeLauncher } from "./lib/stack.mjs";
+import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
 import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
 import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot } from "./lib/util.mjs";
 import { verifyDiff, verifyProject } from "./lib/verify.mjs";
@@ -170,7 +170,13 @@ async function main(argv) {
       for (const p of plan.problems) out(`✗ ${p}`);
       if (plan.problems.length && !flags.force) throw new AgdError("Fix the problems above (or pass --force to continue anyway).");
       executeInstall(plan, { dryRun: Boolean(flags["dry-run"]), log: out });
-      if (!flags["dry-run"] && harnessRoot()) out(`✓ agd launcher: ${writeLauncher(plan.binDir, harnessRoot())}  (use it in OpenCode's shell mode: !agd status)`);
+      if (!flags["dry-run"] && harnessRoot()) {
+        out(`✓ agd launcher: ${writeLauncher(plan.binDir, harnessRoot())}  (use it in OpenCode's shell mode: !agd status)`);
+        if (which("opencode")) {
+          const t = registerTuiPlugin(path.join(harnessRoot(), "harness", "opencode", "tui", "agd-models"));
+          out(`✓ OpenCode TUI plugin agd-models ${t.changed ? "registered" : "already registered"} in ${t.file}  (in OpenCode: /modelos)`);
+        }
+      }
       if (!plan.binOnPath) out(`\n⚠ Add ${plan.binDir} to PATH, e.g.:\n  ${process.platform === "win32" ? `setx PATH "%PATH%;${plan.binDir}"` : `echo 'export PATH="${plan.binDir}:$PATH"' >> ~/.profile`}`);
       if (!flags["dry-run"]) {
         out(`\nNext:\n  opencode auth login openai        # ChatGPT Plus\n  opencode auth login opencode-go   # OpenCode Go\n  opencode auth login claude-agent  # Claude Pro (see docs/subscriptions.md)\n  agd doctor`);

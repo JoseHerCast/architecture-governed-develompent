@@ -1,0 +1,7 @@
+{
+  "name": "agd-models-tui",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode TUI plugin: configure the governed project's model policy (.engineering/models.json) for Gentle AI and the BMAD design agents."
+}

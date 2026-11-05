@@ -35,6 +35,12 @@ Quedan 18 skills: `bmad-help`, `bmad-forge-idea`, `bmad-brainstorming`, `bmad-de
 `bmad-advanced-elicitation`, `bmad-customize` y las personas `bmad-agent-analyst`, `bmad-agent-pm`, `bmad-agent-architect`,
 `bmad-agent-ux-designer`.
 
+## Con qué modelo trabaja
+
+BMAD no tiene un modelo propio por skill: sus skills usan el modelo del agente que las ejecuta. Para producto y requisitos
+es el rol de `agd-analyst`; para arquitectura, el de `agd-architect`. Se cambia en `/modelos` (o en
+`.engineering/models.json`, `agents` + `roles`).
+
 ## Quién puede usarlo para escribir
 
 Las skills de BMAD escriben con los permisos del agente que las invoca:

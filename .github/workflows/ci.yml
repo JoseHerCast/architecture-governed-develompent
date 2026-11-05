@@ -27,6 +27,13 @@ jobs:
           git config --global user.email "agd-ci@example.invalid"
           git config --global init.defaultBranch main
       - run: node --test "tests/unit/*.test.mjs"
+      - name: Unit tests with Windows-style line endings (core.autocrlf=true)
+        if: runner.os != 'Windows'
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "true"
+        run: node --test "tests/unit/*.test.mjs"
       - name: Smoke - scaffold a project and verify it
         shell: bash
         run: |

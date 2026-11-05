@@ -35,6 +35,27 @@ runtime de OpenCode V2, todos verificados:
 Empieza en `correct`. Cuando `agd models check` diga que todos los roles son satisfacibles, pasa a `enforce`.
 `unmapped_agents: "deny"` además bloquea agentes que no estén en la política (en `enforce`).
 
+## Configurarla desde OpenCode: `/modelos`
+
+En la TUI de OpenCode escribe `/modelos` (o búscalo en la paleta con `ctrl+p` → "AGD"). Se abre un menú con los roles
+agrupados en **Diseño · BMAD** (los agentes `agd-*`, con los que corren las skills de BMAD) y **Gentle AI**
+(implementación y revisión). Desde ahí puedes:
+
+- cambiar el modelo preferido de un rol, eligiendo de la lista de modelos que tu OpenCode tiene conectados (y su variante);
+- agregar o quitar alternativas permitidas;
+- asignar un agente a un rol, o crear un rol nuevo;
+- cambiar los modelos auxiliares (títulos y resúmenes) y el modo (`observe` / `correct` / `enforce`);
+- ver qué modelo usa realmente cada agente en este momento.
+
+Cada cambio muestra un resumen y pide confirmación. Se escribe en `.engineering/models.json` y OpenCode recarga los agentes
+al momento: no hace falta reiniciar. Es una acción tuya desde la interfaz; los agentes siguen sin poder modificar la
+política. El plugin lo registra `agd install` en la configuración de interfaz de OpenCode (`cli.json`), y `agd doctor`
+comprueba que esté registrado.
+
+**BMAD no tiene un modelo por skill:** sus skills corren con el modelo del agente que las invoca (`agd-analyst` para
+producto y requisitos, `agd-architect` para arquitectura). Para cambiar el modelo con el que trabaja BMAD, cambia el rol de
+esos agentes.
+
 ## La política: `.engineering/models.json`
 
 Es un archivo humano-exclusivo (los agentes no pueden editarlo). Estructura:

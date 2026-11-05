@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export const AGD_VERSION = "0.5.0";
+export const AGD_VERSION = "0.6.0";
 
 /** Marker file that identifies a governed project root. */
 export const GOVERNANCE_FILE = ".engineering/governance.json";
@@ -77,8 +77,19 @@ export function sha256(data) {
   return createHash("sha256").update(data).digest("hex");
 }
 
+/**
+ * Content fingerprint that is stable across operating systems: text files are hashed with LF line
+ * endings, so a Windows checkout (core.autocrlf=true → CRLF) and the Git object (LF) match.
+ * Binary content (NUL byte in the first 8 KB) is hashed as is.
+ */
+export function contentSha256(data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data));
+  if (buf.subarray(0, 8192).includes(0)) return sha256(buf);
+  return sha256(buf.toString("utf8").replace(/\r\n/g, "\n"));
+}
+
 export function fileSha256(file) {
-  return sha256(readFileSync(file));
+  return contentSha256(readFileSync(file));
 }
 
 /** Always use forward slashes for repository-relative paths. */

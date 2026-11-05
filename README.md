@@ -12,7 +12,7 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
 | [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Motor de diseño: escribe el baseline (brief, PRD, UX, arquitectura, historias); sin sus skills de ejecución |
-| **agd** (este repo) | 0.5.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| **agd** (este repo) | 0.6.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
 | Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
@@ -93,6 +93,10 @@ En Windows (PowerShell):
 powershell -ExecutionPolicy Bypass -File bootstrap\install.ps1 --setup-gentle-ai
 ```
 
+La configuración de Gentle AI instala los componentes del preset `full-gentleman` **excepto GGA**: el guard de agd y
+los gates de CI ya gobiernan commits y revisiones. Esto no desinstala una copia previa de GGA ni sus hooks en otros
+repositorios; para quitarla: `gentle-ai uninstall --agent opencode --components gga` (pide confirmación; revisa antes qué hooks de GGA tienes en otros repos).
+
 Los binarios quedan en `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\agd\bin`); el instalador te dice si
 falta agregarlo al `PATH`. Agrega también `~/agd/bin` al `PATH` para tener el comando `agd`.
 
@@ -132,6 +136,11 @@ cd ~/code/mi-proyecto && gentle-ai skill-registry refresh
 agd models check
 ```
 
+Los modelos se configuran **por proyecto**, en `.engineering/models.json`: `roles` define el modelo preferido y las
+alternativas permitidas, y `agents` asigna cada agente a un rol. Lo más cómodo es hacerlo desde OpenCode con **`/modelos`**.
+Las skills de BMAD usan el modelo del agente que las ejecuta (`agd-analyst`, `agd-architect`); los agentes de Gentle AI
+usan sus roles en ese mismo archivo. Detalle en [docs/model-routing.md](docs/model-routing.md).
+
 `init` nunca sobrescribe tus archivos. Agrega `.engineering/` (política, baseline, CLI vendorizado),
 `docs/` (plantillas del baseline), `changes/`, `.opencode/` (plugin, agentes, skills), BMAD (`_bmad/`,
 `.agents/skills/bmad-*`, salvo `--no-bmad`), el gate de CI, `CODEOWNERS` y un bloque en `AGENTS.md`, y registra
@@ -146,7 +155,8 @@ A partir de ahí implementas con el orquestador de Gentle AI. El flujo completo,
 
 No necesitas la terminal para el día a día. Dentro de OpenCode:
 
-- **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/documentacion`, `/revisar`, `/aprobar`, `/implementar`, `/estado`.
+- **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/documentacion`, `/revisar`, `/aprobar`, `/implementar`, `/estado`,
+  y **`/modelos`** para elegir con menús qué modelo usa cada rol de Gentle AI y de BMAD.
   Cada uno abre el flujo con el agente y las reglas correctas.
 - **Conversación normal** con **Tab** para cambiar entre `agd-analyst`, `agd-architect` y el orquestador de Gentle AI.
 - **Modo shell `!`** para lo que solo tú decides: `!agd change approve CR-0007`, `!agd status`, `!agd routing report`.

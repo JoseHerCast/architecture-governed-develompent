@@ -10,7 +10,7 @@ import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBa
 import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
-import { fileSha256, parseJsonc, sha256 } from "./util.mjs";
+import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
 
 class Report {
   constructor() {
@@ -251,13 +251,13 @@ export function verifyDiff(root, gov, options = {}) {
         const draft = dirs.length ? showFile(root, head, `${gov.changes_dir}/${state}/${dirs[0]}/drafts/${f.path}`) : null;
         const actual = showFile(root, head, f.path);
         // What the human accepted is fingerprinted at approval time: later edits are not approved.
-        if (entry.sha256 && f.path in entry.sha256 && (actual ? sha256(actual) : null) !== entry.sha256[f.path]) {
+        if (entry.sha256 && f.path in entry.sha256 && (actual ? contentSha256(actual) : null) !== entry.sha256[f.path]) {
           r.error("NORMATIVE_CHANGED_AFTER_APPROVAL", `${f.path} changed after ${entry.change} was approved; put further edits in a new change request`);
           continue;
         }
         // Direct design edits (no draft for this file) were reviewed as part of the approval itself.
         if (!draft) continue;
-        if (!actual || sha256(draft) !== sha256(actual)) {
+        if (!actual || contentSha256(draft) !== contentSha256(actual)) {
           r.error("NORMATIVE_DIFFERS_FROM_DRAFT", `${f.path} does not match the approved draft in ${entry.change}`);
         }
       }

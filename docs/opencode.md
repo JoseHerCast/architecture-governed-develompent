@@ -27,6 +27,7 @@ aprobaciones van por ahí, y el guard impide que un agente las ejecute (ni direc
 | `/aprobar CR-0007` | `agd-reviewer` | Prepara tu decisión: qué cambia, riesgos, verificaciones y el comando exacto |
 | `/implementar CR-0007` o `/implementar <bug>` | `gentle-orchestrator` | Implementación ODD con preflight obligatorio y respeto del diseño |
 | `/estado` | el actual | Baseline, CRs, pendientes tuyos y uso de modelos |
+| `/modelos` | (menú, sin agente) | Elegir el modelo de cada rol de Gentle AI y de BMAD, asignar roles, modo y auxiliares; se aplica al momento |
 
 Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y los de Gentle AI.
 

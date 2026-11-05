@@ -306,6 +306,12 @@ export function doctorStack(stack) {
     else if (compareSemver(sdk, "2.0.4") < 0) add("fail", "opencode-plugin-sdk", `@opencode/plugin ${sdk} < 2.0.4 in ${dir}`);
     else add(sdk === pinned ? "pass" : "warn", "opencode-plugin-sdk", `@opencode/plugin ${sdk} in ${dir}${sdk === pinned ? "" : ` (pinned ${pinned})`}`);
   }
+  if (which("opencode")) {
+    const dir = opencodeConfigDir();
+    const files = ["cli.json", "tui.json"].map((f) => path.join(dir, f)).filter((f) => existsSync(f));
+    const registered = files.some((f) => /agd-models/.test(readFileSync(f, "utf8")));
+    add(registered ? "pass" : "warn", "tui-plugin", registered ? "agd-models registered (/modelos in OpenCode)" : "agd-models TUI plugin not registered: run agd install");
+  }
   const bin = defaultBinDir();
   const onPath = (process.env.PATH ?? "").split(path.delimiter).map((d) => path.resolve(d)).includes(path.resolve(bin));
   add(onPath ? "pass" : "warn", "bin-dir", onPath ? `${bin} is on PATH` : `${bin} is not on PATH (add it to your shell profile)`);
@@ -325,6 +331,26 @@ export function writeLauncher(binDir, harness) {
   writeFileSync(file, `#!/usr/bin/env sh\n# agd launcher written by agd install (harness: ${harness})\nexec node "${cli}" "$@"\n`);
   chmodSync(file, 0o755);
   return file;
+}
+
+/**
+ * Register a local TUI plugin directory in OpenCode's CLI/TUI config. OpenCode 2.x reads cli.json (`plugins`)
+ * and migrates a legacy tui.json (`plugin`) into it on first start, so: update cli.json when it exists,
+ * otherwise update tui.json when it exists (the migration carries it), otherwise create cli.json.
+ */
+export function registerTuiPlugin(dir, configDir = opencodeConfigDir()) {
+  const cli = path.join(configDir, "cli.json");
+  const tui = path.join(configDir, "tui.json");
+  const target = existsSync(cli) || !existsSync(tui) ? { file: cli, key: "plugins" } : { file: tui, key: "plugin" };
+  const data = existsSync(target.file) ? parseJsonc(readFileSync(target.file, "utf8"), target.file) : { $schema: "https://opencode.ai/v2/cli.json" };
+  const list = Array.isArray(data[target.key]) ? data[target.key] : [];
+  const norm = (p) => path.resolve(String(typeof p === "string" ? p : p?.package ?? ""));
+  if (list.some((p) => norm(p) === path.resolve(dir))) return { file: target.file, changed: false };
+  // Drop stale registrations of the same plugin from an older clone location.
+  data[target.key] = [...list.filter((p) => !/agd-models\/?$/.test(String(typeof p === "string" ? p : p?.package ?? ""))), dir];
+  ensureDir(configDir);
+  writeFileSync(target.file, JSON.stringify(data, null, 2) + "\n");
+  return { file: target.file, changed: true };
 }
 
 export function opencodeDebugAgents(root = process.cwd()) {
