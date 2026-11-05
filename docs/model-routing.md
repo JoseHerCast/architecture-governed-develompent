@@ -149,10 +149,51 @@ agd usage --json                     # para hojas de cálculo o dashboards
 - Con una suscripción (Claude Pro, ChatGPT Plus) puede salir en $0 o con el precio equivalente de API, no lo que
   pagas.
 - Con OpenCode Go, compáralo con el panel de tu cuenta.
-- OpenCode no expone cuánto te queda del límite de la suscripción (ventanas de 5 horas o semanales).
+- Cuánto te queda del límite de la suscripción no sale del costo: está en la sección siguiente.
 
 Los tokens, en cambio, son exactos en todos los casos: es la medida para comparar modelos y fases.
 Los tokens de caché se muestran aparte y no se suman al total, porque cuestan mucho menos.
+
+## Límites de suscripción: barras de 5 horas y semanal
+
+En la barra lateral, sobre "Consumo", la sección **Límites** muestra una barra de 0 a 100 % por proveedor, para la
+ventana de 5 horas y para la semanal, con la hora a la que se reinicia:
+
+```text
+Límites
+ChatGPT                  hace 3 h
+  sem ██████████  95%
+Claude                 hace 3 min
+  5h  ████████░░  78%  13:00
+  sem ███░░░░░░░  31%  lun 09:00
+```
+
+**Cómo se obtiene:** de forma pasiva. Claude y ChatGPT incluyen el uso de tu cuenta en las respuestas que OpenCode
+ya recibe, y el guard lo lee con los hooks `http.response` y `experimental.ws.receive`.
+
+| Proveedor | Qué se lee | Estado |
+|---|---|---|
+| Claude (Pro/Max por OAuth) | `anthropic-ratelimit-unified-5h-*` y `anthropic-ratelimit-unified-7d-*` (uso 0–1 y reinicio) | formato tomado de herramientas de la comunidad; Anthropic no lo documenta |
+| ChatGPT (Plus por OAuth, Codex) | `x-codex-primary-*` (5 h) y `x-codex-secondary-*` (semanal), o `rate_limits` en el stream | ídem; OpenAI no lo documenta |
+| OpenCode Go | todavía no hay un formato confirmado | se descubre: ver abajo |
+
+- No se leen credenciales ni se hacen peticiones extra.
+- El dato se guarda por usuario, no por proyecto, porque el límite es de tu cuenta. En Windows va en
+  `%LOCALAPPDATA%\agd\limits.json`; en Linux y macOS, en `~/.local/state/agd/limits.json`.
+- Entre usos, la barra muestra el último valor visto, con su antigüedad ("hace 3 h").
+- Cuando pasa la hora de reinicio, la barra baja a 0 % ("reiniciado").
+- Una barra al 90 % o más se resalta.
+- Solo se capturan límites en proyectos gobernados, donde corre el guard.
+
+**En la terminal:**
+
+```bash
+agd limits              # las mismas barras
+agd limits --discover   # además, cada encabezado con forma de límite que envió cada proveedor
+```
+
+`--discover` sirve para confirmar formatos. Úsalo tras una respuesta de OpenCode Go para ver si reporta su uso y
+cómo, y así agregarlo. Nunca guarda encabezados de autorización ni cookies.
 
 ## Interacción con "Configure Models" de Gentle AI
 

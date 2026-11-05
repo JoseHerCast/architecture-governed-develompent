@@ -21,6 +21,7 @@ con binarios reales descargados por el propio instalador.
 | `gentle-ai sync` sobre un proyecto gobernado | ✅ verificado | ningún archivo gestionado por agd cambió |
 | Plugin `agd-guard` en OpenCode 2.2.5 | ✅ verificado | `tests/host/` con proveedor loopback (sin red): asignación, corrección de `subagent`, bloqueo en `enforce`, negación por edición y por shell, `instructions` inyectadas, títulos en modelo auxiliar, `usage.jsonl` por paso (agente principal y subagente) |
 | Sección "Consumo" en la barra lateral (TUI) | ✅ verificado | OpenCode 2.2.5 en una terminal pty con proveedor loopback: slot `sidebar.content`, tokens por modelo de la sesión y su subagente, totales del proyecto |
+| Sección "Límites" (barras de 5 h y semanal) | ⚠️ parcial | Verificado el mecanismo en OpenCode 2.2.5: hook `http.response`, `limits.json` por usuario, barras en la barra lateral, con encabezados simulados. No verificado contra cuentas reales de Claude o ChatGPT (sin acceso aquí); los nombres de encabezados vienen de herramientas de la comunidad. OpenCode Go: formato por descubrir con `agd limits --discover`. |
 | Gate de CI (`verify --diff`) | ✅ verificado | `tests/unit/lifecycle.test.mjs` sobre repos git reales |
 | Pruebas unitarias en macOS y Windows | ⏳ en CI | matriz de `.github/workflows/ci.yml`; no ejecutadas por mí en esas plataformas |
 | Instalación real en macOS / Windows | ⚠️ no verificado | rutas y binarios definidos; Windows depende de Go ≥ 1.25.10 para Gentle AI |

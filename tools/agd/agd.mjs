@@ -30,6 +30,7 @@ import { userName } from "./lib/git.mjs";
 import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
+import { limitRows, limitsFile, readLimits, renderLimits } from "./lib/limits.mjs";
 import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
 import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
@@ -116,6 +117,7 @@ Models:
   routing report [--since 7d] [--json]   What actually ran: compliance per agent
   usage [--since 7d] [--by model|agent|role|day|session] [--json]
                                          Tokens and cost per model (also in OpenCode's sidebar)
+  limits [--discover] [--json]           Subscription limits seen (5-hour and weekly windows per provider)
 `;
 
 function out(text) {
@@ -264,6 +266,13 @@ async function main(argv) {
     case "upgrade": {
       const { actions } = upgradeProject(sub ?? requireProjectRoot(), { force: Boolean(flags.force) });
       printActions(actions.length ? actions : [{ kind: "ok", path: "everything up to date" }]);
+      return;
+    }
+    case "limits": {
+      const data = readLimits();
+      if (flags.json) return out(JSON.stringify({ file: limitsFile(), ...data, rows: limitRows(data) }, null, 2));
+      out(renderLimits(data, { discover: Boolean(flags.discover) }));
+      out(`(${limitsFile()})`);
       return;
     }
   }

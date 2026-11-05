@@ -150,6 +150,64 @@ function formatModelRef(m) {
   return `${m.providerID}/${m.id ?? m.modelID}${variant}`;
 }
 
+// --- Subscription limits (same file and rules as tools/agd/lib/limits.mjs) ----------------------------
+const PROVIDER_LABELS = { anthropic: "Claude", openai: "ChatGPT", "opencode-go": "OpenCode Go", opencode: "OpenCode Go" };
+
+export function limitsPath(env = process.env, platform = process.platform) {
+  if (env.AGD_STATE_DIR) return path.join(env.AGD_STATE_DIR, "limits.json");
+  const base =
+    platform === "win32"
+      ? path.join(env.LOCALAPPDATA || path.join(env.USERPROFILE || "", "AppData", "Local"), "agd")
+      : path.join(env.XDG_STATE_HOME || path.join(env.HOME || "", ".local", "state"), "agd");
+  return path.join(base, "limits.json");
+}
+
+export function bar(fraction, width = 10) {
+  const filled = Math.round(Math.max(0, Math.min(1, fraction)) * width);
+  return "█".repeat(filled) + "░".repeat(width - filled);
+}
+
+function clock(iso, now) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hh = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return new Date(now).toDateString() === d.toDateString() ? hh : `${["dom", "lun", "mar", "mié", "jue", "vie", "sáb"][d.getDay()]} ${hh}`;
+}
+
+function ago(iso, now) {
+  const m = Math.round((now - Date.parse(iso)) / 60000);
+  if (!Number.isFinite(m)) return "";
+  if (m < 1) return "ahora";
+  if (m < 60) return `hace ${m} min`;
+  return m < 48 * 60 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`;
+}
+
+/** Sidebar lines for the limits snapshot: a 0–100 % bar per provider for the 5-hour and weekly windows. */
+export function limitLines(data, now = Date.now()) {
+  const lines = [{ text: "Límites", tone: "title" }];
+  const providers = Object.entries(data?.providers ?? {}).sort(([a], [b]) => (PROVIDER_LABELS[a] ?? a).localeCompare(PROVIDER_LABELS[b] ?? b));
+  let shown = 0;
+  for (const [id, p] of providers) {
+    const rows = [];
+    for (const [kind, name] of [["five_hour", "5h"], ["weekly", "sem"]]) {
+      const w = p?.[kind];
+      if (!w || typeof w.used !== "number") continue;
+      const reset = w.resets_at ? Date.parse(w.resets_at) : NaN;
+      const expired = !Number.isNaN(reset) && reset <= now;
+      const used = expired ? 0 : Math.max(0, Math.min(1, w.used));
+      const pct = Math.round(used * 100);
+      rows.push({ text: `  ${name.padEnd(4)}${bar(used)} ${String(pct).padStart(3)}%  ${expired ? "reiniciado" : clock(w.resets_at, now)}`.trimEnd(), tone: pct >= 90 ? "title" : "base" });
+    }
+    if (!rows.length) continue;
+    const label = PROVIDER_LABELS[id] ?? id;
+    lines.push({ text: `${label.padEnd(18)}${ago(p.updated_at, now).padStart(12)}`, tone: "muted" }, ...rows);
+    shown++;
+  }
+  if (!shown) lines.push({ text: "Aparecen al usar Claude o ChatGPT", tone: "muted" });
+  return lines;
+}
+
 /** "Consumo" in the session sidebar. Rendered with OpenTUI's Solid runtime, which the TUI hands to plugins. */
 async function setupSidebar(ctx, root) {
   if (typeof ctx.ui?.slot !== "function" || !ctx.data?.session?.message) return;
@@ -200,6 +258,30 @@ async function setupSidebar(ctx, root) {
     return { today: cache.today, week: cache.week };
   };
 
+  let limitsCache = { mtime: -1, data: null };
+  const limitsData = () => {
+    const file = limitsPath();
+    let mtime = 0;
+    try {
+      mtime = statSync(file).mtimeMs;
+    } catch {
+      mtime = 0;
+    }
+    if (mtime !== limitsCache.mtime) {
+      let data = null;
+      try {
+        data = mtime ? JSON.parse(readFileSync(file, "utf8")) : null;
+      } catch {
+        data = null;
+      }
+      limitsCache = { mtime, data };
+    }
+    return limitsCache.data;
+  };
+  // Resets happen without any response; refresh the bars every minute too.
+  const timer = setInterval(() => bump((d) => void d.n++), 60000);
+  timer.unref?.();
+
   const line = ({ text, tone }) => {
     const el = createElement("text");
     setProp(el, "fg", tone === "muted" ? ctx.theme.text.muted : ctx.theme.text.base);
@@ -217,7 +299,7 @@ async function setupSidebar(ctx, root) {
         void tick.n; // re-render after every model step
         let lines;
         try {
-          lines = sidebarLines(usageByModel(familyMessages(input.sessionID)), projectTotals());
+          lines = [...limitLines(limitsData()), { text: " ", tone: "muted" }, ...sidebarLines(usageByModel(familyMessages(input.sessionID)), projectTotals())];
         } catch (error) {
           lines = [{ text: "Consumo", tone: "title" }, { text: `No disponible: ${String(error?.message ?? error).slice(0, 60)}`, tone: "muted" }];
         }

@@ -99,6 +99,9 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
         { content: "WORKER_DONE" },
       ],
       third: [toolCall("write", { path: "src/no_preflight.py", content: "x = 1\n" }), { content: "THIRD_DONE" }],
+    }, {
+      // Subscription limit headers as Claude sends them, to check the guard's passive capture.
+      headers: { "anthropic-ratelimit-unified-5h-utilization": "0.25", "anthropic-ratelimit-unified-7d-utilization": "0.6", "anthropic-ratelimit-unified-7d-reset": String(Math.floor(Date.now() / 1000) + 86400) },
     });
     const fixtureModel = { limit: { context: 32768, output: 1024 }, capabilities: { tools: true, input: ["text"], output: ["text"] } };
     writeFileSync(
@@ -182,6 +185,11 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     assert.ok(architectUsage.length && workerUsage.length, `usage recorded for parent and subagent (${usage.length} lines)`);
     assert.ok(architectUsage.every((e) => e.model?.startsWith("fixture/strong") && e.role && e.input >= 1 && e.output >= 1));
     assert.ok(workerUsage.every((e) => e.model?.startsWith("fixture/cheap")));
+
+    // Limits: read from the response headers into the user's state dir (account-wide, not per project).
+    const limits = JSON.parse(readFileSync(path.join(env.XDG_STATE_HOME, "agd", "limits.json"), "utf8"));
+    assert.equal(limits.providers.fixture?.five_hour?.used, 0.25);
+    assert.equal(limits.providers.fixture?.weekly?.used, 0.6);
   });
 
   test("mandatory preflight: an implementation agent cannot edit before consulting the baseline", async () => {

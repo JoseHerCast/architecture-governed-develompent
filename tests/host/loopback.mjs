@@ -2,7 +2,7 @@
 // Replies are scripted per model id; title-generation requests are answered without consuming the script.
 import http from "node:http";
 
-export function startLoopback(script) {
+export function startLoopback(script, { headers = {} } = {}) {
   const requests = [];
   const cursor = {};
   const server = http.createServer((req, res) => {
@@ -23,7 +23,7 @@ export function startLoopback(script) {
         const i = (cursor[body.model] = (cursor[body.model] ?? -1) + 1);
         reply = list[Math.min(i, list.length - 1)];
       }
-      res.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+      res.writeHead(200, { "content-type": "text/event-stream", connection: "close", ...headers });
       const base = { id: "loopback", object: "chat.completion.chunk", created: 1, model: body.model };
       res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", ...reply }, finish_reason: null }] })}\n\n`);
       res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: reply.tool_calls ? "tool_calls" : "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`);

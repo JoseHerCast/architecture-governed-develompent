@@ -41,6 +41,7 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd docs                            qué documentación corresponde al proyecto ahora
 !agd routing report --since 7d       qué modelo corrió en cada fase
 !agd usage --since 7d                tokens y costo por modelo
+!agd limits                          límites de 5 h y semanal por proveedor
 !agd models check                    ¿están disponibles los modelos de la política?
 !agd update --check                  ¿hay versiones nuevas del stack?
 ```
@@ -76,6 +77,8 @@ te sugiere `/arquitectura` o `/disenar`.
   se bloquea antes de escribirse, con la regla y el ADR que rompe (`AGD_ARCHITECTURE_VIOLATION`).
 - **El baseline solo lo cambian los agentes de diseño**, y lo acepta solo un humano.
 - **Cada agente en el modelo de su rol**, con registro en `!agd routing report`.
+- **Límites en la barra lateral:** la sección "Límites" muestra, por proveedor, barras de 0 a 100 % para la ventana de
+  5 horas y la semanal, leídas de las respuestas de Claude y ChatGPT ([detalle](model-routing.md)).
 - **Consumo en la barra lateral:** la sección "Consumo" muestra los tokens (entrada, salida, caché) y el costo por modelo
   de la sesión y sus subagentes, más el total del proyecto hoy y en 7 días. Se actualiza después de cada respuesta.
 

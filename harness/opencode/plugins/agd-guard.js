@@ -11,6 +11,8 @@
 //    session (subagents inherit their parent's preflight).
 // 4. Executable architecture rules (docs/architecture/rules.json): edits that add forbidden imports are blocked.
 // 5. Usage: tokens and cost of every model step, with its agent, role and model, in .engineering/local/usage.jsonl.
+// 6. Subscription limits: the 5-hour and weekly windows that Claude and ChatGPT report in their responses,
+//    kept per user in <state>/agd/limits.json (no credentials read, no extra requests).
 //
 // Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before"/"execute.after",
 // session "context" / "model.request", permission "evaluate", session.get (parentID), event.subscribe.
@@ -38,6 +40,7 @@ import {
   shouldBlock,
 } from "../../.engineering/agd/lib/policy.mjs";
 import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
+import { parseLimitHeaders, parseRateLimitFrame, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -202,6 +205,25 @@ export default {
         }
       })();
       registrations.push({ dispose: () => usageEvents.return?.() });
+    }
+
+    // --- 1f. Subscription limits (5-hour and weekly windows), read from the providers' responses -------
+    const limitsLog = (providerID, parsed) => {
+      try {
+        recordLimits(providerID, parsed);
+      } catch {
+        // never break the session for a dashboard
+      }
+    };
+    for (const [name, handler] of [
+      ["http.response", (call) => limitsLog(call.model?.providerID ?? "?", parseLimitHeaders(call.response?.headers))],
+      ["experimental.ws.receive", (call) => limitsLog(call.model?.providerID ?? "?", parseRateLimitFrame(call.frame))],
+    ]) {
+      try {
+        registrations.push(await ctx.session.hook(name, handler));
+      } catch {
+        // hook not offered by this OpenCode version
+      }
     }
 
     // --- Preflight tracking (per root session, persisted so restarts keep it) -------------------------
