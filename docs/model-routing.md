@@ -23,6 +23,7 @@ runtime de OpenCode V2, todos verificados:
 | `tool.execute.before` (`subagent`) | Si la delegación pide un modelo fuera del rol (o ninguno), lo reemplaza por el preferido y lo registra como `subagent.corrected`. |
 | `session.context` | En modo `enforce`, aborta antes de llamar al modelo si el agente corre fuera de su rol (`AGD_MODEL_POLICY_VIOLATION`). |
 | `session.model.request` | Registra **cada** petición (incluidas título y compactación) en `.engineering/local/routing.jsonl`. |
+| `event.subscribe` (`session.step.ended`) | Registra tokens y costo de cada paso en `.engineering/local/usage.jsonl`, con el agente, rol y modelo de la petición. |
 
 ### Modos
 
@@ -105,8 +106,53 @@ petición, modelo, modelos esperados, estado (`compliant`, `violation`, `unmappe
 bloqueó, la sesión y el CR activo.
 
 **Nivel de evidencia:** `selected`, es decir, el modelo al que OpenCode despachó la petición. No se captura
-la identidad que reporta el proveedor en la respuesta. Para trazas completas (tokens, latencia) usa
+la identidad que reporta el proveedor en la respuesta. Para trazas completas (latencia, herramientas, prompts) usa
 Langfuse ([langfuse.md](langfuse.md)).
+
+## Consumo: tokens y costo por modelo
+
+El guard escribe una línea en `.engineering/local/usage.jsonl` por cada paso del modelo (evento `session.step.ended`
+de OpenCode). Cada línea incluye sesión, agente, rol, modelo, tokens de entrada, salida, razonamiento y caché
+(lectura y escritura) y costo. No se versiona.
+
+**En OpenCode**, la barra lateral de la sesión muestra la sección **Consumo**:
+
+```text
+Consumo
+gpt-6.1-terra#high          18k
+  ent 15k · sal 3.1k · caché 40k · $0.21
+claude-sonnet              1.0k
+  ent 900 · sal 100
+Sesión                      19k · $0.21
+Proyecto hoy               1.5k · $0.50
+Proyecto 7 días            3.5k · $0.50
+```
+
+- Los datos de la sesión salen de sus mensajes y los de sus subagentes, así que cada delegación cuenta con el modelo
+  que realmente la atendió.
+- Los totales del proyecto salen de `usage.jsonl`.
+- La sección se actualiza después de cada respuesta.
+- Viene en el mismo plugin de TUI que `/modelos`, así que no hay nada extra que registrar.
+
+**En la terminal:**
+
+```bash
+agd usage --since 7d                 # por modelo
+agd usage --since 30d --by role      # por rol: diseño (BMAD) vs. implementación (Gentle AI)
+agd usage --by agent | day | session
+agd usage --json                     # para hojas de cálculo o dashboards
+```
+
+**Qué significa el costo:** es el que OpenCode calcula con su catálogo de precios (models.dev).
+
+- Con una API por token es tu gasto real.
+- Con una suscripción (Claude Pro, ChatGPT Plus) puede salir en $0 o con el precio equivalente de API, no lo que
+  pagas.
+- Con OpenCode Go, compáralo con el panel de tu cuenta.
+- OpenCode no expone cuánto te queda del límite de la suscripción (ventanas de 5 horas o semanales).
+
+Los tokens, en cambio, son exactos en todos los casos: es la medida para comparar modelos y fases.
+Los tokens de caché se muestran aparte y no se suman al total, porque cuestan mucho menos.
 
 ## Interacción con "Configure Models" de Gentle AI
 

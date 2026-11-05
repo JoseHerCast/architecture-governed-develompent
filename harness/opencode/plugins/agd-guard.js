@@ -10,9 +10,10 @@
 // 3. Mandatory preflight: implementation agents cannot edit files until `agd preflight` ran in their root
 //    session (subagents inherit their parent's preflight).
 // 4. Executable architecture rules (docs/architecture/rules.json): edits that add forbidden imports are blocked.
+// 5. Usage: tokens and cost of every model step, with its agent, role and model, in .engineering/local/usage.jsonl.
 //
 // Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before"/"execute.after",
-// session "context" / "model.request", permission "evaluate", session.get (parentID).
+// session "context" / "model.request", permission "evaluate", session.get (parentID), event.subscribe.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +37,7 @@ import {
   runsPreflight,
   shouldBlock,
 } from "../../.engineering/agd/lib/policy.mjs";
+import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -158,10 +160,12 @@ export default {
     );
 
     // --- 1d. Audit every model request (including title/compaction) ----------------------------------
+    const lastRoute = new Map(); // sessionID → { agent, role, model } of its latest request, for usage
     registrations.push(
       await ctx.session.hook("model.request", (call) => {
         const m = models();
         const route = classifyRoute(m, { agent: call.agent, model: call.model, kind: call.kind });
+        if (call.kind === "primary" || !lastRoute.has(call.sessionID)) lastRoute.set(call.sessionID, { agent: call.agent, role: route.role, model: formatModelRef(call.model) });
         log(PATHS.routingLog, {
           event: "model.request",
           kind: call.kind,
@@ -177,6 +181,28 @@ export default {
         });
       }),
     );
+
+    // --- 1e. Token and cost usage per step (session.step.ended carries tokens and cost) -------------
+    let usageEvents = null;
+    try {
+      usageEvents = ctx.event?.subscribe?.({ types: ["session.step.ended", "session.step.failed"] })?.[Symbol.asyncIterator]?.() ?? null;
+    } catch {
+      usageEvents = null;
+    }
+    if (usageEvents) {
+      void (async () => {
+        try {
+          for (;;) {
+            const { value: e, done } = await usageEvents.next();
+            if (done) return;
+            if (e?.data?.tokens) log(PATHS.usageLog, usageEntry(e.data, lastRoute.get(e.data.sessionID)));
+          }
+        } catch {
+          // the subscription ends when OpenCode stops or the plugin reloads
+        }
+      })();
+      registrations.push({ dispose: () => usageEvents.return?.() });
+    }
 
     // --- Preflight tracking (per root session, persisted so restarts keep it) -------------------------
     const preflightFile = path.join(root, PATHS.local, "preflight.json");

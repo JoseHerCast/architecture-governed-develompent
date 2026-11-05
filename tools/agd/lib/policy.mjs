@@ -137,7 +137,7 @@ const READ_ONLY_COMMANDS = new Set([
   "bat", "type", "get-content", "select-string", "test", "[", "cd",
 ]);
 const GIT_READ = new Set(["diff", "log", "show", "status", "blame", "ls-files", "grep", "rev-parse", "describe", "shortlog", "cat-file"]);
-const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "models", "doctor", "help", "--help", "version", "list", "arch"]);
+const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "models", "doctor", "help", "--help", "version", "list", "arch"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 

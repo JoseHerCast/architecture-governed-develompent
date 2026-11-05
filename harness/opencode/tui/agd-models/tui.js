@@ -1,4 +1,5 @@
-// AGD · model policy from the OpenCode TUI (/modelos, also in the command palette).
+// AGD · model policy from the OpenCode TUI (/modelos, also in the command palette), and token/cost
+// usage per model in the session sidebar ("Consumo").
 //
 // Edits the governed project's .engineering/models.json — the single model policy — through menus:
 // which model each role prefers, which alternatives are allowed, which role each agent has, the routing
@@ -9,10 +10,97 @@
 // person's choices in the UI, always after an explicit confirmation. Verified against @opencode/cli 2.2.5.
 // Self-contained on purpose: OpenCode's TUI plugin loader does not resolve relative imports that leave
 // the plugin directory, so the few helpers it needs are inlined here (kept in sync with tools/agd/lib).
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+//
+// The sidebar section adds up the assistant messages (model, tokens, cost) of the session and its
+// subagents, plus the project totals of .engineering/local/usage.jsonl, which the guard plugin writes.
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const MODELS_FILE = ".engineering/models.json";
+const USAGE_FILE = ".engineering/local/usage.jsonl";
+
+export function formatTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(v >= 1e4 ? 0 : 1)}k`;
+  return String(v);
+}
+
+export function formatCost(n) {
+  const v = Number(n) || 0;
+  return v > 0 && v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`;
+}
+
+function shortModel(model) {
+  if (!model) return "?";
+  const id =
+    typeof model === "string"
+      ? model.split("/").slice(1).join("/") || model
+      : `${model.id ?? model.modelID}${model.variant && model.variant !== "default" ? `#${model.variant}` : ""}`;
+  return id.length > 24 ? `${id.slice(0, 23)}…` : id;
+}
+
+/** Usage per model from assistant messages, most tokens first. */
+export function usageByModel(messages) {
+  const rows = new Map();
+  for (const m of messages) {
+    if (m?.type !== "assistant" || !m.tokens) continue;
+    const key = shortModel(m.model);
+    const r = rows.get(key) ?? { model: key, steps: 0, input: 0, output: 0, reasoning: 0, cache: 0, cost: 0, tokens: 0 };
+    r.steps++;
+    r.input += m.tokens.input ?? 0;
+    r.output += m.tokens.output ?? 0;
+    r.reasoning += m.tokens.reasoning ?? 0;
+    r.cache += (m.tokens.cache?.read ?? 0) + (m.tokens.cache?.write ?? 0);
+    r.cost += Number(m.cost ?? 0) || 0;
+    r.tokens = r.input + r.output + r.reasoning;
+    rows.set(key, r);
+  }
+  return [...rows.values()].sort((a, b) => b.tokens - a.tokens);
+}
+
+/** Totals of usage.jsonl lines at or after `since` (ms). */
+export function usageTotals(text, since) {
+  const t = { steps: 0, tokens: 0, cost: 0 };
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (e?.event !== "usage" || !(Date.parse(e.ts) >= since)) continue;
+    t.steps++;
+    t.tokens += (e.input ?? 0) + (e.output ?? 0) + (e.reasoning ?? 0);
+    t.cost += Number(e.cost ?? 0) || 0;
+  }
+  return t;
+}
+
+/** Sidebar lines: [{ text, tone: "title" | "base" | "muted" }]. */
+export function sidebarLines(rows, project) {
+  const lines = [{ text: "Consumo", tone: "title" }];
+  if (!rows.length) lines.push({ text: "Sin respuestas en esta sesión", tone: "muted" });
+  for (const r of rows) {
+    lines.push({ text: `${r.model.padEnd(24)} ${formatTokens(r.tokens).padStart(6)}`, tone: "base" });
+    const parts = [`ent ${formatTokens(r.input)}`, `sal ${formatTokens(r.output + r.reasoning)}`];
+    if (r.cache) parts.push(`caché ${formatTokens(r.cache)}`);
+    if (r.cost > 0) parts.push(formatCost(r.cost));
+    lines.push({ text: `  ${parts.join(" · ")}`, tone: "muted" });
+  }
+  if (rows.length > 1) {
+    const tokens = rows.reduce((n, r) => n + r.tokens, 0);
+    const cost = rows.reduce((n, r) => n + r.cost, 0);
+    lines.push({ text: `${"Sesión".padEnd(24)} ${formatTokens(tokens).padStart(6)}${cost > 0 ? ` · ${formatCost(cost)}` : ""}`, tone: "base" });
+  }
+  if (project) {
+    for (const [label, t] of [["Proyecto hoy", project.today], ["Proyecto 7 días", project.week]]) {
+      lines.push({ text: `${label.padEnd(24)} ${formatTokens(t.tokens).padStart(6)}${t.cost > 0 ? ` · ${formatCost(t.cost)}` : ""}`, tone: "muted" });
+    }
+  }
+  return lines;
+}
 
 function findProjectRoot(start) {
   let dir = path.resolve(start);
@@ -62,7 +150,85 @@ function formatModelRef(m) {
   return `${m.providerID}/${m.id ?? m.modelID}${variant}`;
 }
 
-const DESIGN_AGENTS = ["agd-analyst", "agd-architect", "agd-reviewer"];
+/** "Consumo" in the session sidebar. Rendered with OpenTUI's Solid runtime, which the TUI hands to plugins. */
+async function setupSidebar(ctx, root) {
+  if (typeof ctx.ui?.slot !== "function" || !ctx.data?.session?.message) return;
+  let solid;
+  try {
+    solid = await import("@opentui/solid");
+  } catch {
+    return; // not running inside the OpenCode TUI
+  }
+  const { createElement, insert, setProp } = solid;
+  const [tick, bump] = ctx.storage.memory("agd-usage", { initial: { n: 0 } });
+  ctx.data.on?.("session.step.ended", () => bump((d) => void d.n++));
+
+  const requested = new Set();
+  const familyMessages = (sessionID) => {
+    const top = ctx.data.session.root?.(sessionID) ?? sessionID;
+    const ids = new Set([top, sessionID, ...(ctx.data.session.family?.(top) ?? [])]);
+    const out = [];
+    for (const id of ids) {
+      const list = ctx.data.session.message.list(id);
+      if (!list && !requested.has(id)) {
+        requested.add(id);
+        void ctx.data.session.message.sync(id).catch(() => {});
+      }
+      out.push(...(list ?? []));
+    }
+    return out;
+  };
+
+  let cache = { mtime: -1, today: null, week: null, day: "" };
+  const projectTotals = () => {
+    const r = root();
+    if (!r) return null;
+    const file = path.join(r, USAGE_FILE);
+    let mtime = 0;
+    try {
+      mtime = statSync(file).mtimeMs;
+    } catch {
+      mtime = 0;
+    }
+    const day = new Date().toDateString();
+    if (mtime !== cache.mtime || day !== cache.day) {
+      const text = mtime ? readFileSync(file, "utf8") : "";
+      const midnight = new Date();
+      midnight.setHours(0, 0, 0, 0);
+      cache = { mtime, day, today: usageTotals(text, midnight.getTime()), week: usageTotals(text, Date.now() - 7 * 86400e3) };
+    }
+    return { today: cache.today, week: cache.week };
+  };
+
+  const line = ({ text, tone }) => {
+    const el = createElement("text");
+    setProp(el, "fg", tone === "muted" ? ctx.theme.text.muted : ctx.theme.text.base);
+    if (tone === "title") setProp(el, "attributes", 1); // bold
+    insert(el, text);
+    return el;
+  };
+
+  ctx.ui.slot({
+    append: "sidebar.content",
+    render: (input) => {
+      const box = createElement("box");
+      setProp(box, "flexDirection", "column");
+      insert(box, () => {
+        void tick.n; // re-render after every model step
+        let lines;
+        try {
+          lines = sidebarLines(usageByModel(familyMessages(input.sessionID)), projectTotals());
+        } catch (error) {
+          lines = [{ text: "Consumo", tone: "title" }, { text: `No disponible: ${String(error?.message ?? error).slice(0, 60)}`, tone: "muted" }];
+        }
+        return lines.map(line);
+      });
+      return box;
+    },
+  });
+}
+
+const DESIGN_AGENTS =["agd-analyst", "agd-architect", "agd-reviewer"];
 const MODES = {
   observe: "Solo registra qué modelo usa cada agente",
   correct: "Asigna el modelo del rol y corrige delegaciones; no bloquea",
@@ -269,6 +435,8 @@ export default {
         else if (choice.type === "effective") await showEffective(policy);
       }
     };
+
+    void setupSidebar(ctx, root).catch(() => {});
 
     // mode "global" + bind:false: reachable from the command palette and slash completion (same as OpenCode's
     // own palette commands); without it the layer only exists in the base input mode.

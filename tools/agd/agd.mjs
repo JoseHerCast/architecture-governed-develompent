@@ -29,6 +29,7 @@ import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
 import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
+import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
 import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
 import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
@@ -113,6 +114,8 @@ Models:
   models check [--json]                  Are the policy's models reachable in this OpenCode?
   models show                            Effective model per agent as OpenCode resolves it
   routing report [--since 7d] [--json]   What actually ran: compliance per agent
+  usage [--since 7d] [--by model|agent|role|day|session] [--json]
+                                         Tokens and cost per model (also in OpenCode's sidebar)
 `;
 
 function out(text) {
@@ -394,6 +397,15 @@ async function main(argv) {
       const summary = summarize(events.filter((e) => e.event === "model.request" || e.event === "subagent.corrected"));
       if (flags.json) return out(JSON.stringify(summary, null, 2));
       out(renderSummary(summary));
+      return;
+    }
+    case "usage": {
+      const by = flags.by ?? "model";
+      if (!USAGE_GROUPS.includes(by)) throw new AgdError(`Usage: agd usage [--since 7d] [--by ${USAGE_GROUPS.join("|")}] [--json]`);
+      const summary = summarizeUsage(readUsageLog(root, { since: flags.since }), { by });
+      if (flags.json) return out(JSON.stringify(summary, null, 2));
+      if (!summary.total.steps) return out(`No usage recorded yet${flags.since ? ` in the last ${flags.since}` : ""}. The OpenCode guard writes ${PATHS.usageLog} as models answer.`);
+      out(renderUsage(summary, { since: flags.since }));
       return;
     }
     default:

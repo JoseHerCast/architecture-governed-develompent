@@ -12,7 +12,7 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
 | [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Motor de diseño: escribe el baseline (brief, PRD, UX, arquitectura, historias); sin sus skills de ejecución |
-| **agd** (este repo) | 0.6.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| **agd** (este repo) | 0.7.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
 | Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
@@ -192,6 +192,7 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 | `agd docs [--expect has_api,…]` · `agd docs new <clave>` | agente / humano | Qué documentación corresponde ahora y por qué · crearla desde su plantilla |
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
+| `agd usage --since 7d [--by model\|agent\|role\|day]` | humano / agente | Tokens y costo por modelo, agente, rol o día (también en la barra lateral de OpenCode) |
 | `agd update [--check] [--all-projects] [--rollback]` | **humano** | Actualizar las herramientas del stack y los proyectos |
 | `agd upgrade` | humano | Actualizar archivos gestionados de un proyecto (respeta tus modificaciones) |
 

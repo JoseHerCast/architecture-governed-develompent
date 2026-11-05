@@ -13,6 +13,7 @@ export const PATHS = {
   local: ".engineering/local",
   activeChange: ".engineering/local/active-change.json",
   routingLog: ".engineering/local/routing.jsonl",
+  usageLog: ".engineering/local/usage.jsonl",
   governanceLog: ".engineering/local/governance.jsonl",
   vendoredCli: ".engineering/agd/agd.mjs",
 };

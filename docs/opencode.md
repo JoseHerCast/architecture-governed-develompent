@@ -40,6 +40,7 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd status                          estado rápido
 !agd docs                            qué documentación corresponde al proyecto ahora
 !agd routing report --since 7d       qué modelo corrió en cada fase
+!agd usage --since 7d                tokens y costo por modelo
 !agd models check                    ¿están disponibles los modelos de la política?
 !agd update --check                  ¿hay versiones nuevas del stack?
 ```
@@ -75,5 +76,7 @@ te sugiere `/arquitectura` o `/disenar`.
   se bloquea antes de escribirse, con la regla y el ADR que rompe (`AGD_ARCHITECTURE_VIOLATION`).
 - **El baseline solo lo cambian los agentes de diseño**, y lo acepta solo un humano.
 - **Cada agente en el modelo de su rol**, con registro en `!agd routing report`.
+- **Consumo en la barra lateral:** la sección "Consumo" muestra los tokens (entrada, salida, caché) y el costo por modelo
+  de la sesión y sus subagentes, más el total del proyecto hoy y en 7 días. Se actualiza después de cada respuesta.
 
-Todo queda registrado en `.engineering/local/` (`routing.jsonl`, `governance.jsonl`, `preflight.json`).
+Todo queda registrado en `.engineering/local/` (`routing.jsonl`, `usage.jsonl`, `governance.jsonl`, `preflight.json`).

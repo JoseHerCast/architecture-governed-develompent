@@ -174,6 +174,14 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     const system = JSON.stringify(loop.requests.find((r) => r.model === "strong" && !r.isTitle)?.body.messages[0]);
     assert.match(system, /architecture-governed development/i, "engineering policy injected as instructions");
     assert.match(output, /DONE/);
+
+    // Usage: one line per model step with tokens, cost and the agent/role/model that produced it.
+    const usage = readLog(".engineering/local/usage.jsonl");
+    const architectUsage = usage.filter((e) => e.agent === "agd-architect");
+    const workerUsage = usage.filter((e) => e.agent === "impl-worker");
+    assert.ok(architectUsage.length && workerUsage.length, `usage recorded for parent and subagent (${usage.length} lines)`);
+    assert.ok(architectUsage.every((e) => e.model?.startsWith("fixture/strong") && e.role && e.input >= 1 && e.output >= 1));
+    assert.ok(workerUsage.every((e) => e.model?.startsWith("fixture/cheap")));
   });
 
   test("mandatory preflight: an implementation agent cannot edit before consulting the baseline", async () => {

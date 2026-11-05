@@ -39,7 +39,7 @@ Hay un solo ejecutor de implementación (Gentle AI) y un solo motor de diseño (
     policy/engineering-policy.md ← gestionado (instrucción cargada en cada sesión)
     agd/                       ← CLI vendorizado (gestionado) — CI no necesita este repo
     agd.lock.json              ← hashes de los archivos gestionados
-    local/                     ← NO se versiona: routing.jsonl, governance.jsonl, active-change.json
+    local/                     ← NO se versiona: routing.jsonl, usage.jsonl, governance.jsonl, active-change.json
   docs/                        ← BASELINE: lo editan los agentes de diseño dentro de un CR; implementación no
     design/                    ← BMAD (planning_artifacts): brief/, prd/prd.md, ux/, architecture/, epics.md
     product/business-rules.md  architecture/adr/  architecture/components.json  contracts/
