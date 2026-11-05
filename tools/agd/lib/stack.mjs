@@ -310,6 +310,24 @@ export function doctorStack(stack) {
     const dir = opencodeConfigDir();
     const files = ["cli.json", "tui.json"].map((f) => path.join(dir, f)).filter((f) => existsSync(f));
     const registered = files.some((f) => /agd-models/.test(readFileSync(f, "utf8")));
+    // Engram's MCP registration stores an absolute path chosen at install time; it goes stale when Engram moves.
+    for (const name of ["opencode.json", "opencode.jsonc"]) {
+      const f = path.join(dir, name);
+      if (!existsSync(f)) continue;
+      let cmd;
+      try {
+        const cfg = parseJsonc(readFileSync(f, "utf8"), f);
+        const entry = cfg.mcp?.engram ?? cfg.mcp?.servers?.engram;
+        cmd = [entry?.command ?? []].flat()[0];
+      } catch {
+        continue;
+      }
+      if (!cmd) continue;
+      const active = which("engram");
+      if (path.isAbsolute(cmd) && !existsSync(cmd)) add("fail", "engram-mcp", `${f} runs ${cmd}, which no longer exists. Re-register: gentle-ai install --agent opencode --components engram`);
+      else if (path.isAbsolute(cmd) && active && path.resolve(cmd).toLowerCase() !== path.resolve(active).toLowerCase()) add("warn", "engram-mcp", `OpenCode runs ${cmd} but PATH resolves ${active}. Re-register: gentle-ai install --agent opencode --components engram`);
+      else add("pass", "engram-mcp", `OpenCode's Engram MCP runs ${cmd}`);
+    }
     add(registered ? "pass" : "warn", "tui-plugin", registered ? "agd-models registered (/modelos in OpenCode)" : "agd-models TUI plugin not registered: run agd install");
   }
   const bin = defaultBinDir();
