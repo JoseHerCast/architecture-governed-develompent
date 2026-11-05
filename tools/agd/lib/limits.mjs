@@ -128,13 +128,26 @@ export function recordLimits(providerID, parsed, { file = limitsFile(), now = Da
   data.providers ??= {};
   data.discovered ??= {};
   const at = new Date(now).toISOString();
-  if (hasWindows) data.providers[providerID] = { ...(data.providers[providerID] ?? {}), ...parsed.windows, updated_at: at };
+  if (hasWindows) {
+    const prev = data.providers[providerID] ?? {};
+    const merged = { ...prev, updated_at: at };
+    for (const [kind, w] of Object.entries(parsed.windows)) merged[kind] = mergeWindow(prev[kind], w, now);
+    data.providers[providerID] = merged;
+  }
   if (hasDiscovered) data.discovered[providerID] = { headers: { ...(data.discovered[providerID]?.headers ?? {}), ...parsed.discovered }, seen_at: at };
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
   renameSync(tmp, file);
   return true;
+}
+
+/** A newer reading wins, but an unknown reset time or window length never erases a known, still-future one. */
+function mergeWindow(prev, next, now) {
+  if (!prev) return next;
+  const prevReset = prev.resets_at ? Date.parse(prev.resets_at) : NaN;
+  const keepReset = next.resets_at == null && prevReset > now;
+  return { ...next, resets_at: keepReset ? prev.resets_at : next.resets_at, window_minutes: next.window_minutes ?? prev.window_minutes ?? null };
 }
 
 function writeAtomic(file, data) {
@@ -155,7 +168,8 @@ export function parseGoUsage(go, now = Date.now()) {
     const m = go[key];
     const pct = num(m?.percent);
     if (pct === null) continue;
-    const used = m.limited ? Math.max(1, pct > 1 ? pct / 100 : pct) : pct > 1 ? pct / 100 : pct;
+    // Always 0-100: guessing "≤ 1 is a fraction" turned 1 % into a full bar.
+    const used = m.limited ? 1 : pct / 100;
     windows[kind] = { used: Math.min(1, used), resets_at: resetAt(m.resetsAt, now), window_minutes: minutes, ...(m.limited ? { limited: true } : {}) };
   }
   return Object.keys(windows).length ? { windows, discovered: {} } : null;

@@ -219,10 +219,11 @@ export function goWindows(go, now = Date.now()) {
     const m = go?.[key];
     const pct = Number(m?.percent);
     if (!m || !Number.isFinite(pct)) continue;
-    const fraction = pct > 1 ? pct / 100 : pct;
+    // Always 0-100: guessing "≤ 1 is a fraction" turned 1 % into a full bar.
+    const fraction = pct / 100;
     const reset = Number(m.resetsAt);
     const resetsAt = Number.isFinite(reset) && reset > 0 ? new Date(reset > 1e12 ? reset : reset * 1000).toISOString() : null;
-    windows[kind] = { used: Math.min(1, m.limited ? Math.max(1, fraction) : fraction), resets_at: resetsAt, window_minutes: minutes, ...(m.limited ? { limited: true } : {}) };
+    windows[kind] = { used: m.limited ? 1 : Math.min(1, fraction), resets_at: resetsAt, window_minutes: minutes, ...(m.limited ? { limited: true } : {}) };
   }
   return windows;
 }

@@ -59,6 +59,16 @@ test("rate_limits in a streamed frame (Codex over WebSocket/SSE)", () => {
   assert.equal(parseRateLimitFrame("rate_limits but not json", NOW), null);
 });
 
+test("a newer reading without a reset time keeps the known reset time (Codex frame after headers)", () => {
+  const file = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-limits-")), "agd", "limits.json");
+  recordLimits("openai", parseLimitHeaders({ "x-codex-primary-used-percent": "0", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-after-seconds": "3600" }, NOW), { file, now: NOW });
+  recordLimits("openai", { windows: { five_hour: { used: 0.01, resets_at: null, window_minutes: null } }, discovered: {} }, { file, now: NOW + 1000 });
+  const w = readLimits(file).providers.openai.five_hour;
+  assert.equal(w.used, 0.01, "takes the newer usage");
+  assert.equal(w.resets_at, new Date(NOW + 3600e3).toISOString(), "keeps the reset time it already knew");
+  assert.equal(w.window_minutes, 300);
+});
+
 test("snapshot per provider in the user's state dir; expired windows read as reset", () => {
   assert.equal(stateDir({ AGD_STATE_DIR: "/x" }), "/x");
   assert.equal(stateDir({ XDG_STATE_HOME: "/s" }, "linux"), path.join("/s", "agd"));

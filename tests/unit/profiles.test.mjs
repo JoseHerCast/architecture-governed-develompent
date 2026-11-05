@@ -81,9 +81,10 @@ test("availability: quota pauses and full windows skip a provider; the cushion i
 });
 
 test("OpenCode Go meters (OpenCode's usage API) become limits windows, in the CLI and in the TUI", () => {
-  const go = { rolling: { percent: 42, limited: false, resetsAt: NOW + 3600e3 }, weekly: { percent: 0.8, limited: false, resetsAt: (NOW + 86400e3) / 1000 }, monthly: { percent: 97, limited: true, resetsAt: NOW + 9 * 86400e3 } };
+  // percent is always 0-100 (OpenCode Go reports integers): 1 means 1 %, never a full bar.
+  const go = { rolling: { percent: 42, limited: false, resetsAt: NOW + 3600e3 }, weekly: { percent: 1, limited: false, resetsAt: (NOW + 86400e3) / 1000 }, monthly: { percent: 97, limited: true, resetsAt: NOW + 9 * 86400e3 } };
   const parsed = parseGoUsage(go, NOW).windows;
-  assert.deepEqual([parsed.five_hour.used, parsed.weekly.used, parsed.monthly.used, parsed.monthly.limited], [0.42, 0.8, 1, true]);
+  assert.deepEqual([parsed.five_hour.used, parsed.weekly.used, parsed.monthly.used, parsed.monthly.limited], [0.42, 0.01, 1, true]);
   assert.equal(parsed.weekly.resets_at, new Date(NOW + 86400e3).toISOString());
   assert.deepEqual(tui.goWindows(go, NOW), parsed, "the TUI parses them the same way");
   const file = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-go-")), "agd", "limits.json");
