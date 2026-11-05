@@ -1,0 +1,65 @@
+# Compatibilidad y hallazgos
+
+Combinación fijada en `stack.lock.json` (stack `2026.11.1`), verificada el **2026-11-05** en Linux x86_64
+con binarios reales descargados por el propio instalador.
+
+| Componente | Versión | Fuente |
+|---|---|---|
+| OpenCode CLI | 2.2.5 | npm `@opencode/cli` |
+| SDK de plugins | 2.2.5 | npm `@opencode/plugin` (en el directorio de config de OpenCode) |
+| Gentle AI | 4.3.1 | release de GitHub, SHA-256 verificado (Windows: `go install` con tag fijo) |
+| Engram | 3.6.2 | release de GitHub, SHA-256 verificado |
+| Node.js | ≥ 22 | prerrequisito |
+
+## Matriz
+
+| Integración | Estado | Evidencia |
+|---|---|---|
+| Instalador desde cero (Linux) | ✅ verificado | `bootstrap/install.sh --setup-gentle-ai` en HOME aislado; `gentle-ai install`: 26/26 verificaciones; `agd doctor` en verde |
+| OpenCode 2.2.5 + Gentle AI 4.3.1 + agd en un mismo proyecto | ✅ verificado | `opencode debug agents`: 17/17 agentes de la política cargados, cada uno con el modelo de su rol, prompts de Gentle AI intactos |
+| `gentle-ai sync` sobre un proyecto gobernado | ✅ verificado | ningún archivo gestionado por agd cambió |
+| Plugin `agd-guard` en OpenCode 2.2.5 | ✅ verificado | `tests/host/` con proveedor loopback (sin red): asignación, corrección de `subagent`, bloqueo en `enforce`, negación por edición y por shell, `instructions` inyectadas, títulos en modelo auxiliar |
+| Gate de CI (`verify --diff`) | ✅ verificado | `tests/unit/lifecycle.test.mjs` sobre repos git reales |
+| Pruebas unitarias en macOS y Windows | ⏳ en CI | matriz de `.github/workflows/ci.yml`; no ejecutadas por mí en esas plataformas |
+| Instalación real en macOS / Windows | ⚠️ no verificado | rutas y binarios definidos; Windows depende de Go ≥ 1.25.10 para Gentle AI |
+| Modelos comerciales reales (Sol, Terra, Luna, Opus, GLM…) | ⚠️ no verificado aquí | IDs de OpenAI y Anthropic presentes en el catálogo embebido de OpenCode 2.2.5; los de OpenCode Go se validan con `agd models check` |
+| Claude Pro vía `claude-agent` | ⚠️ con reserva | la integración existe y resuelve; ver [subscriptions.md](subscriptions.md) |
+| Langfuse plugin 0.7.0 | ⚠️ no verificado aquí | requiere Langfuse ≥ 4.59.0 ([langfuse.md](langfuse.md)) |
+| BMAD Method 6.12.4 | ⚠️ no verificado aquí | uso aislado recomendado ([bmad.md](bmad.md)) |
+
+## Hallazgos que condicionaron el diseño
+
+Todos reproducidos contra OpenCode 2.2.5 salvo que se indique lo contrario.
+
+1. **La delegación sobrescribe el modelo.** `subagent` acepta `model`; si el padre lo pasa, el hijo corre en ese
+   modelo aunque su agente tenga otro configurado. → el guard corrige en `tool.execute.before`.
+2. **Herencia del modelo por defecto.** Un subagente sin `model` corre en el modelo por defecto de la sesión.
+   → el guard asigna el modelo del rol a cada agente.
+3. **`agents.<id>` (V2) reemplaza, no fusiona.** Definir `agents.gentle-ai-worker` en la config del proyecto borró
+   el prompt de sistema del agente de Gentle AI. → agd nunca toca agentes de Gentle AI en archivos de config.
+4. **`agent.transform` corre antes de fusionar los agentes configurados.** El editor solo ve los integrados;
+   `update()` sobre un ID desconocido crea un agente nuevo (sobre el que luego se fusiona la config, conservando su
+   prompt). → el guard solo actualiza IDs que encuentra en los archivos de config, para no crear agentes fantasma.
+5. **`shell` evade los permisos de `edit`.** `echo x > docs/architecture/x.md` escribió pese a la regla `deny`.
+   → el guard analiza los comandos de shell (separados por `&&`, `;`, `|`, sin romper comillas).
+6. **Gentle AI escribe en el `opencode.json` del proyecto si existe** (agentes, permisos y la ruta absoluta del binario
+   de Engram de *tu* máquina). Con la config en `.opencode/opencode.jsonc`, escribe solo en la global. → agd usa
+   `.opencode/opencode.jsonc` y no crea `opencode.json` en la raíz.
+7. **El agente `title` usa el modelo del agente principal.** Una sesión de Opus gastaba Opus en titularse.
+   → `auxiliary_models`.
+8. **Gentle AI exige `@opencode/plugin` ≥ 2.0.4 en el directorio de config de OpenCode** para sus plugins V2.
+   → el instalador lo instala con `--save-exact` (y `--force` solo si existe el SDK V1, como indica Gentle AI).
+9. **Con Gentle AI instalado, `opencode debug agents` devuelve varios MB** (cientos de reglas por agente).
+10. **`opencode run` toma el directorio de `$PWD`**, no del cwd del proceso (relevante en scripts y pruebas).
+11. **OpenCode V1 (`opencode-ai`) y V2 (`@opencode/cli`) instalan el mismo comando `opencode`.** El instalador avisa
+    si V1 está instalado globalmente.
+12. **Engram instalado con `go install` reporta versión `dev`** (documentado por Engram) → agd usa el binario de release.
+13. **Gentle AI no publica binario para Windows** → `go install …@v4.3.1` con Go ≥ 1.25.10.
+14. **En redes restringidas**, OpenCode intenta descargar el catálogo de `models.opencode.ai` al arrancar; la primera
+    ejecución puede tardar o colgarse si ese host está bloqueado.
+
+## Política de versiones
+
+- Nada se instala con `latest`. Cambia una pieza a la vez (ver [upgrade.md](upgrade.md)).
+- Los archivos gestionados de cada proyecto registran `agd_version` y `stack_version` en `.engineering/agd.lock.json`;
+  `agd doctor` avisa si el proyecto quedó atrás.

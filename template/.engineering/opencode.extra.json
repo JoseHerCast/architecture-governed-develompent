@@ -1,0 +1,4 @@
+{
+  "_comment": "Extra OpenCode V2 settings merged into the generated .opencode/opencode.jsonc by 'agd configure'. Example: add the Langfuse plugin under \"plugins\". Arrays are appended, objects merged.",
+  "plugins": []
+}

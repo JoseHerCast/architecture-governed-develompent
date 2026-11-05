@@ -1,0 +1,84 @@
+{
+  "$comment": "Model routing policy (human-only). Model refs are provider/model#variant as listed by `opencode models`. Run `agd models check` after `opencode auth login ...` and only then switch mode to enforce.",
+  "schema_version": 1,
+
+  "$comment_mode": "observe = only log | correct = assign role models to agents + correct subagent overrides + log | enforce = correct + block any request on a model outside the role",
+  "mode": "correct",
+  "unmapped_agents": "observe",
+  "auxiliary_agents": ["title", "summary", "compaction"],
+
+  "$comment_auxiliary": "OpenCode's built-in helpers otherwise run on the primary agent's model (an architect session would spend Opus quota naming itself). Compaction is left on the session model on purpose: a poor summary degrades the rest of the session.",
+  "auxiliary_models": {
+    "title": "opencode-go/glm-5.3-flash",
+    "summary": "opencode-go/glm-5.3-flash"
+  },
+
+  "roles": {
+    "architecture": {
+      "why": "Hardest reasoning, lowest volume. Claude Pro quota is scarce: only design decisions.",
+      "subscription": "Claude Pro",
+      "models": ["claude-agent/claude-opus-5-5#high", "anthropic/claude-opus-5-5#high"]
+    },
+    "requirements": {
+      "why": "Precise business rules and acceptance criteria.",
+      "subscription": "ChatGPT Plus",
+      "models": ["openai/gpt-6.1-sol#high"]
+    },
+    "design-review": {
+      "why": "Independent reviewer from a different model family than the architect.",
+      "subscription": "ChatGPT Plus",
+      "models": ["openai/gpt-6.1-sol#high"]
+    },
+    "orchestration": {
+      "why": "Decides what to delegate; medium effort keeps it fast.",
+      "subscription": "ChatGPT Plus",
+      "models": ["openai/gpt-6.1-sol#medium", "openai/gpt-6.1-terra#medium"]
+    },
+    "exploration": {
+      "why": "High-volume repository reading: fastest, cheapest.",
+      "subscription": "OpenCode Go / ChatGPT Plus",
+      "models": ["opencode-go/glm-5.3-flash", "openai/gpt-6-luna"]
+    },
+    "implementation": {
+      "why": "Bounded changes from an explicit contract; verified by tests, so a fast model suffices.",
+      "subscription": "OpenCode Go",
+      "models": ["opencode-go/glm-5.3-flash", "opencode-go/kimi-k2.7-code", "openai/gpt-6.1-terra#medium"]
+    },
+    "verification": {
+      "why": "Checks the diff against requirements; must be a different model than the implementer.",
+      "subscription": "ChatGPT Plus",
+      "models": ["openai/gpt-6.1-sol#medium"]
+    },
+    "review": {
+      "why": "Risk/readability/reliability/resilience lenses.",
+      "subscription": "ChatGPT Plus",
+      "models": ["openai/gpt-6.1-sol#high", "openai/gpt-6.1-terra#high"]
+    },
+    "review-independent": {
+      "why": "Second blind judge from another vendor.",
+      "subscription": "Claude Pro",
+      "models": ["claude-agent/claude-sonnet-5-5#high", "anthropic/claude-sonnet-5-5#high"]
+    }
+  },
+
+  "agents": {
+    "agd-architect": "architecture",
+    "agd-analyst": "requirements",
+    "agd-reviewer": "design-review",
+
+    "gentle-orchestrator": "orchestration",
+    "gentleman": "orchestration",
+    "gentle-ai-explore": "exploration",
+    "gentle-ai-worker": "implementation",
+    "gentle-ai-verify": "verification",
+    "jd-fix-agent": "implementation",
+    "jd-judge-a": "review",
+    "jd-judge-b": "review-independent",
+    "review-risk": "review",
+    "review-readability": "review",
+    "review-reliability": "review",
+    "review-resilience": "review",
+    "review-refuter": "verification",
+    "review-validator": "verification"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "architecture-governed-development",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reproducible, architecture-governed AI engineering harness for OpenCode V2 + Gentle AI + Engram",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "agd": "tools/agd/agd.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"tests/unit/*.test.mjs\"",
+    "test:host": "AGD_HOST_TEST=1 node --test \"tests/host/*.test.mjs\""
+  }
+}

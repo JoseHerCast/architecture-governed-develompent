@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# agd launcher (Linux/macOS). Add this repository's bin/ to PATH to call `agd` anywhere.
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec node "$DIR/../tools/agd/agd.mjs" "$@"

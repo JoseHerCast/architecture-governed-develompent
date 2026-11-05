@@ -1,0 +1,19 @@
+# Architecture decision records
+
+One file per decision: `ADR-NNNN-short-title.md`, with front matter:
+
+```markdown
+---
+id: ADR-0002
+title: Use ports and adapters for the detection core
+status: accepted          # proposed | accepted | deprecated | superseded | rejected
+date: 2026-11-05
+change: CR-0001           # change request that introduced it
+supersedes: []
+superseded_by: null
+---
+```
+
+ADRs are created as drafts with `agd change adr <CR-ID> "<title>"` and become part of the
+baseline when a human promotes the change request. A superseded ADR stays in place for
+history; the index redirects agents to its successor.

@@ -1,0 +1,81 @@
+{
+  "$comment": "Pinned, tested combination of the stack. Change one component at a time and re-run `agd doctor` + tests/host before committing (see docs/upgrade.md).",
+  "schema_version": 1,
+  "stack_version": "2026.11.1",
+  "verified_on": "2026-11-05",
+  "components": {
+    "node": {
+      "kind": "prerequisite",
+      "min": "22.0.0",
+      "why": "Runs agd and the OpenCode guard; required by the Langfuse plugin."
+    },
+    "git": {
+      "kind": "prerequisite",
+      "min": "2.30.0"
+    },
+    "opencode": {
+      "kind": "npm-global",
+      "package": "@opencode/cli",
+      "version": "2.2.5",
+      "command": "opencode",
+      "version_args": ["--version"],
+      "version_pattern": "v?(\\d+\\.\\d+\\.\\d+)"
+    },
+    "opencode-plugin-sdk": {
+      "kind": "npm-opencode-config",
+      "package": "@opencode/plugin",
+      "version": "2.2.5",
+      "why": "Gentle AI refuses to write its V2 plugins unless this SDK (>= 2.0.4) is installed in the OpenCode config directory."
+    },
+    "engram": {
+      "kind": "github-release",
+      "repo": "Gentleman-Programming/engram",
+      "version": "3.6.2",
+      "command": "engram",
+      "version_args": ["version"],
+      "version_pattern": "(\\d+\\.\\d+\\.\\d+)",
+      "asset": "engram_{version}_{os}_{arch}.{ext}",
+      "sha256": {
+        "darwin_amd64": "bf14238b78f7fe57c1347842e388723d409ddf85d3a4314450835957862cf3db",
+        "darwin_arm64": "3d351cc01f17d90c81466483b4d97ddda7a59d9be29a0a2c3aabcdc6861f36e7",
+        "linux_amd64": "3527b7e7e8692fd4aaaf576d331cded19155523cf8b02c2de38744cccb229e89",
+        "linux_arm64": "408491460c55ed6150e6582f6c32e1e10fe572e2cf68228415b9f8be719703e4",
+        "windows_amd64": "2e1b2355ce6e21c14733e3dd7736a88a729f84fa9ec26f0f87747e71922a4491",
+        "windows_arm64": "59375fce07b000d2610e7af431764040d524090a07f7bb9e4efe74a842c1a3e9"
+      },
+      "go_module": "github.com/Gentleman-Programming/engram/v3/cmd/engram",
+      "go_min": "1.26.10"
+    },
+    "gentle-ai": {
+      "kind": "github-release",
+      "repo": "Gentleman-Programming/gentle-ai",
+      "version": "4.3.1",
+      "command": "gentle-ai",
+      "version_args": ["--version"],
+      "version_pattern": "(\\d+\\.\\d+\\.\\d+)",
+      "asset": "gentle-ai_{version}_{os}_{arch}.{ext}",
+      "sha256": {
+        "darwin_amd64": "6cf57fee0574daef2abed07f54a355fec3b93ac8f01733dc6c4d3674f1746112",
+        "darwin_arm64": "13e8828447f9081465ee0c35a61b24fb49296d51a310c6999227e2aed178956b",
+        "linux_amd64": "04ec685c56b42c29dff6db10fc7dc2c730217dc9c96736e53ad2acf3226dafb7",
+        "linux_arm64": "99e7d313a2ff85eaf23a6415e9b3aae67bf74c2fa169b21b93070ada7613f6a0"
+      },
+      "go_module": "github.com/gentleman-programming/gentle-ai/v4/cmd/gentle-ai",
+      "go_min": "1.25.10",
+      "$comment_windows": "No Windows release binary is published: Windows installs with `go install` (pinned tag).",
+      "setup_args": ["install", "--agent", "opencode", "--preset", "full-gentleman"]
+    },
+    "bmad-method": {
+      "kind": "npx-optional",
+      "package": "bmad-method",
+      "version": "6.12.4",
+      "why": "Optional, isolated discovery workshops. Not installed into the OpenCode runtime (see docs/bmad.md)."
+    },
+    "langfuse-plugin": {
+      "kind": "opencode-plugin-optional",
+      "package": "@langfuse/opencode-observability-plugin",
+      "version": "0.7.0",
+      "requires": "Langfuse Cloud or self-hosted Langfuse >= 4.59.0"
+    }
+  }
+}

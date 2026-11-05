@@ -1,0 +1,170 @@
+// Host test against a real OpenCode V2 binary with a loopback model provider.
+// Run: AGD_HOST_TEST=1 node --test tests/host/   (needs `opencode` 2.x on PATH or AGD_OPENCODE_BIN)
+// Proves: the guard plugin loads with its shared lib, assigns role models, corrects subagent model
+// overrides, audits every request, blocks in enforce mode, and denies normative/shell writes.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { configureProject, initProject } from "../../tools/agd/lib/scaffold.mjs";
+import { startLoopback, toolCall } from "./loopback.mjs";
+
+const ENABLED = process.env.AGD_HOST_TEST === "1";
+const BIN = process.env.AGD_OPENCODE_BIN ?? "opencode";
+
+function opencodeVersion() {
+  const r = spawnSync(BIN, ["--version"], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run against a real OpenCode binary" }, () => {
+  let tmp;
+  let project;
+  let env;
+  let loop;
+
+  const readLog = (rel) =>
+    existsSync(path.join(project, rel))
+      ? readFileSync(path.join(project, rel), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      : [];
+
+  function setPolicy(mode, extra = {}) {
+    writeFileSync(
+      path.join(project, ".engineering/models.json"),
+      JSON.stringify({
+        schema_version: 1,
+        mode,
+        unmapped_agents: extra.unmapped ?? "observe",
+        roles: {
+          architecture: { models: ["fixture/strong"] },
+          implementation: { models: ["fixture/cheap"] },
+        },
+        agents: { "agd-architect": "architecture", "impl-worker": "implementation" },
+        auxiliary_models: { title: "fixture/cheap" },
+      }),
+    );
+  }
+
+  function run(agent, { model, timeout = 120000 } = {}) {
+    return new Promise((resolve) => {
+      const args = ["run", "--standalone", ...(process.env.AGD_DEBUG ? ["--print-logs"] : []), "--agent", agent, ...(model ? ["--model", model] : []), "go"];
+      const child = spawn(BIN, args, { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
+      let output = "";
+      child.stdout.on("data", (d) => (output += d));
+      child.stderr.on("data", (d) => (output += d));
+      const timer = setTimeout(() => child.kill("SIGKILL"), timeout);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, output });
+      });
+    });
+  }
+
+  before(async () => {
+    const version = opencodeVersion();
+    assert.ok(version && /v?2\./.test(version), `OpenCode 2.x required, found ${version}`);
+    tmp = mkdtempSync(path.join(os.tmpdir(), "agd-host-"));
+    const home = path.join(tmp, "home");
+    // Drop real provider credentials so nothing can reach a real model.
+    const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AWS_|OPENAI|ANTHROPIC|OPENCODE_|GITHUB_TOKEN|GH_TOKEN|AZURE_|GOOGLE_)/.test(k)));
+    env = {
+      ...clean,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      XDG_DATA_HOME: path.join(home, ".local/share"),
+      XDG_STATE_HOME: path.join(home, ".local/state"),
+      XDG_CACHE_HOME: path.join(home, ".cache"),
+    };
+    project = path.join(tmp, "project");
+    env.PWD = project; // `opencode run` resolves its directory from $PWD, not the process cwd
+    initProject(project, { name: "host-test" });
+    spawnSync("git", ["init", "-q"], { cwd: project });
+    loop = await startLoopback({
+      strong: [
+        toolCall("write", { path: "docs/product/requirements.md", content: "tampered" }),
+        toolCall("write", { path: "changes/proposed/note.md", content: "proposal" }),
+        toolCall("write", { path: "src/app.py", content: "print(1)" }),
+        toolCall("shell", { command: "echo sneaky > docs/architecture/x.md" }),
+        toolCall("subagent", { agent: "impl-worker", description: "implement", prompt: "IMPLEMENT", model: "fixture/strong" }),
+        { content: "DONE" },
+      ],
+      cheap: [{ content: "WORKER_DONE" }],
+    });
+    const fixtureModel = { limit: { context: 32768, output: 1024 }, capabilities: { tools: true, input: ["text"], output: ["text"] } };
+    writeFileSync(
+      path.join(project, ".engineering/opencode.extra.json"),
+      JSON.stringify({
+        model: "fixture/cheap",
+        providers: {
+          fixture: {
+            name: "Loopback",
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
+            models: { strong: fixtureModel, cheap: fixtureModel },
+          },
+        },
+        agents: { "impl-worker": { mode: "subagent", description: "test worker", system: "WORKER" } },
+      }),
+    );
+    configureProject(project);
+  });
+
+  after(async () => {
+    await loop?.close();
+    if (tmp && !process.env.AGD_KEEP) rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("agent.transform assigns role models without replacing agents", () => {
+    setPolicy("correct");
+    const r = spawnSync(BIN, ["debug", "agents", "--standalone"], { cwd: project, env, encoding: "utf8", timeout: 120000 });
+    const agents = JSON.parse(r.stdout.slice(r.stdout.indexOf("[")));
+    const architect = agents.find((a) => a.id === "agd-architect");
+    assert.deepEqual({ p: architect.model?.providerID, m: architect.model?.id }, { p: "fixture", m: "strong" });
+    assert.match(architect.system, /architect/i, "markdown agent prompt preserved");
+    assert.ok(!agents.some((a) => a.id === "gentle-ai-worker"), "unknown policy agents are not created");
+  });
+
+  test("correct mode: governance denials, subagent correction, audit trail", async () => {
+    setPolicy("correct");
+    const { output } = await run("agd-architect");
+    if (process.env.AGD_DEBUG) console.error(output);
+    assert.ok(!readFileSync(path.join(project, "docs/product/requirements.md"), "utf8").includes("tampered"), "normative file untouched");
+    assert.ok(existsSync(path.join(project, "changes/proposed/note.md")), "proposal written");
+    assert.ok(!existsSync(path.join(project, "src/app.py")), "architect cannot write code");
+    assert.ok(!existsSync(path.join(project, "docs/architecture/x.md")), "shell write to baseline denied");
+
+    const routing = readLog(".engineering/local/routing.jsonl");
+    const corrected = routing.find((e) => e.event === "subagent.corrected");
+    assert.equal(corrected?.agent, "impl-worker");
+    assert.equal(corrected?.requested, "fixture/strong");
+    assert.equal(corrected?.model, "fixture/cheap");
+    const child = routing.find((e) => e.event === "model.request" && e.agent === "impl-worker");
+    assert.equal(child?.model, "fixture/cheap");
+    assert.equal(child?.status, "compliant");
+    const parent = routing.find((e) => e.event === "model.request" && e.agent === "agd-architect");
+    assert.equal(parent?.status, "compliant");
+    const title = routing.find((e) => e.event === "model.request" && e.kind === "title");
+    // OpenCode adds its own "low" variant for titles, so match on provider/model.
+    assert.match(title?.model ?? "", /^fixture\/cheap(#|$)/, "session titles use the auxiliary model, not the architect's");
+    assert.ok(loop.requests.some((r) => r.model === "cheap" && JSON.stringify(r.body.messages).includes("IMPLEMENT")), "child ran on the cheap model");
+
+    const denied = readLog(".engineering/local/governance.jsonl").map((e) => e.code);
+    assert.ok(denied.includes("AGD_SHELL_PROTECTED"), `shell guard fired (${denied})`);
+    const system = JSON.stringify(loop.requests.find((r) => r.model === "strong" && !r.isTitle)?.body.messages[0]);
+    assert.match(system, /architecture-governed development/i, "engineering policy injected as instructions");
+    assert.match(output, /DONE/);
+  });
+
+  test("enforce mode blocks agents outside the policy", async () => {
+    setPolicy("enforce", { unmapped: "deny" });
+    const before = loop.requests.filter((r) => !r.isTitle).length;
+    const { output } = await run("build", { model: "fixture/cheap" });
+    assert.match(output, /AGD_MODEL_POLICY_VIOLATION/);
+    assert.equal(loop.requests.filter((r) => !r.isTitle).length, before, "no model request was sent");
+    const blocked = readLog(".engineering/local/routing.jsonl").find((e) => e.agent === "build" && e.blocked);
+    assert.equal(blocked?.status, "unmapped");
+  });
+});

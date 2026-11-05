@@ -1,0 +1,255 @@
+// Deterministic checks: the baseline is unambiguous, change requests are consistent,
+// and (in CI) a diff only changes normative content through approved, promoted drafts.
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { CHANGE_STATES, PATHS, loadBaseline, loadModels } from "./config.mjs";
+import { buildIndex, isActive } from "./docs.mjs";
+import { CHANGE_TYPES, listChanges } from "./changes.mjs";
+import { matchAny } from "./glob.mjs";
+import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
+import { parseModelRef } from "./policy.mjs";
+import { fileSha256, parseJsonc, sha256 } from "./util.mjs";
+
+class Report {
+  constructor() {
+    this.errors = [];
+    this.warnings = [];
+    this.notes = [];
+  }
+  error(code, message, extra = {}) {
+    this.errors.push({ code, message, ...extra });
+  }
+  warn(code, message, extra = {}) {
+    this.warnings.push({ code, message, ...extra });
+  }
+  note(code, message, extra = {}) {
+    this.notes.push({ code, message, ...extra });
+  }
+  get ok() {
+    return this.errors.length === 0;
+  }
+}
+
+/** Structural verification of the working tree. */
+export function verifyProject(root, gov, { strict = false } = {}) {
+  const r = new Report();
+  const index = buildIndex(root, gov);
+  for (const e of index.errors) r.error(e.code, e.message, { file: e.file });
+  for (const w of index.warnings) r.warn(w.code, w.message);
+  const { items } = index;
+  const changes = listChanges(root, gov);
+  const changeIds = new Set(changes.map((c) => c.id));
+
+  for (const item of items.values()) {
+    if (item.status === "superseded") {
+      if (!item.supersededBy.length) r.error("SUPERSEDED_WITHOUT_SUCCESSOR", `${item.id} is superseded but names no successor ("Superseded-by:")`, { file: item.file });
+      for (const succ of item.supersededBy) {
+        const s = items.get(succ);
+        if (!s) r.error("UNKNOWN_SUCCESSOR", `${item.id} is superseded by unknown ${succ}`, { file: item.file });
+        else if (!isActive(s)) r.error("INACTIVE_SUCCESSOR", `${item.id} is superseded by ${succ}, which is itself ${s.status}`, { file: item.file });
+        else if (item.kind === "decision" && !s.supersedes.includes(item.id)) {
+          r.warn("ONE_WAY_SUPERSESSION", `${succ} should list ${item.id} in "supersedes"`, { file: s.file });
+        }
+      }
+    }
+    if (item.kind === "decision" && !path.basename(item.file).startsWith(item.id)) {
+      r.warn("ADR_FILENAME", `${item.file} should be named after its id (${item.id}-...)`, { file: item.file });
+    }
+    if (!isActive(item)) continue;
+    for (const ref of item.refs) {
+      if (ref.startsWith("CR-")) {
+        if (!changeIds.has(ref)) r.warn("UNKNOWN_CHANGE_REF", `${item.id} references unknown change request ${ref}`, { file: item.file });
+        continue;
+      }
+      const target = items.get(ref);
+      if (!target) r.error("UNKNOWN_REF", `${item.id} references ${ref}, which is not defined in the baseline`, { file: item.file, line: item.line });
+      else if (!isActive(target) && !item.supersedes.includes(ref)) {
+        r.error("STALE_REF", `${item.id} (active) depends on ${ref}, which is ${target.status}${target.supersededBy.length ? ` → use ${target.supersededBy.join(", ")}` : ""}`, { file: item.file, line: item.line });
+      }
+    }
+  }
+
+  // Components / traceability.
+  for (const c of index.components.components) {
+    if (!c.id) r.error("COMPONENT_ID", `A component in ${gov.normative.components} has no id`);
+    if (!Array.isArray(c.paths) || !c.paths.length) r.warn("COMPONENT_PATHS", `Component ${c.id} has no paths`);
+    for (const ref of c.refs ?? []) {
+      const t = items.get(ref);
+      if (!t) r.error("UNKNOWN_REF", `Component ${c.id} references unknown ${ref}`, { file: gov.normative.components });
+      else if (!isActive(t)) r.error("STALE_REF", `Component ${c.id} references ${ref}, which is ${t.status}`, { file: gov.normative.components });
+    }
+  }
+  const mode = gov.traceability?.unmapped_implementation ?? "warn";
+  if (mode !== "off" && index.components.components.length && isGitRepo(root)) {
+    const globs = index.components.components.flatMap((c) => c.paths ?? []);
+    const unmapped = lsFiles(root).filter((f) => matchAny(f, gov.implementation_paths) && !matchAny(f, globs));
+    if (unmapped.length) {
+      const msg = `${unmapped.length} implementation file(s) are not mapped to any component in ${gov.normative.components} (e.g. ${unmapped.slice(0, 3).join(", ")})`;
+      if (mode === "error") r.error("UNMAPPED_IMPLEMENTATION", msg);
+      else r.warn("UNMAPPED_IMPLEMENTATION", msg);
+    }
+  }
+
+  // Baseline.
+  const baseline = loadBaseline(root);
+  if (baseline.status === "missing") r.error("NO_BASELINE", `Missing ${PATHS.baseline}`);
+  else if (baseline.status !== "accepted") {
+    r.warn("BASELINE_NOT_ACCEPTED", `Baseline ${baseline.version} is "${baseline.status}". Run the engineering-bootstrap skill and promote the initial change request before implementing features.`);
+  }
+
+  // Change requests.
+  const seen = new Map();
+  for (const cr of changes) {
+    const where = `${cr.relDir}/change.md`;
+    if (seen.has(cr.id)) r.error("DUPLICATE_CR", `${cr.id} exists twice: ${seen.get(cr.id)} and ${cr.relDir}`);
+    seen.set(cr.id, cr.relDir);
+    if (!path.basename(cr.dir).startsWith(cr.id)) r.error("CR_DIRNAME", `${where}: id ${cr.id} does not match its folder`);
+    if (!CHANGE_STATES[cr.state].includes(cr.meta.status)) {
+      r.error("CR_STATE_MISMATCH", `${where}: status "${cr.meta.status}" does not belong in ${cr.state}/ (expected ${CHANGE_STATES[cr.state].join(" | ")})`);
+    }
+    if (!CHANGE_TYPES.includes(cr.meta.type)) r.error("CR_TYPE", `${where}: type must be one of ${CHANGE_TYPES.join(", ")}`);
+    if (cr.state === "approved" && !cr.meta.approved_by) r.error("CR_UNSIGNED", `${where}: approved without approved_by`);
+    for (const id of [cr.meta.affects ?? []].flat()) {
+      if (!items.has(id)) r.warn("CR_UNKNOWN_AFFECTS", `${cr.id} affects ${id}, which is not in the baseline (list new items under "introduces")`);
+    }
+    for (const d of cr.drafts.filter((x) => x !== ".gitkeep")) {
+      if (!matchAny(d, gov.normative_paths)) r.error("CR_DRAFT_NOT_NORMATIVE", `${cr.id} drafts ${d}, which is not a normative path`);
+      if (!(d in cr.lock)) r.error("CR_DRAFT_UNLOCKED", `${cr.id} has drafts/${d} without an entry in drafts.lock.json (use "agd change draft")`);
+      else if (cr.state !== "archived" && !cr.meta.promoted_at) {
+        const file = path.join(root, d);
+        const current = existsSync(file) ? fileSha256(file) : null;
+        if (current !== cr.lock[d].base_sha256) r.warn("CR_DRAFT_STALE", `${cr.id}: ${d} changed after it was drafted; run "agd change rebase ${cr.id}" and re-review`);
+      }
+    }
+  }
+
+  // Model policy.
+  const models = loadModels(root);
+  if (models.missing) r.warn("NO_MODEL_POLICY", `Missing ${PATHS.models}: model routing is not governed`);
+  else {
+    if (!["observe", "correct", "enforce"].includes(models.mode)) r.error("MODEL_MODE", `${PATHS.models}: mode must be observe | correct | enforce`);
+    for (const [agent, role] of Object.entries(models.agents ?? {})) {
+      if (!models.roles?.[role]) r.error("MODEL_ROLE", `${PATHS.models}: agent ${agent} maps to unknown role "${role}"`);
+    }
+    for (const [role, def] of Object.entries(models.roles ?? {})) {
+      for (const ref of def.models ?? []) if (!parseModelRef(ref)) r.error("MODEL_REF", `${PATHS.models}: role ${role} has invalid model "${ref}" (use provider/model#variant)`);
+    }
+  }
+
+  if ((gov.owners ?? []).some((o) => /your-github-user/.test(o))) r.warn("OWNERS_PLACEHOLDER", `${PATHS.governance}: set "owners" and .github/CODEOWNERS to real reviewers`);
+  if (!existsSync(path.join(root, PATHS.policy))) r.error("NO_POLICY", `Missing ${PATHS.policy} (run "agd upgrade")`);
+
+  if (strict) for (const w of r.warnings.splice(0)) r.error(w.code, w.message);
+  return { report: r, index, changes };
+}
+
+function crRefsFrom(text, gov) {
+  const trailer = new RegExp(`^\\s*${gov.change_control.cr_trailer}\\s*:\\s*(CR-\\d{4})`, "gim");
+  return [...text.matchAll(trailer)].map((m) => m[1]);
+}
+
+function changesAt(root, gov, ref) {
+  // Map CR id -> state at a git ref, read from the tree.
+  const out = new Map();
+  for (const state of Object.keys(CHANGE_STATES)) {
+    const listing = showTreeDirs(root, ref, `${gov.changes_dir}/${state}`);
+    for (const d of listing) {
+      const m = /^(CR-\d{4})/.exec(d);
+      if (m) out.set(m[1], state);
+    }
+  }
+  return out;
+}
+
+function showTreeDirs(root, ref, dir) {
+  const buf = showFile(root, ref, dir);
+  if (!buf) return [];
+  // `git show <ref>:<dir>` prints "tree <ref>:<dir>\n\nname/\n..."
+  return buf.toString("utf8").split("\n").slice(2).filter((l) => l.endsWith("/")).map((l) => l.slice(0, -1));
+}
+
+/**
+ * Change-control gate for a diff (used in CI on pull requests).
+ * options: { base, head, branch, prText, crs[] }
+ */
+export function verifyDiff(root, gov, options = {}) {
+  const r = new Report();
+  const head = options.head ?? "HEAD";
+  const base = mergeBase(root, options.base, head);
+  const files = diffNumstat(root, base, head);
+  const cc = gov.change_control;
+
+  const refs = new Set(options.crs ?? []);
+  for (const id of crRefsFrom(commitMessages(root, base, head), gov)) refs.add(id);
+  for (const id of crRefsFrom(options.prText ?? "", gov)) refs.add(id);
+  const branch = options.branch ?? currentBranch(root) ?? "";
+  const bm = new RegExp(cc.branch_pattern).exec(branch);
+  if (bm) refs.add(bm[1]);
+
+  const stateAtHead = changesAt(root, gov, head);
+  const stateAtBase = changesAt(root, gov, base);
+
+  const human = files.filter((f) => matchAny(f.path, gov.human_only_paths));
+  const normative = files.filter((f) => matchAny(f.path, gov.normative_paths));
+  const impl = files.filter((f) => matchAny(f.path, gov.implementation_paths) && !matchAny(f.path, gov.normative_paths));
+  const implLines = impl.reduce((n, f) => n + f.added + f.deleted, 0);
+
+  if (human.length) {
+    r.note("HUMAN_ONLY_CHANGED", `Human-only paths changed (CODEOWNERS review required): ${human.map((f) => f.path).join(", ")}`);
+  }
+
+  // Normative content must equal the drafts of a change request promoted in this diff.
+  if (normative.length) {
+    const baseBaseline = parseJsonc((showFile(root, base, PATHS.baseline) ?? Buffer.from("{}")).toString(), `${base}:${PATHS.baseline}`);
+    const headBaseline = parseJsonc((showFile(root, head, PATHS.baseline) ?? Buffer.from("{}")).toString(), `${head}:${PATHS.baseline}`);
+    const known = new Set((baseBaseline.history ?? []).map((h) => `${h.version}|${h.change}`));
+    const promoted = (headBaseline.history ?? []).filter((h) => !known.has(`${h.version}|${h.change}`));
+    if (!promoted.length) {
+      r.error("NORMATIVE_WITHOUT_PROMOTION", `Normative files changed without promoting an approved change request: ${normative.map((f) => f.path).join(", ")}. Use "agd change draft" + approval + "agd change promote".`);
+    }
+    if (cc.normative_changes_must_match_drafts) {
+      for (const f of normative) {
+        const entry = promoted.find((h) => (h.files ?? []).includes(f.path));
+        if (!entry) {
+          if (promoted.length) r.error("NORMATIVE_NOT_IN_PROMOTION", `${f.path} changed but is not part of promoted ${promoted.map((h) => h.change).join(", ")}`);
+          continue;
+        }
+        const state = stateAtHead.get(entry.change);
+        if (!state || state === "proposed") {
+          r.error("PROMOTED_CR_NOT_APPROVED", `${f.path} was promoted from ${entry.change}, which is not approved at ${head}`);
+          continue;
+        }
+        const dirs = showTreeDirs(root, head, `${gov.changes_dir}/${state}`).filter((d) => d.startsWith(entry.change));
+        const draft = dirs.length ? showFile(root, head, `${gov.changes_dir}/${state}/${dirs[0]}/drafts/${f.path}`) : null;
+        const actual = showFile(root, head, f.path);
+        if (!draft || !actual || sha256(draft) !== sha256(actual)) {
+          r.error("NORMATIVE_DIFFERS_FROM_DRAFT", `${f.path} does not match the approved draft in ${entry.change}`);
+        }
+      }
+    }
+    for (const h of promoted) r.note("PROMOTED", `Baseline ${h.version} promotes ${h.change} (${(h.files ?? []).length} file(s))`);
+  }
+
+  // Implementation must be backed by an approved change request unless trivial.
+  if (impl.length) {
+    if (implLines <= cc.trivial_max_changed_lines) {
+      r.note("TRIVIAL_IMPLEMENTATION", `${implLines} implementation line(s) changed (≤ ${cc.trivial_max_changed_lines}); no change request required`);
+    } else if (!refs.size) {
+      r.error(
+        "IMPLEMENTATION_WITHOUT_CR",
+        `${implLines} implementation lines changed in ${impl.length} file(s) without a change request. Add "${cc.cr_trailer}: CR-XXXX" to a commit or the PR description, or use a cr/CR-XXXX-... branch.`,
+      );
+    } else {
+      for (const id of refs) {
+        const atHead = stateAtHead.get(id);
+        const atBase = stateAtBase.get(id);
+        if (!atHead) r.error("CR_UNKNOWN", `Referenced ${id} does not exist`);
+        else if (atHead === "proposed") r.error("CR_NOT_APPROVED", `Referenced ${id} is still proposed; it must be approved before implementation`);
+        else if (cc.require_prior_approval && atBase !== "approved" && atBase !== "archived") {
+          r.error("CR_APPROVED_IN_SAME_CHANGE", `${id} must be approved on the base branch before implementation lands (design before code)`);
+        } else r.note("CR_OK", `${id} is ${atHead}; implementation is authorized`);
+      }
+    }
+  }
+  return { report: r, base, files, refs: [...refs], implLines };
+}

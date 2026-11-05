@@ -1,0 +1,175 @@
+// Shared, dependency-free helpers for the agd CLI and the OpenCode guard plugin.
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+export const AGD_VERSION = "0.1.0";
+
+/** Marker file that identifies a governed project root. */
+export const GOVERNANCE_FILE = ".engineering/governance.json";
+
+export class AgdError extends Error {
+  constructor(message, { code = "AGD_ERROR", exitCode = 1 } = {}) {
+    super(message);
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+/** Remove // and /* *\/ comments and trailing commas, keeping string contents intact. */
+export function stripJsonc(text) {
+  let out = "";
+  let inString = false;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const n = text[i + 1];
+    if (inString) {
+      out += c;
+      if (c === "\\") {
+        out += n ?? "";
+        i++;
+      } else if (c === quote) {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      quote = c;
+      out += c;
+    } else if (c === "/" && n === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (c === "/" && n === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else {
+      out += c;
+    }
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+export function parseJsonc(text, source = "<jsonc>") {
+  try {
+    return JSON.parse(stripJsonc(text.replace(/^﻿/, "")));
+  } catch (error) {
+    throw new AgdError(`Invalid JSON in ${source}: ${error.message}`, { code: "INVALID_JSON" });
+  }
+}
+
+export function readJsonc(file) {
+  return parseJsonc(readFileSync(file, "utf8"), file);
+}
+
+export function writeJson(file, value) {
+  ensureDir(path.dirname(file));
+  writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
+}
+
+export function ensureDir(dir) {
+  mkdirSync(dir, { recursive: true });
+}
+
+export function sha256(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+export function fileSha256(file) {
+  return sha256(readFileSync(file));
+}
+
+/** Always use forward slashes for repository-relative paths. */
+export function toPosix(p) {
+  return p.split(path.sep).join("/");
+}
+
+/** Repository-relative POSIX path, or null when `target` is outside `root`. */
+export function relPath(root, target) {
+  const abs = path.resolve(root, target);
+  const rel = path.relative(root, abs);
+  if (rel === "" ) return ".";
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return toPosix(rel);
+}
+
+/** Walk up from `start` until a directory containing .engineering/governance.json is found. */
+export function findProjectRoot(start = process.cwd()) {
+  let dir = path.resolve(start);
+  for (;;) {
+    if (existsSync(path.join(dir, GOVERNANCE_FILE))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+export function requireProjectRoot(start) {
+  const root = findProjectRoot(start);
+  if (!root) {
+    throw new AgdError(
+      `No governed project found from ${start ?? process.cwd()} (missing ${GOVERNANCE_FILE}). Run "agd init" first.`,
+      { code: "NO_PROJECT" },
+    );
+  }
+  return root;
+}
+
+export function slugify(text, max = 48) {
+  const slug = text
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug.slice(0, max).replace(/-+$/g, "") || "change";
+}
+
+export function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function nowIso() {
+  return new Date().toISOString();
+}
+
+/** mtime-keyed cache so the plugin can re-read policy files cheaply on every hook call. */
+export function cachedReader(parse) {
+  const cache = new Map();
+  return (file) => {
+    let mtime;
+    try {
+      mtime = statSync(file).mtimeMs;
+    } catch {
+      cache.delete(file);
+      return undefined;
+    }
+    const hit = cache.get(file);
+    if (hit && hit.mtime === mtime) return hit.value;
+    const value = parse(file);
+    cache.set(file, { mtime, value });
+    return value;
+  };
+}
+
+export function compareSemver(a, b) {
+  const pa = String(a).replace(/^v/, "").split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const pb = String(b).replace(/^v/, "").split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) < (pb[i] ?? 0) ? -1 : 1;
+  }
+  return 0;
+}
+
+export function bumpSemver(version, level) {
+  const [major, minor, patch] = String(version).replace(/^v/, "").split(".").map((x) => Number.parseInt(x, 10) || 0);
+  if (level === "major") return `${major + 1}.0.0`;
+  if (level === "minor") return `${major}.${minor + 1}.0`;
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+export function uniq(values) {
+  return [...new Set(values)];
+}

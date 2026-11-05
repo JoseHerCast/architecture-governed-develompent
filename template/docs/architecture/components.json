@@ -1,0 +1,4 @@
+{
+  "_comment": "Normative traceability map: which code paths implement which baseline IDs. Agents use it to load only relevant context (agd context --paths <file>).",
+  "components": []
+}

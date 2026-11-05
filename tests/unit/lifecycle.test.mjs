@@ -1,0 +1,143 @@
+// End-to-end change-request lifecycle and the CI change-control gate on a real git repository.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { loadBaseline, loadGovernance } from "../../tools/agd/lib/config.mjs";
+import { approveChange, closeChange, createChange, draftAdr, draftFile, listChanges, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
+import { initProject } from "../../tools/agd/lib/scaffold.mjs";
+import { verifyDiff, verifyProject } from "../../tools/agd/lib/verify.mjs";
+
+function git(root, ...args) {
+  return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function project() {
+  const root = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-life-")), "repo");
+  initProject(root, { name: "life", owners: ["@owner"] });
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.name", "Tester");
+  git(root, "config", "user.email", "t@example.com");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "init");
+  return { root, gov: loadGovernance(root) };
+}
+
+const validate = (root, gov) => () => verifyProject(root, gov).report.errors.map((e) => `${e.code}: ${e.message}`);
+
+function bootstrap(root, gov) {
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  const { draft } = draftFile(root, gov, cr.id, "docs/product/requirements.md");
+  appendFileSync(path.join(root, draft), "\n## FR-001: Triage alerts\n- Status: accepted\n- Rules: BR-001\n\nGiven an alert…\n");
+  const br = draftFile(root, gov, cr.id, "docs/product/business-rules.md");
+  appendFileSync(path.join(root, br.draft), "\n## BR-001: Validate before incident\n- Status: accepted\n");
+  const adr = draftAdr(root, gov, cr.id, { title: "Ports and adapters" });
+  assert.equal(adr.adrId, "ADR-0002");
+  approveChange(root, gov, cr.id, { by: "Owner" });
+  const promoted = promoteChange(root, gov, cr.id, { by: "Owner", validate: validate(root, gov) });
+  return { cr, promoted };
+}
+
+test("bootstrap: drafts → approval → promotion accepts baseline 1.0.0", () => {
+  const { root, gov } = project();
+  const { promoted } = bootstrap(root, gov);
+  assert.equal(promoted.version, "1.0.0");
+  assert.equal(loadBaseline(root).status, "accepted");
+  assert.match(readFileSync(path.join(root, "docs/product/requirements.md"), "utf8"), /FR-001: Triage alerts/);
+  assert.ok(existsSync(path.join(root, "docs/architecture/adr/ADR-0002-ports-and-adapters.md")));
+  const { report } = verifyProject(root, gov);
+  assert.deepEqual(report.errors, []);
+  assert.ok(!report.warnings.some((w) => w.code === "BASELINE_NOT_ACCEPTED"));
+});
+
+test("approval refuses stale drafts; promotion refuses conflicts and rolls back invalid baselines", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  const stale = createChange(root, gov, { title: "Rule tweak", type: "patch", affects: ["BR-001"] });
+  draftFile(root, gov, stale.id, "docs/product/business-rules.md");
+  appendFileSync(path.join(root, "docs/product/business-rules.md"), "\n<!-- edited meanwhile -->\n");
+  assert.throws(() => approveChange(root, gov, stale.id, { by: "Owner" }), /drafted against an older version/);
+  rejectChange(root, gov, stale.id, { by: "Owner", reason: "stale" });
+
+  const bad = createChange(root, gov, { title: "Broken", type: "feature" });
+  const { draft } = draftFile(root, gov, bad.id, "docs/product/requirements.md");
+  appendFileSync(path.join(root, draft), "\n## FR-002: Refers to nothing\nSee BR-404.\n");
+  approveChange(root, gov, bad.id, { by: "Owner" });
+  const before = readFileSync(path.join(root, "docs/product/requirements.md"), "utf8");
+  const baselineBefore = loadBaseline(root).version;
+  assert.throws(() => promoteChange(root, gov, bad.id, { by: "Owner", validate: validate(root, gov) }), /rolled back.*UNKNOWN_REF/s);
+  assert.equal(readFileSync(path.join(root, "docs/product/requirements.md"), "utf8"), before);
+  assert.equal(loadBaseline(root).version, baselineBefore);
+  assert.throws(() => closeChange(root, gov, bad.id, { by: "Owner" }), /never promoted/);
+  closeChange(root, gov, bad.id, { by: "Owner", status: "withdrawn" });
+  assert.deepEqual(listChanges(root, gov).map((c) => `${c.id}:${c.state}:${c.meta.status}`), ["CR-0001:approved:approved", "CR-0002:archived:rejected", "CR-0003:archived:withdrawn"]);
+});
+
+test("feature promotion bumps the minor version and records history", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  const cr = createChange(root, gov, { title: "Enrichment", type: "feature", affects: ["FR-001"], introduces: ["FR-002"] });
+  const { draft } = draftFile(root, gov, cr.id, "docs/product/requirements.md");
+  appendFileSync(path.join(root, draft), "\n## FR-002: Enrich alerts with threat intel\n- Status: accepted\n- Rules: BR-001\n");
+  approveChange(root, gov, cr.id, { by: "Owner" });
+  const r = promoteChange(root, gov, cr.id, { by: "Owner", validate: validate(root, gov) });
+  assert.equal(r.version, "1.1.0");
+  assert.deepEqual(loadBaseline(root).history.map((h) => h.change), ["CR-0001", "CR-0002"]);
+});
+
+test("CI gate: design must be approved before code, normative text must equal approved drafts", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "Promote CR-0001");
+  const gate = (opts = {}) => verifyDiff(root, gov, { base: "main", branch: opts.branch ?? "feature", prText: opts.prText ?? "", crs: opts.crs });
+  const codes = (r) => r.report.errors.map((e) => e.code);
+
+  // Trivial implementation needs no change request.
+  git(root, "checkout", "-qb", "fix");
+  mkdirSync(path.join(root, "src"), { recursive: true });
+  writeFileSync(path.join(root, "src/a.py"), "x = 1\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "small fix");
+  assert.deepEqual(codes(gate()), []);
+
+  // Non-trivial implementation without a change request fails; with an approved one passes.
+  writeFileSync(path.join(root, "src/b.py"), Array.from({ length: 80 }, (_, i) => `v${i} = ${i}`).join("\n"));
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "feature without CR");
+  assert.deepEqual(codes(gate()), ["IMPLEMENTATION_WITHOUT_CR"]);
+  assert.deepEqual(codes(gate({ prText: "Implements stuff\n\nChange-Request: CR-0001" })), []);
+  assert.deepEqual(codes(gate({ branch: "cr/CR-0001-initial" })), []);
+  assert.deepEqual(codes(gate({ crs: ["CR-0042"] })), ["CR_UNKNOWN"]);
+
+  // A change request approved in the same branch as its implementation is rejected.
+  const cr = createChange(root, gov, { title: "Same-branch approval", type: "feature" });
+  approveChange(root, gov, cr.id, { by: "Owner" });
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "approve and implement at once");
+  assert.deepEqual(codes(gate({ crs: [cr.id] })), ["CR_APPROVED_IN_SAME_CHANGE"]);
+
+  // Editing a normative file without promotion fails.
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "sneaky");
+  appendFileSync(path.join(root, "docs/product/business-rules.md"), "\nquietly changed\n");
+  git(root, "commit", "-qam", "tweak");
+  assert.deepEqual(codes(gate()), ["NORMATIVE_WITHOUT_PROMOTION"]);
+
+  // A proper promotion passes; tampering after promotion is caught.
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "cr/CR-0003-rule");
+  const rule = createChange(root, gov, { title: "Clarify BR-001", type: "patch", affects: ["BR-001"] });
+  const { draft } = draftFile(root, gov, rule.id, "docs/product/business-rules.md");
+  appendFileSync(path.join(root, draft), "\nExample: a duplicate alert is never escalated.\n");
+  approveChange(root, gov, rule.id, { by: "Owner" });
+  promoteChange(root, gov, rule.id, { by: "Owner", validate: validate(root, gov) });
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "promote");
+  assert.deepEqual(codes(gate()), []);
+  appendFileSync(path.join(root, "docs/product/business-rules.md"), "\nextra unapproved sentence\n");
+  git(root, "commit", "-qam", "tamper");
+  assert.deepEqual(codes(gate()), ["NORMATIVE_DIFFERS_FROM_DRAFT"]);
+});

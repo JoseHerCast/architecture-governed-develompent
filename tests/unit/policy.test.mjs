@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DEFAULT_GOVERNANCE } from "../../tools/agd/lib/config.mjs";
+import { globToRegExp, literalPrefix, matchGlob } from "../../tools/agd/lib/glob.mjs";
+import { classifyRoute, evaluateEdit, evaluateShell, formatModelRef, modelMatches, parseModelRef, shouldBlock } from "../../tools/agd/lib/policy.mjs";
+
+const gov = DEFAULT_GOVERNANCE;
+
+test("glob matching", () => {
+  assert.ok(matchGlob("docs/product/requirements.md", "docs/product/**"));
+  assert.ok(matchGlob("src/a/b/c.py", "src/**"));
+  assert.ok(matchGlob("src/x.py", "src/*.py"));
+  assert.ok(!matchGlob("src/a/x.py", "src/*.py"));
+  assert.ok(matchGlob("a/b/c.md", "**/*.md"));
+  assert.ok(matchGlob("c.md", "**/*.md"));
+  assert.ok(matchGlob("changes/proposed/CR-0001-x/review.md", "changes/proposed/*/review.md"));
+  assert.ok(matchGlob("x.ts", "*.{ts,js}"));
+  assert.ok(!matchGlob("docs/productx/a.md", "docs/product/**"));
+  assert.equal(literalPrefix("docs/product/**"), "docs/product/");
+  assert.equal(literalPrefix(".github/CODEOWNERS"), ".github/CODEOWNERS");
+  assert.ok(globToRegExp("a.b").test("a.b") && !globToRegExp("a.b").test("aXb"));
+});
+
+test("model references and matching", () => {
+  assert.deepEqual(parseModelRef("openai/gpt-6.1-sol#high"), { providerID: "openai", id: "gpt-6.1-sol", variant: "high" });
+  assert.deepEqual(parseModelRef("opencode-go/glm-5.3-flash"), { providerID: "opencode-go", id: "glm-5.3-flash", variant: undefined });
+  assert.equal(parseModelRef("nope"), null);
+  assert.equal(formatModelRef({ providerID: "openai", id: "gpt-6.1-sol", variant: "high" }), "openai/gpt-6.1-sol#high");
+  assert.equal(formatModelRef({ providerID: "f", id: "m", variant: "default" }), "f/m");
+  const sol = { providerID: "openai", id: "gpt-6.1-sol", variant: "high" };
+  assert.ok(modelMatches(sol, "openai/gpt-6.1-sol"), "no variant in policy accepts any variant");
+  assert.ok(modelMatches(sol, "openai/gpt-6.1-sol#high"));
+  assert.ok(!modelMatches(sol, "openai/gpt-6.1-sol#medium"));
+  assert.ok(!modelMatches(sol, "openai/gpt-6.1-terra"));
+  assert.ok(modelMatches({ providerID: "openai", id: "x" }, "openai/x#default"));
+});
+
+test("route classification and blocking", () => {
+  const models = {
+    mode: "enforce",
+    unmapped_agents: "observe",
+    auxiliary_agents: ["title"],
+    roles: { impl: { models: ["opencode-go/glm-5.3-flash", "openai/gpt-6.1-terra"] }, empty: { models: [] } },
+    agents: { "gentle-ai-worker": "impl", broken: "empty" },
+  };
+  const sol = { providerID: "openai", id: "gpt-6.1-sol" };
+  const glm = { providerID: "opencode-go", id: "glm-5.3-flash" };
+  assert.equal(classifyRoute(models, { agent: "gentle-ai-worker", model: glm }).status, "compliant");
+  const v = classifyRoute(models, { agent: "gentle-ai-worker", model: sol });
+  assert.equal(v.status, "violation");
+  assert.deepEqual(v.expected, models.roles.impl.models);
+  assert.ok(shouldBlock(models, v));
+  assert.equal(classifyRoute(models, { agent: "title", model: sol }).status, "auxiliary");
+  assert.equal(classifyRoute(models, { agent: "gentle-ai-worker", model: sol, kind: "compaction" }).status, "auxiliary");
+  const unmapped = classifyRoute(models, { agent: "build", model: sol });
+  assert.equal(unmapped.status, "unmapped");
+  assert.ok(!shouldBlock(models, unmapped));
+  assert.ok(shouldBlock({ ...models, unmapped_agents: "deny" }, unmapped));
+  assert.ok(!shouldBlock({ ...models, mode: "correct" }, v), "correct mode never blocks");
+  assert.equal(classifyRoute(models, { agent: "broken", model: sol }).status, "invalid-policy");
+});
+
+test("edit governance", () => {
+  assert.equal(evaluateEdit(gov, "docs/product/requirements.md").code, "AGD_NORMATIVE");
+  assert.equal(evaluateEdit(gov, "docs/architecture/adr/ADR-0002-x.md").code, "AGD_NORMATIVE");
+  assert.equal(evaluateEdit(gov, "changes/approved/CR-0001-x/change.md").code, "AGD_HUMAN_ONLY");
+  assert.equal(evaluateEdit(gov, ".engineering/models.json").code, "AGD_HUMAN_ONLY");
+  assert.equal(evaluateEdit(gov, ".opencode/plugins/agd-guard.js").code, "AGD_HUMAN_ONLY");
+  assert.equal(evaluateEdit(gov, "changes/proposed/CR-0001-x/drafts/docs/product/requirements.md").effect, null);
+  assert.equal(evaluateEdit(gov, "src/app.py").effect, null);
+  assert.equal(evaluateEdit(gov, null).effect, null, "paths outside the project are not governed here");
+  const strict = { ...gov, runtime: { ...gov.runtime, implementation_edits: "require-active-change" } };
+  assert.equal(evaluateEdit(strict, "src/app.py").code, "AGD_NO_ACTIVE_CHANGE");
+  assert.equal(evaluateEdit(strict, "src/app.py", { activeChange: { id: "CR-0001" }, activeChangeApproved: true }).effect, null);
+});
+
+test("shell governance", () => {
+  const deny = (cmd) => assert.equal(evaluateShell(gov, cmd).effect, "deny", `expected deny: ${cmd}`);
+  const allow = (cmd) => assert.equal(evaluateShell(gov, cmd).effect, null, `expected allow: ${cmd}`);
+  allow("npm test");
+  allow("cat docs/product/requirements.md");
+  allow("grep -n FR-001 docs/product/requirements.md | head -5");
+  allow("git diff -- docs/architecture/");
+  allow("node .engineering/agd/agd.mjs context FR-001 && npm test");
+  allow("node .engineering/agd/agd.mjs change new 'Add enrichment' --type feature");
+  allow("node .engineering/agd/agd.mjs change draft CR-0002 docs/product/requirements.md");
+  allow("jq '.components[] | select(.refs | length > 1)' docs/architecture/components.json");
+  allow("cat docs/product/requirements.md 2>&1 > /dev/null");
+  deny("echo x > docs/architecture/x.md");
+  deny("echo x >> docs/product/business-rules.md");
+  deny("sed -i 's/a/b/' docs/product/requirements.md");
+  deny("cat new.md | tee docs/contracts/api.md");
+  deny("cp /tmp/x .engineering/models.json");
+  deny("git checkout -- docs/product/requirements.md");
+  deny("cd docs/architecture && rm ADR-0001-x.md");
+  deny("mv changes/proposed/CR-0001-x changes/approved/");
+  deny("node .engineering/agd/agd.mjs change approve CR-0001 --by bot");
+  deny("agd change promote CR-0001");
+  deny("FOO=1 node ./.engineering/agd/agd.mjs change start CR-0001");
+  deny("python - <<'EOF'\nopen('docs/product/requirements.md','w').write('x')\nEOF");
+  assert.equal(evaluateShell({ ...gov, runtime: { shell_guard: false } }, "echo x > docs/product/a.md").effect, null);
+});

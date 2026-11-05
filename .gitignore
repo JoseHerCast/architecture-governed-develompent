@@ -1,0 +1,4 @@
+node_modules/
+.engineering/local/
+*.log
+.DS_Store

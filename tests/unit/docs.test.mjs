@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { DEFAULT_GOVERNANCE } from "../../tools/agd/lib/config.mjs";
+import { renderContext, searchItems, selectItems } from "../../tools/agd/lib/context.mjs";
+import { buildIndex, parseMarkdownItems } from "../../tools/agd/lib/docs.mjs";
+import { parseFrontmatter, setFrontmatterFields } from "../../tools/agd/lib/frontmatter.mjs";
+import { verifyProject } from "../../tools/agd/lib/verify.mjs";
+
+test("front matter subset", () => {
+  const { data, body } = parseFrontmatter("---\nid: CR-0001\ntitle: \"Hello: world\"\naffects: [FR-001, BR-002]\nlist:\n  - a\n  - b\nempty:\nnothing: null\nflag: true\n---\n# Body\n");
+  assert.deepEqual(data, { id: "CR-0001", title: "Hello: world", affects: ["FR-001", "BR-002"], list: ["a", "b"], empty: null, nothing: null, flag: true });
+  assert.equal(body, "# Body\n");
+  assert.throws(() => parseFrontmatter("---\n{bad}\n---\n"), /unsupported front matter/);
+  const updated = setFrontmatterFields("---\nid: X\nlist:\n  - a\nstatus: proposed\n---\nbody", { status: "approved", list: ["b", "c"], by: "Jo Doe" });
+  assert.deepEqual(parseFrontmatter(updated).data, { id: "X", list: ["b", "c"], status: "approved", by: "Jo Doe" });
+  assert.ok(updated.endsWith("body"));
+});
+
+test("markdown items with metadata and references", () => {
+  const items = parseMarkdownItems("r.md", "# Title\n\n## FR-001: First\n- **Status:** accepted\n- Rules: BR-001\n\nText\n\n### Details\nmore ADR-0002\n\n## FR-002 — Second\n- Status: superseded\n- Superseded-by: FR-003\n");
+  assert.equal(items.length, 2);
+  assert.deepEqual(items[0].refs.sort(), ["ADR-0002", "BR-001"]);
+  assert.equal(items[0].status, "accepted");
+  assert.equal(items[1].status, "superseded");
+  assert.deepEqual(items[1].supersededBy, ["FR-003"]);
+  assert.equal(items[0].line, 3);
+});
+
+function fixture(files) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "agd-docs-"));
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), content);
+  }
+  return root;
+}
+
+const BASE = {
+  ".engineering/governance.json": "{}",
+  ".engineering/baseline.json": '{"schema_version":1,"version":"1.0.0","status":"accepted","history":[]}',
+  ".engineering/policy/engineering-policy.md": "policy",
+  "docs/product/business-rules.md": "## BR-001: Validate before incident\n- Status: accepted\n",
+  "docs/product/non-functional.md": "## NFR-001: p95 < 2s\n",
+  "docs/architecture/architecture.md": "# Arch\nUses ADR-0001.\n",
+  "docs/architecture/components.json": '{"components":[{"id":"alerts","paths":["src/alerts/**"],"refs":["FR-001"]}]}',
+  "docs/architecture/adr/ADR-0001-hexagonal.md": "---\nid: ADR-0001\ntitle: Hexagonal\nstatus: superseded\nsuperseded_by: ADR-0002\n---\nOld\n",
+  "docs/architecture/adr/ADR-0002-hexagonal-v2.md": "---\nid: ADR-0002\ntitle: Hexagonal v2\nstatus: accepted\nsupersedes: [ADR-0001]\n---\nNew, applies to FR-001\n",
+};
+
+test("index, supersession redirect and context rendering", () => {
+  const root = fixture({ ...BASE, "docs/product/requirements.md": "## FR-001: Triage alerts\n- Status: accepted\n- Rules: BR-001\n- Decisions: ADR-0002\n\nAnalysts triage enriched alerts.\n" });
+  const index = buildIndex(root, DEFAULT_GOVERNANCE);
+  assert.deepEqual(index.errors, []);
+  assert.equal(index.items.size, 5);
+  const { selected, redirected } = selectItems(index, ["ADR-0001"]);
+  assert.deepEqual(redirected[0], { from: "ADR-0001", status: "superseded", to: ["ADR-0002"] });
+  assert.ok(selected.some((s) => s.item.id === "ADR-0002"));
+  assert.equal(searchItems(index, "triage enriched alerts")[0].item.id, "FR-001");
+  const ctx = renderContext(root, DEFAULT_GOVERNANCE, index, { paths: ["src/alerts/x.py"] });
+  assert.match(ctx, /FR-001/);
+  assert.match(ctx, /BR-001/, "one hop of references is included");
+  assert.doesNotMatch(ctx, /<!-- ADR-0001/, "superseded ADR is not served as context");
+  const { report } = verifyProject(root, DEFAULT_GOVERNANCE);
+  assert.deepEqual(report.errors, []);
+});
+
+test("verify catches stale, unknown and duplicate references", () => {
+  const root = fixture({
+    ...BASE,
+    "docs/product/requirements.md":
+      "## FR-001: Uses old ADR\n- Decisions: ADR-0001\n\n## FR-002: Unknown\nSee BR-999.\n\n## FR-001: Duplicate\n\n## FR-003: Bad\n- Status: superseded\n",
+  });
+  const { report } = verifyProject(root, DEFAULT_GOVERNANCE);
+  const codes = report.errors.map((e) => e.code).sort();
+  assert.ok(codes.includes("STALE_REF"), codes.join());
+  assert.ok(codes.includes("UNKNOWN_REF"));
+  assert.ok(codes.includes("DUPLICATE_ID"));
+  assert.ok(codes.includes("SUPERSEDED_WITHOUT_SUCCESSOR"));
+});

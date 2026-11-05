@@ -1,0 +1,410 @@
+#!/usr/bin/env node
+// agd — Architecture-Governed Development for OpenCode + Gentle AI + Engram.
+// Zero dependencies; Node >= 22. Vendored into projects at .engineering/agd/.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PATHS, loadBaseline, loadGovernance, loadModels } from "./lib/config.mjs";
+import { buildIndex } from "./lib/docs.mjs";
+import {
+  activeChange,
+  approveChange,
+  closeChange,
+  createChange,
+  draftAdr,
+  draftFile,
+  findChange,
+  listChanges,
+  promoteChange,
+  rebaseChange,
+  rejectChange,
+  startChange,
+  stopChange,
+} from "./lib/changes.mjs";
+import { renderContext, renderPreflight } from "./lib/context.mjs";
+import { userName } from "./lib/git.mjs";
+import { formatModelRef } from "./lib/policy.mjs";
+import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
+import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
+import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall } from "./lib/stack.mjs";
+import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot } from "./lib/util.mjs";
+import { verifyDiff, verifyProject } from "./lib/verify.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BOOLEAN_FLAGS = new Set(["json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes"]);
+
+export function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const key = (eq === -1 ? a.slice(2) : a.slice(2, eq));
+      let value;
+      if (eq !== -1) value = a.slice(eq + 1);
+      else if (BOOLEAN_FLAGS.has(key)) value = true;
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) value = argv[++i];
+      else value = true;
+      if (key in flags && !BOOLEAN_FLAGS.has(key)) flags[key] = [flags[key]].flat().concat(value);
+      else flags[key] = value;
+    } else if (a === "-h") flags.help = true;
+    else positionals.push(a);
+  }
+  return { positionals, flags };
+}
+
+const list = (v) => [v ?? []].flat().flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
+
+const HELP = `agd ${AGD_VERSION} — Architecture-Governed Development
+
+Machine setup (run from the harness clone):
+  install [--dry-run] [--components a,b] [--setup-gentle-ai] [--method auto|release|go]
+  doctor  [--deep]                       Versions vs stack.lock.json, SDK, PATH, project config
+  init    <dir> [--name N] [--owner @u]  Add governance to a project (never overwrites your files)
+  upgrade [dir] [--force]                Refresh managed files (skips files you modified)
+
+Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mjs ...):
+  status                                 Baseline, active change, open change requests, routing mode
+  verify  [--strict] [--json]            Baseline consistency + change requests + model policy
+  verify  --diff <base> [--cr CR-0001]   CI change-control gate for a branch/PR
+  context <IDs...> [--search q] [--paths p] [--depth 1] [--all]
+  preflight "<request>" [--paths p] [--ids a,b]
+  configure                              Regenerate .opencode/opencode.jsonc, .claude/settings.json, AGENTS.md block
+
+Change requests:
+  change new "<title>" [--type feature|structural|patch] [--affects IDs] [--introduces IDs] [--risk]
+  change draft <CR> <normative-file>     Copy a baseline file into the CR's drafts/ for editing
+  change adr <CR> "<title>" [--supersedes ADR-0002]
+  change list | show <CR> | rebase <CR>
+  change approve <CR> [--by NAME]        (human only)
+  change reject  <CR> [--by NAME] [--reason TEXT]   (human only)
+  change promote <CR> [--by NAME]        (human only) drafts → baseline, version bump
+  change start <CR> | stop               (human only) mark the change being implemented
+  change close <CR> [--status implemented|withdrawn] (human only)
+
+Models:
+  models check [--json]                  Are the policy's models reachable in this OpenCode?
+  models show                            Effective model per agent as OpenCode resolves it
+  routing report [--since 7d] [--json]   What actually ran: compliance per agent
+`;
+
+function out(text) {
+  process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+}
+
+function printReport(report, json) {
+  if (json) {
+    out(JSON.stringify({ ok: report.ok, errors: report.errors, warnings: report.warnings, notes: report.notes }, null, 2));
+    return;
+  }
+  for (const n of report.notes) out(`ℹ ${n.message}`);
+  for (const w of report.warnings) out(`⚠ ${w.code}: ${w.message}`);
+  for (const e of report.errors) out(`✗ ${e.code}: ${e.message}`);
+  out(report.ok ? `✓ verify passed (${report.warnings.length} warning(s))` : `✗ verify failed: ${report.errors.length} error(s), ${report.warnings.length} warning(s)`);
+}
+
+function humanName(root, flags) {
+  const by = flags.by && flags.by !== true ? String(flags.by) : userName(root);
+  if (!by) throw new AgdError("Pass --by <name> (no git user.name configured)");
+  return by;
+}
+
+function stackFile() {
+  const h = harnessRoot();
+  if (h) return path.join(h, "stack.lock.json");
+  const vendored = path.join(HERE, "stack.lock.json");
+  if (existsSync(vendored)) return vendored;
+  throw new AgdError("stack.lock.json not found");
+}
+
+function printActions(actions) {
+  const icon = { created: "+", seeded: "+", updated: "~", removed: "-", "skipped-modified": "!", "skipped-unmanaged": "!" };
+  for (const a of actions) out(`${icon[a.kind] ?? "·"} ${a.kind.padEnd(17)} ${a.path}`);
+  const skipped = actions.filter((a) => a.kind.startsWith("skipped"));
+  if (skipped.length) out(`\n${skipped.length} file(s) skipped because they were modified locally or not created by agd. Review them, then re-run with --force to replace.`);
+}
+
+async function main(argv) {
+  const { positionals, flags } = parseArgs(argv);
+  const [cmd, sub, ...rest] = positionals;
+  if (!cmd || flags.help || cmd === "help") return out(HELP);
+  if (cmd === "version" || cmd === "--version") return out(AGD_VERSION);
+
+  switch (cmd) {
+    case "install": {
+      const stack = loadStack(stackFile());
+      const plan = planInstall(stack, {
+        components: flags.components ? list(flags.components) : undefined,
+        setupGentle: Boolean(flags["setup-gentle-ai"]),
+        method: flags.method ?? "auto",
+        binDir: flags["bin-dir"],
+      });
+      out(`Stack ${stack.stack_version} on ${plan.platform.key} → binaries in ${plan.binDir}`);
+      for (const p of plan.problems) out(`✗ ${p}`);
+      if (plan.problems.length && !flags.force) throw new AgdError("Fix the problems above (or pass --force to continue anyway).");
+      executeInstall(plan, { dryRun: Boolean(flags["dry-run"]), log: out });
+      if (!plan.binOnPath) out(`\n⚠ Add ${plan.binDir} to PATH, e.g.:\n  ${process.platform === "win32" ? `setx PATH "%PATH%;${plan.binDir}"` : `echo 'export PATH="${plan.binDir}:$PATH"' >> ~/.profile`}`);
+      if (!flags["dry-run"]) {
+        out(`\nNext:\n  opencode auth login openai        # ChatGPT Plus\n  opencode auth login opencode-go   # OpenCode Go\n  opencode auth login claude-agent  # Claude Pro (see docs/subscriptions.md)\n  agd doctor`);
+        if (!flags["setup-gentle-ai"]) out(`  agd install --components gentle-ai --setup-gentle-ai   # configure Gentle AI for OpenCode`);
+      }
+      return;
+    }
+    case "doctor": {
+      const stack = loadStack(stackFile());
+      const checks = doctorStack(stack);
+      const root = (() => {
+        try {
+          return requireProjectRoot();
+        } catch {
+          return null;
+        }
+      })();
+      if (root) {
+        const lockFile = path.join(root, PATHS.lock);
+        const lock = existsSync(lockFile) ? readJsonc(lockFile) : null;
+        checks.push({ status: lock ? (lock.agd_version === AGD_VERSION ? "pass" : "warn") : "fail", name: "project", message: lock ? `governed project ${root} (agd ${lock.agd_version}, stack ${lock.stack_version})` : `${root} has no ${PATHS.lock}: run agd upgrade` });
+        for (const f of [".opencode/opencode.jsonc", ".opencode/plugins/agd-guard.js", PATHS.policy, PATHS.vendoredCli]) {
+          checks.push({ status: existsSync(path.join(root, f)) ? "pass" : "fail", name: "project-file", message: f });
+        }
+        if (flags.deep) {
+          try {
+            const agents = opencodeDebugAgents(root);
+            const ids = new Set(agents.map((a) => a.id));
+            const models = loadModels(root);
+            const missing = Object.keys(models.agents ?? {}).filter((a) => !ids.has(a));
+            checks.push({ status: missing.length ? "warn" : "pass", name: "agents", message: missing.length ? `policy agents not loaded by OpenCode: ${missing.join(", ")}` : `all ${Object.keys(models.agents ?? {}).length} policy agents are loaded` });
+          } catch (error) {
+            checks.push({ status: "warn", name: "agents", message: `could not run "opencode debug agents": ${error.message.split("\n")[0]}` });
+          }
+        }
+      }
+      const icon = { pass: "✓", warn: "⚠", fail: "✗" };
+      for (const c of checks) out(`${icon[c.status]} ${c.name.padEnd(20)} ${c.message}`);
+      if (checks.some((c) => c.status === "fail")) process.exitCode = 1;
+      return;
+    }
+    case "init": {
+      const target = sub ?? flags.dir;
+      if (!target) throw new AgdError("Usage: agd init <project-dir> [--name N] [--owner @user]");
+      const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force) });
+      printActions(actions);
+      out(`\n✓ ${root} is now architecture-governed.\nNext:\n  cd ${root}\n  gentle-ai skill-registry refresh      # let Gentle AI index the engineering skills\n  opencode                               # Tab → agd-architect, ask it to bootstrap the baseline`);
+      return;
+    }
+    case "upgrade": {
+      const { actions } = upgradeProject(sub ?? requireProjectRoot(), { force: Boolean(flags.force) });
+      printActions(actions.length ? actions : [{ kind: "ok", path: "everything up to date" }]);
+      return;
+    }
+  }
+
+  const root = requireProjectRoot(flags.cwd);
+  const gov = loadGovernance(root);
+
+  switch (cmd) {
+    case "configure":
+      printActions(configureProject(root, { force: Boolean(flags.force) }));
+      return;
+    case "status": {
+      const baseline = loadBaseline(root);
+      const active = activeChange(root);
+      const models = loadModels(root);
+      const changes = listChanges(root, gov);
+      out(`Project ${gov.project} · baseline v${baseline.version} (${baseline.status}) · routing mode: ${models.mode}`);
+      out(`Active change: ${active ? `${active.id} ${active.title ?? ""}` : "none"}`);
+      for (const state of ["proposed", "approved"]) {
+        const items = changes.filter((c) => c.state === state);
+        out(`${state} (${items.length}):`);
+        for (const c of items) out(`  ${c.id} [${c.meta.type}] ${c.meta.title}${c.meta.promoted_at ? " · promoted" : ""}`);
+      }
+      return;
+    }
+    case "verify": {
+      const { report } = verifyProject(root, gov, { strict: Boolean(flags.strict) });
+      let ok = report.ok;
+      if (flags.diff) {
+        const base = flags.diff === true ? process.env.AGD_BASE : flags.diff;
+        if (!base) throw new AgdError("--diff needs a base ref (e.g. origin/main)");
+        const d = verifyDiff(root, gov, { base, crs: list(flags.cr), prText: process.env.AGD_PR_TEXT ?? "", branch: process.env.AGD_BRANCH || undefined });
+        report.errors.push(...d.report.errors);
+        report.warnings.push(...d.report.warnings);
+        report.notes.push(...d.report.notes);
+        ok = report.ok;
+      }
+      printReport(report, flags.json);
+      if (!ok) process.exitCode = 1;
+      return;
+    }
+    case "context": {
+      const index = buildIndex(root, gov);
+      const ids = [sub, ...rest].filter(Boolean).flatMap((x) => x.split(","));
+      if (!ids.length && !flags.search && !flags.paths) throw new AgdError('Usage: agd context <IDs...> | --search "terms" | --paths file1,file2');
+      out(
+        renderContext(root, gov, index, {
+          ids,
+          query: flags.search ? String(flags.search) : "",
+          paths: list(flags.paths),
+          depth: flags.depth !== undefined ? Number(flags.depth) : 1,
+          includeInactive: Boolean(flags.all),
+          maxChars: flags["max-chars"] ? Number(flags["max-chars"]) : undefined,
+        }),
+      );
+      return;
+    }
+    case "preflight": {
+      const request = [sub, ...rest].filter(Boolean).join(" ");
+      if (!request) throw new AgdError('Usage: agd preflight "<request>" [--paths a,b]');
+      out(renderPreflight(root, gov, buildIndex(root, gov), { request, paths: list(flags.paths), ids: list(flags.ids) }));
+      return;
+    }
+    case "change":
+      return changeCommand(root, gov, sub, rest, flags);
+    case "models": {
+      if (sub === "show") {
+        const models = loadModels(root);
+        const agents = opencodeDebugAgents(root);
+        out(`Effective models as resolved by OpenCode (mode ${models.mode}):`);
+        for (const a of agents) {
+          const role = models.agents?.[a.id];
+          if (!role && !flags.all) continue;
+          out(`  ${a.id.padEnd(22)} ${(role ?? "-").padEnd(20)} ${a.model ? formatModelRef(a.model) : "(session model)"}`);
+        }
+        return;
+      }
+      if (sub !== "check") throw new AgdError("Usage: agd models check | show");
+      const result = checkModels(root, availableModels(root));
+      if (flags.json) return out(JSON.stringify(result, null, 2));
+      out(`Routing mode: ${result.mode}`);
+      for (const r of result.roles) {
+        out(`${r.satisfiable ? (r.preferredAvailable ? "✓" : "⚠") : "✗"} ${r.role.padEnd(20)} agents: ${r.agents.join(", ") || "-"}`);
+        for (const row of result.rows.filter((x) => x.role === r.role)) out(`    ${row.available ? "available  " : "unavailable"} ${row.ref}${row.preferred ? "  (preferred)" : ""}`);
+      }
+      const bad = result.roles.filter((r) => !r.satisfiable);
+      if (bad.length) {
+        out(`\n${bad.length} role(s) cannot be satisfied: connect the provider (opencode auth login …) or fix the model ids in ${PATHS.models}. Keep mode at "correct" until this passes.`);
+        process.exitCode = 1;
+      } else if (result.mode !== "enforce") out(`\nAll roles are satisfiable. You can set "mode": "enforce" in ${PATHS.models}.`);
+      return;
+    }
+    case "routing": {
+      if (sub !== "report") throw new AgdError("Usage: agd routing report [--since 7d] [--json]");
+      const events = readRoutingLog(root, { since: flags.since });
+      const summary = summarize(events.filter((e) => e.event === "model.request" || e.event === "subagent.corrected"));
+      if (flags.json) return out(JSON.stringify(summary, null, 2));
+      out(renderSummary(summary));
+      return;
+    }
+    default:
+      throw new AgdError(`Unknown command "${cmd}". Run "agd help".`);
+  }
+}
+
+function changeCommand(root, gov, sub, rest, flags) {
+  const validate = () => verifyProject(root, gov).report.errors.map((e) => `${e.code}: ${e.message}`);
+  switch (sub) {
+    case "new": {
+      const cr = createChange(root, gov, {
+        title: rest.join(" ") || flags.title,
+        type: flags.type ?? "feature",
+        affects: list(flags.affects),
+        introduces: list(flags.introduces),
+        risk: flags.risk ?? "medium",
+        author: flags.author ?? "agent",
+      });
+      out(`✓ ${cr.id} created at ${cr.relDir}/change.md\n  Draft normative files with: agd change draft ${cr.id} <path>\n  ADR drafts with:            agd change adr ${cr.id} "<title>"`);
+      return;
+    }
+    case "draft": {
+      const [id, target] = rest;
+      if (!id || !target) throw new AgdError("Usage: agd change draft <CR-ID> <normative-file>");
+      const r = draftFile(root, gov, id, target);
+      out(`✓ edit ${r.draft}  (becomes ${r.target} when promoted)`);
+      return;
+    }
+    case "adr": {
+      const [id, ...title] = rest;
+      const r = draftAdr(root, gov, id, { title: title.join(" ") || flags.title, supersedes: list(flags.supersedes) });
+      out(`✓ ${r.adrId} drafted at ${r.draft}  (becomes ${r.target} when promoted)`);
+      return;
+    }
+    case "list":
+    case undefined: {
+      for (const c of listChanges(root, gov)) {
+        if (flags.state && c.state !== flags.state) continue;
+        out(`${c.id}  ${c.state.padEnd(8)} ${String(c.meta.type ?? "").padEnd(10)} ${c.meta.title ?? ""}`);
+      }
+      return;
+    }
+    case "show": {
+      const cr = findChange(root, gov, rest[0]);
+      out(readFileSync(cr.file, "utf8"));
+      out(`\nDrafts (${cr.drafts.filter((d) => d !== ".gitkeep").length}): ${cr.drafts.filter((d) => d !== ".gitkeep").join(", ") || "none"}`);
+      return;
+    }
+    case "rebase": {
+      const { changed } = rebaseChange(root, gov, rest[0]);
+      out(changed.length ? `⚠ ${changed.join(", ")} changed in the baseline since drafting. Re-apply your edits on top of the current text and re-review.` : "✓ drafts are current");
+      return;
+    }
+    case "approve": {
+      const cr = approveChange(root, gov, rest[0], { by: humanName(root, flags), note: flags.note });
+      out(`✓ ${cr.id} approved by ${cr.meta.approved_by} → ${cr.relDir}\n  Commit this approval (reviewed by CODEOWNERS), then: agd change promote ${cr.id}`);
+      return;
+    }
+    case "reject": {
+      const cr = rejectChange(root, gov, rest[0], { by: humanName(root, flags), reason: flags.reason });
+      out(`✓ ${cr.id} rejected → ${cr.relDir}`);
+      return;
+    }
+    case "promote": {
+      const r = promoteChange(root, gov, rest[0], { by: humanName(root, flags), validate });
+      out(`✓ ${r.cr.id} promoted: baseline v${r.version}\n${r.files.map((f) => `  ~ ${f}`).join("\n") || "  (no normative files)"}\n  Commit, then implement with "Change-Request: ${r.cr.id}" in commits.`);
+      return;
+    }
+    case "start": {
+      const a = startChange(root, gov, rest[0], { by: humanName(root, flags) });
+      out(`✓ active change: ${a.id} ${a.title ?? ""} (local, not committed)`);
+      return;
+    }
+    case "stop":
+      stopChange(root);
+      out("✓ no active change");
+      return;
+    case "close": {
+      const cr = closeChange(root, gov, rest[0], { by: humanName(root, flags), status: flags.status ?? "implemented", note: flags.note });
+      if (activeChange(root)?.id === cr.id) stopChange(root);
+      out(`✓ ${cr.id} closed as ${cr.meta.status} → ${cr.relDir}`);
+      return;
+    }
+    default:
+      throw new AgdError(`Unknown change subcommand "${sub}"`);
+  }
+}
+
+const norm = (p) => {
+  let real = path.resolve(p);
+  try {
+    real = realpathSync(real); // `npm link` / global installs invoke the CLI through a symlink
+  } catch {}
+  return process.platform === "win32" ? real.toLowerCase() : real;
+};
+const isMain = Boolean(process.argv[1]) && norm(process.argv[1]) === norm(fileURLToPath(import.meta.url));
+if (isMain) {
+  main(process.argv.slice(2)).catch((error) => {
+    if (error instanceof AgdError) {
+      process.stderr.write(`agd: ${error.message}\n`);
+      process.exitCode = error.exitCode ?? 1;
+    } else {
+      process.stderr.write(`agd: unexpected error: ${error.stack ?? error}\n`);
+      process.exitCode = 2;
+    }
+  });
+}
+
+export { main };
