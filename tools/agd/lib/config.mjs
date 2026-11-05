@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { AgdError, readJsonc } from "./util.mjs";
+import { resolveProfile } from "./profiles.mjs";
 
 export const PATHS = {
   governance: ".engineering/governance.json",
@@ -129,10 +130,12 @@ export function loadGovernance(root) {
   return gov;
 }
 
-export function loadModels(root) {
+/** The model policy. With profiles, the active profile is resolved into roles[role].models fallback chains. */
+export function loadModels(root, { raw = false } = {}) {
   const file = path.join(root, PATHS.models);
   if (!existsSync(file)) return { ...DEFAULT_MODELS, missing: true };
-  return merge(DEFAULT_MODELS, readJsonc(file));
+  const models = merge(DEFAULT_MODELS, readJsonc(file));
+  return raw ? models : resolveProfile(models);
 }
 
 export function loadBaseline(root) {

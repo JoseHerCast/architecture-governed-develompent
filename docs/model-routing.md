@@ -175,7 +175,7 @@ ya recibe, y el guard lo lee con los hooks `http.response` y `experimental.ws.re
 |---|---|---|
 | Claude (Pro/Max por OAuth) | `anthropic-ratelimit-unified-5h-*` y `anthropic-ratelimit-unified-7d-*` (uso 0–1 y reinicio) | formato tomado de herramientas de la comunidad; Anthropic no lo documenta |
 | ChatGPT (Plus por OAuth, Codex) | `x-codex-primary-*` (5 h) y `x-codex-secondary-*` (semanal), o `rate_limits` en el stream | ídem; OpenAI no lo documenta |
-| OpenCode Go | todavía no hay un formato confirmado | se descubre: ver abajo |
+| OpenCode Go | La API de uso del propio OpenCode (`client.experimental.usage.limits()`): ventana de 5 h, semanal y **mensual** | oficial de OpenCode, aunque experimental; la consulta el plugin de la TUI cada minuto y tras cada respuesta |
 
 - No se leen credenciales ni se hacen peticiones extra.
 - El dato se guarda por usuario, no por proyecto, porque el límite es de tu cuenta. En Windows va en
@@ -192,8 +192,66 @@ agd limits              # las mismas barras
 agd limits --discover   # además, cada encabezado con forma de límite que envió cada proveedor
 ```
 
-`--discover` sirve para confirmar formatos. Úsalo tras una respuesta de OpenCode Go para ver si reporta su uso y
-cómo, y así agregarlo. Nunca guarda encabezados de autorización ni cookies.
+`--discover` sirve para confirmar formatos si una barra no aparece. Nunca guarda encabezados de autorización ni cookies.
+
+## Perfiles y fallback: Claude → GPT → OpenCode Go
+
+Para no depender siempre de GPT o de Claude, `models.json` define, por rol, **modelos equivalentes de cada familia**
+(`catalog`) y **perfiles** que eligen con qué familia empieza cada rol. Cada rol se convierte en una **cadena de
+fallback**:
+
+```text
+familia principal del perfil → las otras, en orden Claude → GPT → OpenCode Go (siempre al final)
+```
+
+La plantilla trae tres perfiles de calidad parecida, para repartir las cuotas:
+
+| Perfil | Cuándo usarlo | Diseño (arquitectura, requisitos) | Volumen (orquestación, exploración, implementación) | Revisión |
+|---|---|---|---|---|
+| `equilibrado` | uso normal | Claude y GPT | OpenCode Go (orquesta GPT) | GPT y Claude (independiente) |
+| `ahorra-claude` | la cuota de Claude va justa | GPT | OpenCode Go | Go y GPT (independiente) |
+| `ahorra-gpt` | la cuota de ChatGPT va justa | Claude | OpenCode Go | Go y Claude (independiente) |
+
+Ejemplo, rol `architecture` en `equilibrado`:
+
+```text
+claude-agent/claude-opus-5-5#high → openai/gpt-6.1-sol#high → opencode-go/kimi-k2.7-code → opencode-go/glm-5.3-flash
+```
+
+**Cómo funciona el fallback** (verificado en OpenCode 2.2.5 con un proveedor que responde 429):
+
+1. **Al iniciar**, cada agente toma el primer modelo de su cadena cuyo proveedor tenga cuota. Un proveedor se salta si
+   está en pausa o si alguna de sus ventanas pasó el 98 % (`fallback.exhausted_at`).
+2. **Si a mitad de una sesión** un proveedor responde que se acabó la cuota (OpenCode lo clasifica como
+   `provider.quota` / 429):
+   - el guard pone ese proveedor **en pausa** hasta su reinicio (el `retry-after`, o el reinicio de su ventana);
+   - cambia la sesión al siguiente modelo disponible de la cadena;
+   - **reintenta la misma petición en el acto**, sin que hagas nada.
+3. Las sesiones siguientes empiezan directamente en el siguiente eslabón mientras dure la pausa.
+4. La barra lateral muestra "Claude en pausa hasta 14:20". El cambio queda registrado como evento `fallback` en
+   `agd routing report`.
+5. Los agentes sin rol usan la cadena de `fallback.default_role` (orquestación).
+
+**Cambiar de perfil:**
+- en OpenCode: `/modelos` → **Perfil activo**. Ahí mismo eliges, por rol, el modelo de Claude, GPT u OpenCode Go y
+  ves su cadena completa;
+- en la terminal:
+
+```bash
+agd models profile                 # perfiles, cuál está activo y con qué familia empieza cada rol
+agd models profile ahorra-claude   # cambiar (solo humanos; reinicia OpenCode para aplicarlo a los agentes)
+```
+
+**Un `models.json` sin perfiles** sigue funcionando como antes. Para añadirlos sin perder tus modelos:
+
+```bash
+agd models profiles init   # tus modelos pasan al catálogo de su familia; lo que falte sale de la plantilla
+agd models check           # verifica cada modelo de cada cadena y que todas terminen en OpenCode Go
+```
+
+Los ids de OpenCode Go de la plantilla (`kimi-k2.7-code`, `glm-5.3-flash`) se verifican con `agd models check`:
+si alguno no existe en tu cuenta, cámbialo en `/modelos`. Pon al menos dos modelos de Go por rol. Así, cuando un perfil
+empieza con Go, el segundo sigue siendo el colchón final.
 
 ## Interacción con "Configure Models" de Gentle AI
 

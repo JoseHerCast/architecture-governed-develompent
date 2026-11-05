@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { parseJsonc } from "../../tools/agd/lib/util.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 import { registerTuiPlugin } from "../../tools/agd/lib/stack.mjs";
 
@@ -69,19 +70,39 @@ async function boot(root, answers) {
   return { command, seen, toasts, get reloaded() { return reloaded; }, run: async () => { command.run(); await new Promise((r) => setTimeout(r, 50)); } };
 }
 
-test("/modelos: change a role's preferred model with confirmation, then reload", async () => {
+test("/modelos without profiles: change a role's preferred model with confirmation, then reload", async () => {
   const root = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-tui-")), "p");
   initProject(root, { bmad: false });
+  const file = path.join(root, ".engineering/models.json");
+  const { profile, fallback, families, catalog, profiles, ...plain } = parseJsonc(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify(plain, null, 2));
   const t = await boot(root, ["=implementation", "preferred", (o) => o.options[0].value, "high", true, undefined]);
   assert.equal(t.command.slash.name, "modelos");
   assert.equal(t.command.palette, true);
   await t.run();
-  const models = JSON.parse(readFileSync(path.join(root, ".engineering/models.json"), "utf8"));
+  const models = JSON.parse(readFileSync(file, "utf8"));
   assert.equal(models.roles.implementation.models[0], "fixture/strong#high");
   assert.ok(models.roles.implementation.models.includes("opencode-go/glm-5.3-flash"), "previous preferred kept as allowed alternative");
   assert.equal(t.reloaded, 1);
   assert.match(t.seen.find((s) => /^¿Guardar/.test(s)) ?? "", /Guardar/);
   assert.ok(t.seen.some((s) => /Diseño|Modelos por rol/.test(s)));
+});
+
+test("/modelos with profiles: switch the active profile, and set a family's model for a role", async () => {
+  const root = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-tui-")), "p");
+  initProject(root, { bmad: false });
+  const file = path.join(root, ".engineering/models.json");
+  const sw = await boot(root, [{ type: "profile" }, "ahorra-claude", true, undefined]);
+  await sw.run();
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).profile, "ahorra-claude");
+  assert.ok(sw.seen.includes("Perfil de modelos") && sw.seen.some((s) => /^¿Guardar/.test(s)), sw.seen.join(" | "));
+  assert.equal(sw.reloaded, 1);
+
+  const fam = await boot(root, ["=implementation", "family:go", (o) => o.options[0].value, "high", true, undefined]);
+  await fam.run();
+  const go = JSON.parse(readFileSync(file, "utf8")).catalog.implementation.go;
+  assert.equal(go[0], "fixture/strong#high");
+  assert.ok(go.includes("opencode-go/glm-5.3-flash"), "previous model kept behind it");
 });
 
 test("/modelos: cancelling the confirmation writes nothing; agent role assignment works", async () => {

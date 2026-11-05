@@ -13,6 +13,90 @@
     "summary": "opencode-go/glm-5.3-flash"
   },
 
+  "$comment_profiles": "Profiles: which provider family serves each role first. Switch with /modelos or `agd models profile <name>`. Each role becomes a fallback chain: primary family → the others in fallback.order → OpenCode Go (the cushion, always last). Verify the model ids with `agd models check`.",
+  "profile": "equilibrado",
+  "fallback": {
+    "order": ["claude", "gpt", "go"],
+    "cushion": "go",
+    "exhausted_at": 0.98,
+    "default_role": "orchestration"
+  },
+  "families": {
+    "claude": ["claude-agent", "anthropic"],
+    "gpt": ["openai"],
+    "go": ["opencode-go"]
+  },
+  "catalog": {
+    "architecture": {
+      "claude": ["claude-agent/claude-opus-5-5#high"],
+      "gpt": ["openai/gpt-6.1-sol#high"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    },
+    "requirements": {
+      "claude": ["claude-agent/claude-sonnet-5-5#high"],
+      "gpt": ["openai/gpt-6.1-sol#high"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    },
+    "design-review": {
+      "claude": ["claude-agent/claude-sonnet-5-5#high"],
+      "gpt": ["openai/gpt-6.1-sol#high"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    },
+    "orchestration": {
+      "claude": ["claude-agent/claude-sonnet-5-5"],
+      "gpt": ["openai/gpt-6.1-sol#medium", "openai/gpt-6.1-terra#medium"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    },
+    "exploration": {
+      "claude": ["claude-agent/claude-haiku-5-5"],
+      "gpt": ["openai/gpt-6-luna"],
+      "go": ["opencode-go/glm-5.3-flash", "opencode-go/kimi-k2.7-code"]
+    },
+    "implementation": {
+      "claude": ["claude-agent/claude-sonnet-5-5"],
+      "gpt": ["openai/gpt-6.1-terra#medium"],
+      "go": ["opencode-go/glm-5.3-flash", "opencode-go/kimi-k2.7-code"]
+    },
+    "verification": {
+      "claude": ["claude-agent/claude-sonnet-5-5#high"],
+      "gpt": ["openai/gpt-6.1-sol#medium"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    },
+    "review": {
+      "claude": ["claude-agent/claude-sonnet-5-5#high"],
+      "gpt": ["openai/gpt-6.1-sol#high", "openai/gpt-6.1-terra#high"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    },
+    "review-independent": {
+      "claude": ["claude-agent/claude-sonnet-5-5#high"],
+      "gpt": ["openai/gpt-6.1-sol#high"],
+      "go": ["opencode-go/kimi-k2.7-code", "opencode-go/glm-5.3-flash"]
+    }
+  },
+  "profiles": {
+    "equilibrado": {
+      "description": "Each subscription where it adds most: Claude designs, GPT specifies and reviews, Go implements and explores.",
+      "primary": {
+        "architecture": "claude", "requirements": "gpt", "design-review": "gpt", "orchestration": "gpt",
+        "exploration": "go", "implementation": "go", "verification": "gpt", "review": "gpt", "review-independent": "claude"
+      }
+    },
+    "ahorra-claude": {
+      "description": "Claude's quota is tight: GPT designs, Go carries orchestration and review, Claude only as fallback.",
+      "primary": {
+        "architecture": "gpt", "requirements": "gpt", "design-review": "go", "orchestration": "go",
+        "exploration": "go", "implementation": "go", "verification": "gpt", "review": "go", "review-independent": "gpt"
+      }
+    },
+    "ahorra-gpt": {
+      "description": "ChatGPT's quota is tight: Claude designs and verifies, Go carries the volume, GPT only as fallback.",
+      "primary": {
+        "architecture": "claude", "requirements": "claude", "design-review": "go", "orchestration": "go",
+        "exploration": "go", "implementation": "go", "verification": "claude", "review": "go", "review-independent": "claude"
+      }
+    }
+  },
+
   "roles": {
     "architecture": {
       "why": "Hardest reasoning, lowest volume. Claude Pro quota is scarce: only design decisions.",

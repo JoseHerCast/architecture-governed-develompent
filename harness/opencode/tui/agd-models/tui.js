@@ -13,7 +13,7 @@
 //
 // The sidebar section adds up the assistant messages (model, tokens, cost) of the session and its
 // subagents, plus the project totals of .engineering/local/usage.jsonl, which the guard plugin writes.
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const MODELS_FILE = ".engineering/models.json";
@@ -184,13 +184,13 @@ function ago(iso, now) {
 }
 
 /** Sidebar lines for the limits snapshot: a 0–100 % bar per provider for the 5-hour and weekly windows. */
-export function limitLines(data, now = Date.now()) {
-  const lines = [{ text: "Límites", tone: "title" }];
+export function limitLines(data, now = Date.now(), profile = null) {
+  const lines = [{ text: profile ? `Límites · perfil ${profile}` : "Límites", tone: "title" }];
   const providers = Object.entries(data?.providers ?? {}).sort(([a], [b]) => (PROVIDER_LABELS[a] ?? a).localeCompare(PROVIDER_LABELS[b] ?? b));
   let shown = 0;
   for (const [id, p] of providers) {
     const rows = [];
-    for (const [kind, name] of [["five_hour", "5h"], ["weekly", "sem"]]) {
+    for (const [kind, name] of [["five_hour", "5h"], ["weekly", "sem"], ["monthly", "mes"]]) {
       const w = p?.[kind];
       if (!w || typeof w.used !== "number") continue;
       const reset = w.resets_at ? Date.parse(w.resets_at) : NaN;
@@ -204,8 +204,68 @@ export function limitLines(data, now = Date.now()) {
     lines.push({ text: `${label.padEnd(18)}${ago(p.updated_at, now).padStart(12)}`, tone: "muted" }, ...rows);
     shown++;
   }
-  if (!shown) lines.push({ text: "Aparecen al usar Claude o ChatGPT", tone: "muted" });
+  if (!shown) lines.push({ text: "Aparecen al usar cada proveedor", tone: "muted" });
+  for (const [id, c] of Object.entries(data?.cooldowns ?? {})) {
+    if (!(Date.parse(c.until) > now)) continue;
+    lines.push({ text: `${(PROVIDER_LABELS[id] ?? id).slice(0, 14)} en pausa hasta ${clock(c.until, now)}`, tone: "title" });
+  }
   return lines;
+}
+
+/** OpenCode Go meters from OpenCode's own usage API ({ rolling, weekly, monthly }) as limits.json windows. */
+export function goWindows(go, now = Date.now()) {
+  const windows = {};
+  for (const [key, kind, minutes] of [["rolling", "five_hour", 300], ["weekly", "weekly", 10080], ["monthly", "monthly", 43200]]) {
+    const m = go?.[key];
+    const pct = Number(m?.percent);
+    if (!m || !Number.isFinite(pct)) continue;
+    const fraction = pct > 1 ? pct / 100 : pct;
+    const reset = Number(m.resetsAt);
+    const resetsAt = Number.isFinite(reset) && reset > 0 ? new Date(reset > 1e12 ? reset : reset * 1000).toISOString() : null;
+    windows[kind] = { used: Math.min(1, m.limited ? Math.max(1, fraction) : fraction), resets_at: resetsAt, window_minutes: minutes, ...(m.limited ? { limited: true } : {}) };
+  }
+  return windows;
+}
+
+/** Store OpenCode Go's windows in the shared limits file (the guard reads it to skip an exhausted Go). */
+export function recordGoWindows(file, windows, now = Date.now()) {
+  if (!Object.keys(windows).length) return false;
+  let data = {};
+  try {
+    data = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    data = {};
+  }
+  data.providers ??= {};
+  data.providers["opencode-go"] = { ...windows, updated_at: new Date(now).toISOString() };
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  renameSync(tmp, file);
+  return true;
+}
+
+const FAMILY_LABELS = { claude: "Claude", gpt: "GPT", go: "OpenCode Go" };
+
+/** Fallback chain of a role in a profile (same rule as tools/agd/lib/profiles.mjs buildChain). */
+export function profileChain(policy, role, profileName) {
+  const fallback = { order: ["claude", "gpt", "go"], cushion: "go", ...(policy.fallback ?? {}) };
+  const profile = policy.profiles?.[profileName] ?? {};
+  const primary = profile.primary?.[role] ?? profile.primary?.["*"] ?? fallback.order[0];
+  const entry = policy.catalog?.[role] ?? {};
+  const list = (f) => [entry[f] ?? []].flat();
+  const others = fallback.order.filter((f) => f !== primary && f !== fallback.cushion);
+  const chain =
+    primary === fallback.cushion
+      ? [...list(primary).slice(0, 1), ...others.flatMap(list), ...list(primary).slice(1)]
+      : [...list(primary), ...others.flatMap(list), ...list(fallback.cushion)];
+  return { primary, chain: [...new Set(chain)] };
+}
+
+/** The active profile of a models.json policy (null without profiles). */
+export function activeProfile(policy) {
+  if (!policy?.profiles || !policy?.catalog || !Object.keys(policy.profiles).length) return null;
+  return policy.profile && policy.profiles[policy.profile] ? policy.profile : Object.keys(policy.profiles)[0];
 }
 
 /** "Consumo" in the session sidebar. Rendered with OpenTUI's Solid runtime, which the TUI hands to plugins. */
@@ -278,8 +338,51 @@ async function setupSidebar(ctx, root) {
     }
     return limitsCache.data;
   };
-  // Resets happen without any response; refresh the bars every minute too.
-  const timer = setInterval(() => bump((d) => void d.n++), 60000);
+  // OpenCode Go reports its own usage (client.experimental.usage.limits): no headers needed.
+  let goAt = 0;
+  const pollGo = async () => {
+    if (Date.now() - goAt < 30000) return;
+    goAt = Date.now();
+    try {
+      const usage = ctx.client?.experimental?.usage ?? ctx.client?.usage;
+      if (typeof usage?.limits !== "function") return;
+      const res = await usage.limits({});
+      if (res?.data?.go && recordGoWindows(limitsPath(), goWindows(res.data.go))) bump((d) => void d.n++);
+    } catch {
+      // no OpenCode Go subscription, or offline: the section simply shows no Go bars
+    }
+  };
+  void pollGo();
+  ctx.data.on?.("session.step.ended", () => void pollGo());
+
+  let policyCache = { mtime: -1, name: null };
+  const profileNow = () => {
+    const r = root();
+    if (!r) return null;
+    const file = path.join(r, MODELS_FILE);
+    let mtime = 0;
+    try {
+      mtime = statSync(file).mtimeMs;
+    } catch {
+      return null;
+    }
+    if (mtime !== policyCache.mtime) {
+      let name = null;
+      try {
+        name = activeProfile(JSON.parse(stripJsonc(readFileSync(file, "utf8"))));
+      } catch {
+        name = null;
+      }
+      policyCache = { mtime, name };
+    }
+    return policyCache.name;
+  };
+
+  // Resets happen without any response; refresh the bars (and OpenCode Go's meters) every minute too.
+  const timer = setInterval(() => {
+    bump((d) => void d.n++);
+    void pollGo();
+  }, 60000);
   timer.unref?.();
 
   const line = ({ text, tone }) => {
@@ -299,7 +402,7 @@ async function setupSidebar(ctx, root) {
         void tick.n; // re-render after every model step
         let lines;
         try {
-          lines = [...limitLines(limitsData()), { text: " ", tone: "muted" }, ...sidebarLines(usageByModel(familyMessages(input.sessionID)), projectTotals())];
+          lines = [...limitLines(limitsData(), Date.now(), profileNow()), { text: " ", tone: "muted" }, ...sidebarLines(usageByModel(familyMessages(input.sessionID)), projectTotals())];
         } catch (error) {
           lines = [{ text: "Consumo", tone: "title" }, { text: `No disponible: ${String(error?.message ?? error).slice(0, 60)}`, tone: "muted" }];
         }
@@ -385,7 +488,52 @@ export default {
       return `${chosen.providerID}/${chosen.id}${variant ? `#${variant}` : ""}`;
     };
 
+    // With profiles: each role has one model list per family (catalog); the profile picks the first family.
+    const editRoleProfiles = async (r, policy, role) => {
+      const profile = activeProfile(policy);
+      const { primary, chain } = profileChain(policy, role, profile);
+      const entry = policy.catalog[role] ?? {};
+      const action = await ui.dialog.select({
+        title: `Rol ${role} · perfil ${profile} · empieza con ${FAMILY_LABELS[primary] ?? primary}`,
+        options: [
+          ...Object.keys(FAMILY_LABELS).map((f) => ({ title: `Modelo de ${FAMILY_LABELS[f]}`, value: `family:${f}`, description: [entry[f] ?? []].flat()[0] ?? "(ninguno)", category: "Catálogo del rol" })),
+          { title: "Ver la cadena de fallback", value: "chain", description: `${chain.length} modelos, termina en ${chain.at(-1) ?? "?"}`, category: "Ver" },
+        ],
+      });
+      if (!action) return;
+      if (action === "chain") {
+        await ui.dialog.alert({ title: `Cadena de ${role} (perfil ${profile})`, message: chain.map((m, i) => `${i + 1}. ${m}`).join("\n") || "Sin modelos" });
+        return;
+      }
+      const family = action.slice("family:".length);
+      const current = [entry[family] ?? []].flat();
+      const ref = await pickModel(`Modelo de ${FAMILY_LABELS[family]} para ${role}`, current[0]);
+      if (!ref) return;
+      const next = structuredClone(policy);
+      next.catalog[role] ??= {};
+      next.catalog[role][family] = [ref, ...current.filter((m) => m !== ref)];
+      if (await save(r, next, `${role} · ${FAMILY_LABELS[family]}: ${current[0] ?? "(ninguno)"} → ${ref}`)) Object.assign(policy, next);
+    };
+
+    const editProfile = async (r, policy) => {
+      const active = activeProfile(policy);
+      const name = await ui.dialog.select({
+        title: "Perfil de modelos",
+        current: active,
+        options: Object.entries(policy.profiles).map(([n, p]) => ({
+          title: n,
+          value: n,
+          description: p.description ?? "",
+          footer: Object.keys(policy.catalog).map((role) => FAMILY_LABELS[profileChain(policy, role, n).primary]?.split(" ")[0] ?? "?").join("·"),
+        })),
+      });
+      if (!name || name === active) return;
+      const next = { ...structuredClone(policy), profile: name };
+      if (await save(r, next, `Perfil: ${active} → ${name}\nCada rol empieza con la familia del perfil y cae a Claude → GPT → OpenCode Go.`)) Object.assign(policy, next);
+    };
+
     const editRole = async (r, policy, role) => {
+      if (activeProfile(policy) && policy.catalog?.[role]) return editRoleProfiles(r, policy, role);
       const def = (policy.roles[role] ??= { models: [] });
       const agents = Object.entries(policy.agents ?? {}).filter(([, x]) => x === role).map(([a]) => a);
       const action = await ui.dialog.select({
@@ -496,13 +644,22 @@ export default {
         const roles = Object.entries(policy.roles ?? {}).map(([role, def]) => {
           const agents = Object.entries(policy.agents ?? {}).filter(([, x]) => x === role).map(([a]) => a);
           const shown = agents.length > 2 ? `${agents.slice(0, 2).join(", ")} +${agents.length - 2}` : agents.join(", ");
+          const profile = activeProfile(policy);
+          if (profile && policy.catalog?.[role]) {
+            const { chain } = profileChain(policy, role, profile);
+            return { title: role, value: { type: "role", role }, category: category(agents), description: `${chain[0] ?? "(sin modelo)"} · fallback ${chain.length - 1}`, footer: shown };
+          }
           return { title: role, value: { type: "role", role }, category: category(agents), description: `${def.models?.[0] ?? "(sin modelo)"}${def.models?.length > 1 ? ` · +${def.models.length - 1} alt.` : ""}`, footer: shown };
         });
+        const profileOption = activeProfile(policy)
+          ? [{ title: `Perfil activo: ${activeProfile(policy)}`, value: { type: "profile" }, category: "Acciones", description: policy.profiles[activeProfile(policy)]?.description ?? "" }]
+          : [];
         const choice = await ui.dialog.select({
           title: `AGD · Modelos por rol (modo ${policy.mode ?? "correct"})`,
           placeholder: "Elige un rol, o una acción…",
           options: [
             ...roles,
+            ...profileOption,
             { title: "Asignar un agente a un rol…", value: { type: "agent" }, category: "Acciones" },
             { title: "Ver el modelo efectivo de cada agente", value: { type: "effective" }, category: "Acciones" },
             { title: "Modelos auxiliares (títulos y resúmenes)", value: { type: "aux" }, category: "Acciones" },
@@ -511,6 +668,7 @@ export default {
         });
         if (!choice) return;
         if (choice.type === "role") await editRole(r, policy, choice.role);
+        else if (choice.type === "profile") await editProfile(r, policy);
         else if (choice.type === "agent") await assignAgent(r, policy);
         else if (choice.type === "aux") await editAux(r, policy);
         else if (choice.type === "mode") await editMode(r, policy);

@@ -23,6 +23,11 @@ export function startLoopback(script, { headers = {} } = {}) {
         const i = (cursor[body.model] = (cursor[body.model] ?? -1) + 1);
         reply = list[Math.min(i, list.length - 1)];
       }
+      if (reply.status) {
+        // A provider error, e.g. { status: 429, error: "You have reached your usage limit" } (quota exhausted).
+        res.writeHead(reply.status, { "content-type": "application/json", "retry-after": "3600", connection: "close", ...headers });
+        return res.end(JSON.stringify({ error: { message: reply.error ?? "error", type: "rate_limit_error", code: "rate_limit_exceeded" } }));
+      }
       res.writeHead(200, { "content-type": "text/event-stream", connection: "close", ...headers });
       const base = { id: "loopback", object: "chat.completion.chunk", created: 1, model: body.model };
       res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", ...reply }, finish_reason: null }] })}\n\n`);

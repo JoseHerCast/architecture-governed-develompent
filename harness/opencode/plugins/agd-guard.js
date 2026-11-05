@@ -13,9 +13,12 @@
 // 5. Usage: tokens and cost of every model step, with its agent, role and model, in .engineering/local/usage.jsonl.
 // 6. Subscription limits: the 5-hour and weekly windows that Claude and ChatGPT report in their responses,
 //    kept per user in <state>/agd/limits.json (no credentials read, no extra requests).
+// 7. Fallback: role chains (profiles in models.json) end in OpenCode Go; agents start on the first link with
+//    quota left, and on a quota error the session moves to the next available model and retries at once.
 //
 // Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before"/"execute.after",
-// session "context" / "model.request", permission "evaluate", session.get (parentID), event.subscribe.
+// session "context" / "model.request" / "retry" / "http.response", session.switchModel, permission
+// "evaluate", session.get (parentID), event.subscribe.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +43,8 @@ import {
   shouldBlock,
 } from "../../.engineering/agd/lib/policy.mjs";
 import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
-import { parseLimitHeaders, parseRateLimitFrame, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
+import { cooldownUntil, parseLimitHeaders, parseRateLimitFrame, providerStatus, readLimits, recordCooldown, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
+import { chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -85,6 +89,12 @@ export default {
       return p ? { id: p.id, providerID: p.providerID, ...(p.variant ? { variant: p.variant } : {}) } : null;
     };
     const cr = () => activeChange(root)?.id ?? null;
+    // A provider is skipped while a quota error paused it or one of its usage windows is (nearly) full.
+    const availability = (m) => {
+      const data = readLimits();
+      const threshold = fallbackSettings(m).exhausted_at;
+      return (provider) => providerStatus(data, provider, { threshold }).available;
+    };
     const registrations = [];
 
     // --- 1a. Assign role models to agents in memory (never rewrites Gentle AI's files) -------------
@@ -95,8 +105,10 @@ export default {
         const known = discoverAgentIds(root);
         const applied = [];
         const missing = [];
+        const available = availability(m);
         for (const [agent, role] of Object.entries(m.agents ?? {})) {
-          const preferred = toRef(m.roles?.[role]?.models?.[0]);
+          // The first link of the role's chain whose provider has quota left (the preferred model normally).
+          const preferred = toRef(pickAvailable(m.roles?.[role]?.models ?? [], available));
           if (!preferred) continue;
           // Transforms run before configured agents are merged and `update` on an unknown id creates
           // an agent, so only touch built-ins and agents defined in OpenCode's config files.
@@ -132,8 +144,9 @@ export default {
         const rule = agentRule(m, call.input.agent);
         if (!rule || !rule.models.length) return;
         const requested = call.input.model ? toRef(call.input.model) : null;
-        if (requested && rule.models.some((ref) => modelMatches(requested, ref))) return;
-        const preferred = rule.models[0];
+        const available = availability(m);
+        if (requested && available(requested.providerID) && rule.models.some((ref) => modelMatches(requested, ref))) return;
+        const preferred = pickAvailable(rule.models, available);
         call.input.model = preferred;
         log(PATHS.routingLog, {
           event: "subagent.corrected",
@@ -224,6 +237,41 @@ export default {
       } catch {
         // hook not offered by this OpenCode version
       }
+    }
+
+    // --- 1g. Fallback: when a provider runs out of quota, continue on the next link of the chain --------
+    // OpenCode reports quota and rate-limit failures to the "retry" hook (type provider.quota, status 429,
+    // retryAfterMs). The provider is paused, the session switches to the next available model of the
+    // agent's chain (Claude → GPT → OpenCode Go by default) and the same request is retried at once.
+    try {
+      registrations.push(
+        await ctx.session.hook("retry", async (call) => {
+          const e = call.error ?? {};
+          const quota = /quota|rate/i.test(e.type ?? "") || e.status === 429 || /usage limit|rate.?limit|quota|too many requests/i.test(e.message ?? "");
+          if (!quota) return;
+          const m = models();
+          const provider = call.model?.providerID;
+          try {
+            recordCooldown(provider, cooldownUntil(readLimits(), provider, e.retryAfterMs), e.message || e.type);
+          } catch {
+            // the pause is an optimisation; the switch below still happens
+          }
+          if (m.mode === "observe") return;
+          const { role, chain } = chainFor(m, call.agent);
+          const next = nextAvailable(chain, (ref) => modelMatches(call.model, ref), availability(m));
+          if (!next) return;
+          try {
+            await ctx.session.switchModel({ sessionID: call.sessionID, model: toRef(next) });
+          } catch (error) {
+            log(PATHS.routingLog, { event: "fallback.failed", agent: call.agent, role, from: formatModelRef(call.model), to: next, message: String(error?.message ?? error), session: call.sessionID });
+            return;
+          }
+          call.decision = { retry: true, delay: 0 };
+          log(PATHS.routingLog, { event: "fallback", agent: call.agent, role, from: formatModelRef(call.model), to: next, reason: e.message || e.type, session: call.sessionID, cr: cr() });
+        }),
+      );
+    } catch {
+      // hook not offered by this OpenCode version
     }
 
     // --- Preflight tracking (per root session, persisted so restarts keep it) -------------------------

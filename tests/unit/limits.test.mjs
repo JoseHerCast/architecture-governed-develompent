@@ -101,7 +101,7 @@ test("bars and sidebar lines", () => {
   assert.match(text[4], /^ {2}5h {2}████████░░ {2}78% {2}\d\d:\d\d$/);
   assert.match(text[5], /^ {2}sem ░{10} {3}0% {2}reiniciado$/);
   assert.ok(text.every((t) => t.length <= 40), "fits the sidebar");
-  assert.deepEqual(tui.limitLines(null, NOW).map((l) => l.text), ["Límites", "Aparecen al usar Claude o ChatGPT"]);
+  assert.deepEqual(tui.limitLines(null, NOW).map((l) => l.text), ["Límites", "Aparecen al usar cada proveedor"]);
 });
 
 test("agents may read the limits (read-only command)", () => {

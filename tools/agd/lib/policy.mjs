@@ -157,6 +157,8 @@ const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 function agentMayRun(args, design = false) {
   // `agd docs new` writes into the baseline: design agents only. `agd docs` / `agd docs assess` are read-only.
   if (args[0] === "docs") return args[1] === "new" ? design : true;
+  // Switching the profile or seeding profiles edits models.json (human-only); listing them is a read.
+  if (args[0] === "models" && ((args[1] === "profile" && args[2]) || args[1] === "profiles")) return false;
   if (AGD_AGENT_SUBCOMMANDS.has(args[0])) return true;
   if (args[0] === "change") return AGD_AGENT_CHANGE_SUBCOMMANDS.has(args[1]);
   if (args[0] === "bmad") return AGD_AGENT_BMAD_SUBCOMMANDS.has(args[1] ?? "status");

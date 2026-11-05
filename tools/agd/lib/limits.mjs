@@ -137,6 +137,61 @@ export function recordLimits(providerID, parsed, { file = limitsFile(), now = Da
   return true;
 }
 
+function writeAtomic(file, data) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  renameSync(tmp, file);
+}
+
+/**
+ * OpenCode Go usage, as OpenCode itself reports it (client.experimental.usage.limits()): rolling 5-hour,
+ * weekly and monthly meters { percent, limited, resetsAt }. Returns windows for recordLimits.
+ */
+export function parseGoUsage(go, now = Date.now()) {
+  if (!go || typeof go !== "object") return null;
+  const windows = {};
+  for (const [key, kind, minutes] of [["rolling", "five_hour", 300], ["weekly", "weekly", 10080], ["monthly", "monthly", 43200]]) {
+    const m = go[key];
+    const pct = num(m?.percent);
+    if (pct === null) continue;
+    const used = m.limited ? Math.max(1, pct > 1 ? pct / 100 : pct) : pct > 1 ? pct / 100 : pct;
+    windows[kind] = { used: Math.min(1, used), resets_at: resetAt(m.resetsAt, now), window_minutes: minutes, ...(m.limited ? { limited: true } : {}) };
+  }
+  return Object.keys(windows).length ? { windows, discovered: {} } : null;
+}
+
+/** Pause a provider after a quota or rate-limit error, until `until` (ms). */
+export function recordCooldown(provider, until, reason, { file = limitsFile(), now = Date.now() } = {}) {
+  const data = readLimits(file);
+  data.cooldowns ??= {};
+  data.cooldowns[provider] = { until: new Date(until).toISOString(), reason: String(reason ?? "").slice(0, 160), at: new Date(now).toISOString() };
+  writeAtomic(file, data);
+}
+
+/**
+ * Whether a provider can take requests now: { available, reason, until }. It cannot when a quota error put
+ * it on pause, or when any of its windows is at or above `threshold` (0..1) and has not reset yet.
+ */
+export function providerStatus(data, provider, { now = Date.now(), threshold = 0.98 } = {}) {
+  const pause = data?.cooldowns?.[provider];
+  if (pause && Date.parse(pause.until) > now) return { available: false, reason: pause.reason || "quota", until: pause.until };
+  const p = data?.providers?.[provider];
+  for (const kind of ["five_hour", "weekly", "monthly"]) {
+    const w = windowNow(p?.[kind], now);
+    if (w && !w.expired && (w.used >= threshold || p[kind].limited)) return { available: false, reason: `${kind} ${Math.round(w.used * 100)}%`, until: w.resets_at };
+  }
+  return { available: true, reason: null, until: null };
+}
+
+/** When a quota error lifts: its retry-after, else the reset of the provider's fullest window, else in an hour. */
+export function cooldownUntil(data, provider, retryAfterMs, now = Date.now()) {
+  if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) return now + Math.min(retryAfterMs, 8 * 86400e3);
+  const p = data?.providers?.[provider];
+  const resets = ["five_hour", "weekly", "monthly"].map((k) => p?.[k]).filter((w) => w?.resets_at && w.used >= 0.9).map((w) => Date.parse(w.resets_at)).filter((t) => t > now);
+  return resets.length ? Math.min(...resets) : now + 3600e3;
+}
+
 /** A window as of `now`: once its reset time passed, the provider has restored it to 0%. */
 export function windowNow(w, now = Date.now()) {
   if (!w || typeof w.used !== "number") return null;
@@ -172,7 +227,7 @@ export function limitRows(data, now = Date.now()) {
   const rows = [];
   for (const [provider, p] of Object.entries(data?.providers ?? {})) {
     const windows = [];
-    for (const [kind, name] of [["five_hour", "5h"], ["weekly", "sem"]]) {
+    for (const [kind, name] of [["five_hour", "5h"], ["weekly", "sem"], ["monthly", "mes"]]) {
       const w = windowNow(p[kind], now);
       if (w) windows.push({ name, used: w.used, resets: w.expired ? "reiniciado" : when(w.resets_at, now) });
     }
@@ -184,10 +239,15 @@ export function limitRows(data, now = Date.now()) {
 export function renderLimits(data, { now = Date.now(), discover = false } = {}) {
   const lines = [];
   const rows = limitRows(data, now);
-  if (!rows.length) lines.push("No limits seen yet. They appear after a response from Claude or ChatGPT (subscription).");
+  if (!rows.length) lines.push("No limits seen yet. Claude and ChatGPT appear after a response; OpenCode Go when the OpenCode TUI is open.");
   for (const r of rows) {
     lines.push(`${r.label} (${r.updated})`);
     for (const w of r.windows) lines.push(`  ${w.name.padEnd(4)}${bar(w.used, 20)} ${String(Math.round(w.used * 100)).padStart(3)}%  ${w.resets ? `resets ${w.resets}` : ""}`.trimEnd());
+  }
+  const paused = Object.entries(data?.cooldowns ?? {}).filter(([, c]) => Date.parse(c.until) > now);
+  if (paused.length) {
+    lines.push("", "Paused after a quota error (fallback skips them until then):");
+    for (const [provider, c] of paused) lines.push(`  ${PROVIDER_LABELS[provider] ?? provider}: until ${c.until} — ${c.reason}`);
   }
   if (discover) {
     lines.push("", "Limit-like headers seen per provider (to confirm formats such as OpenCode Go's):");

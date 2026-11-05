@@ -12,7 +12,7 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
 | [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Motor de diseño: escribe el baseline (brief, PRD, UX, arquitectura, historias); sin sus skills de ejecución |
-| **agd** (este repo) | 0.8.1 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| **agd** (este repo) | 0.9.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
 | Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
@@ -200,7 +200,8 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
 | `agd usage --since 7d [--by model\|agent\|role\|day]` | humano / agente | Tokens y costo por modelo, agente, rol o día (también en la barra lateral de OpenCode) |
-| `agd limits [--discover]` | humano / agente | Uso de los límites de 5 horas y semanal de Claude y ChatGPT (también en la barra lateral) |
+| `agd limits [--discover]` | humano / agente | Uso de los límites de 5 h, semanal y mensual de Claude, ChatGPT y OpenCode Go (también en la barra lateral) |
+| `agd models profile [nombre]` | humano | Perfiles de modelos (equilibrado, ahorra-claude, ahorra-gpt) y cambio del activo; cada rol cae a Claude → GPT → OpenCode Go |
 | `agd update [--check] [--all-projects] [--rollback]` | **humano** | Actualizar las herramientas del stack y los proyectos |
 | `agd upgrade` | humano | Actualizar archivos gestionados de un proyecto (respeta tus modificaciones) |
 

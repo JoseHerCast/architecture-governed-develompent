@@ -99,6 +99,8 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
         { content: "WORKER_DONE" },
       ],
       third: [toolCall("write", { path: "src/no_preflight.py", content: "x = 1\n" }), { content: "THIRD_DONE" }],
+      quota: [{ status: 429, error: "You have reached your usage limit" }],
+      cushion: [{ content: "CUSHION_DONE" }],
     }, {
       // Subscription limit headers as Claude sends them, to check the guard's passive capture.
       headers: { "anthropic-ratelimit-unified-5h-utilization": "0.25", "anthropic-ratelimit-unified-7d-utilization": "0.6", "anthropic-ratelimit-unified-7d-reset": String(Math.floor(Date.now() / 1000) + 86400) },
@@ -113,7 +115,14 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
             name: "Loopback",
             package: "@opencode/ai/providers/openai-compatible",
             settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
-            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel },
+            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel, quota: fixtureModel },
+          },
+          // A second provider plays the OpenCode Go cushion of the fallback chain.
+          spare: {
+            name: "Loopback spare",
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
+            models: { cushion: fixtureModel },
           },
         },
         agents: { "impl-worker": { mode: "subagent", description: "test worker", system: "WORKER" } },
@@ -197,6 +206,34 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     const { output } = await run("build", { model: "fixture/third" });
     assert.ok(!existsSync(path.join(project, "src/no_preflight.py")), `edit without preflight was denied (${output.slice(-300)})`);
     assert.ok(readLog(".engineering/local/governance.jsonl").some((e) => e.code === "AGD_PREFLIGHT_REQUIRED" && e.agent === "build"));
+  });
+
+  test("fallback: a quota error moves the session to the next model of the profile's chain and retries", async () => {
+    writeFileSync(
+      path.join(project, ".engineering/models.json"),
+      JSON.stringify({
+        schema_version: 1,
+        mode: "correct",
+        profile: "first",
+        fallback: { order: ["claude", "go"], cushion: "go" },
+        families: { claude: ["fixture"], go: ["spare"] },
+        catalog: { architecture: { claude: ["fixture/quota"], go: ["spare/cushion"] } },
+        profiles: { first: { primary: { architecture: "claude" } } },
+        agents: { "agd-architect": "architecture" },
+        auxiliary_models: { title: "spare/cushion" },
+      }),
+    );
+    const { output } = await run("agd-architect");
+    assert.match(output, /CUSHION_DONE/, `answered by the cushion after the quota error (${output.slice(-400)})`);
+    const fallback = readLog(".engineering/local/routing.jsonl").find((e) => e.event === "fallback");
+    assert.deepEqual([fallback?.agent, fallback?.role, fallback?.from?.replace(/#.*/, ""), fallback?.to], ["agd-architect", "architecture", "fixture/quota", "spare/cushion"]);
+    const limits = JSON.parse(readFileSync(path.join(env.XDG_STATE_HOME, "agd", "limits.json"), "utf8"));
+    assert.ok(Date.parse(limits.cooldowns?.fixture?.until) > Date.now(), "the exhausted provider is paused");
+    // While it is paused, new sessions start directly on the next link.
+    const again = await run("agd-architect");
+    assert.match(again.output, /CUSHION_DONE/);
+    const quotaCalls = loop.requests.filter((r) => r.model === "quota").length;
+    assert.equal(quotaCalls, 1, "the paused provider was not asked again");
   });
 
   test("enforce mode blocks agents outside the policy", async () => {

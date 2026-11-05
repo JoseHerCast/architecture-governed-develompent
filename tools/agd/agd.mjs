@@ -31,6 +31,7 @@ import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
 import { limitRows, limitsFile, readLimits, renderLimits } from "./lib/limits.mjs";
+import { FAMILY_LABELS, activeProfileName, checkProfiles, fallbackSettings, hasProfiles, primaryFamily, seedProfiles } from "./lib/profiles.mjs";
 import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
 import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
@@ -113,6 +114,8 @@ BMAD (discovery & design skills, implementation skills removed):
 
 Models:
   models check [--json]                  Are the policy's models reachable in this OpenCode?
+  models profile [name]                  List the model profiles, or switch the active one (human)
+  models profiles init                   Add profiles + fallback chains to an existing models.json (human)
   models show                            Effective model per agent as OpenCode resolves it
   routing report [--since 7d] [--json]   What actually ran: compliance per agent
   usage [--since 7d] [--by model|agent|role|day|session] [--json]
@@ -385,10 +388,19 @@ async function main(argv) {
         }
         return;
       }
-      if (sub !== "check") throw new AgdError("Usage: agd models check | show");
+      if (sub === "profile" || sub === "profiles") return profileCommand(root, sub, rest, flags);
+      if (sub !== "check") throw new AgdError("Usage: agd models check | show | profile [name] | profiles init");
       const result = checkModels(root, availableModels(root));
       if (flags.json) return out(JSON.stringify(result, null, 2));
       out(`Routing mode: ${result.mode}`);
+      const raw = loadModels(root, { raw: true });
+      if (hasProfiles(raw)) {
+        out(`Profile: ${activeProfileName(raw)} — each role's models below are its fallback chain, in order`);
+        for (const p of checkProfiles(raw)) {
+          out(`${p.level === "error" ? "✗" : "⚠"} ${p.message}`);
+          if (p.level === "error") process.exitCode = 1;
+        }
+      }
       for (const r of result.roles) {
         out(`${r.satisfiable ? (r.preferredAvailable ? "✓" : "⚠") : "✗"} ${r.role.padEnd(20)} agents: ${r.agents.join(", ") || "-"}`);
         for (const row of result.rows.filter((x) => x.role === r.role)) out(`    ${row.available ? "available  " : "unavailable"} ${row.ref}${row.preferred ? "  (preferred)" : ""}`);
@@ -420,6 +432,43 @@ async function main(argv) {
     default:
       throw new AgdError(`Unknown command "${cmd}". Run "agd help".`);
   }
+}
+
+/** agd models profile [name] · agd models profiles init — human commands (they edit models.json). */
+function profileCommand(root, sub, rest, flags) {
+  const file = path.join(root, PATHS.models);
+  const raw = loadModels(root, { raw: true });
+  if (sub === "profiles") {
+    if (rest[0] !== "init") throw new AgdError("Usage: agd models profiles init");
+    const h = harnessRoot();
+    if (!h) throw new AgdError("Run it with the agd launcher (the harness clone), which carries the profile template.");
+    const { models, added } = seedProfiles(raw, readJsonc(path.join(h, "template", PATHS.models)));
+    if (!added) return out(`${PATHS.models} already has profiles (${Object.keys(raw.profiles).join(", ")}).`);
+    if (existsSync(file)) copyFileSync(file, `${file}.bak`);
+    const { missing, ...clean } = models;
+    writeFileSync(file, JSON.stringify(clean, null, 2) + "\n");
+    out(`✓ Added profiles to ${PATHS.models} (previous file: ${PATHS.models}.bak).`);
+    out(`  Your role models were kept as the catalog of their family; families you had no model for came from the template.`);
+    out(`  Next: "agd models check" to verify every model id, then restart OpenCode.`);
+    return;
+  }
+  if (!hasProfiles(raw)) throw new AgdError(`No profiles in ${PATHS.models}. Add them with "agd models profiles init".`);
+  const name = rest[0];
+  if (!name) {
+    const active = activeProfileName(raw);
+    for (const [n, p] of Object.entries(raw.profiles)) {
+      out(`${n === active ? "●" : "○"} ${n}${p.description ? ` — ${p.description}` : ""}`);
+      const firsts = Object.keys(raw.catalog).map((role) => `${role}: ${FAMILY_LABELS[primaryFamily(p, role) ?? fallbackSettings(raw).order[0]] ?? "?"}`);
+      out(`    ${firsts.join(" · ")}`);
+    }
+    out(`\nFallback: ${fallbackSettings(raw).order.map((f) => FAMILY_LABELS[f] ?? f).join(" → ")} (always ends in ${FAMILY_LABELS[fallbackSettings(raw).cushion]}). Switch: agd models profile <name>`);
+    return;
+  }
+  if (!raw.profiles[name]) throw new AgdError(`Unknown profile "${name}" (${Object.keys(raw.profiles).join(", ")})`);
+  const text = readFileSync(file, "utf8");
+  const next = /("profile"\s*:\s*)"[^"]*"/.test(text) ? text.replace(/("profile"\s*:\s*)"[^"]*"/, `$1"${name}"`) : text.replace(/\{/, `{\n  "profile": "${name}",`);
+  writeFileSync(file, next);
+  out(`✓ Profile: ${name}. Restart OpenCode (or run /modelos → Perfil) so agents pick up their new models.`);
 }
 
 function bmadCommand(root, gov, sub, rest, flags) {
