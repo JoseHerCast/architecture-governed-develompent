@@ -63,7 +63,7 @@
       "go_module": "github.com/gentleman-programming/gentle-ai/v4/cmd/gentle-ai",
       "go_min": "1.25.10",
       "$comment_windows": "No Windows release binary is published: Windows installs with `go install` (pinned tag).",
-      "setup_args": ["install", "--agent", "opencode", "--preset", "full-gentleman"]
+      "setup_args": ["install", "--agent", "opencode", "--components", "claude-theme,context7,persona,engram,opencode-gentle-logo,permissions,skills", "--persona", "gentleman"]
     },
     "bmad-method": {
       "kind": "npx-project",

@@ -93,6 +93,9 @@ En Windows (PowerShell):
 powershell -ExecutionPolicy Bypass -File bootstrap\install.ps1 --setup-gentle-ai
 ```
 
+La configuración de Gentle AI instala sus componentes sin GGA. Esto no desinstala una copia previa
+ni elimina hooks que ya existan en otros repositorios.
+
 Los binarios quedan en `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\agd\bin`); el instalador te dice si
 falta agregarlo al `PATH`. Agrega también `~/agd/bin` al `PATH` para tener el comando `agd`.
 
@@ -131,6 +134,11 @@ cd ~/code/mi-proyecto && gentle-ai skill-registry refresh
 ```bash
 agd models check
 ```
+
+Configura los modelos en **el proyecto gobernado**, en `.engineering/models.json`: `roles` define los
+modelos y `agents` asigna cada agente a un rol. BMAD aporta skills que usan el modelo del agente que
+las ejecuta (por ejemplo, `agd-analyst` o `agd-architect`); Gentle AI usa los roles asignados a sus
+propios agentes. Consulta [la guía de modelos](docs/model-routing.md) para precedencia y comprobación.
 
 `init` nunca sobrescribe tus archivos. Agrega `.engineering/` (política, baseline, CLI vendorizado),
 `docs/` (plantillas del baseline), `changes/`, `.opencode/` (plugin, agentes, skills), BMAD (`_bmad/`,

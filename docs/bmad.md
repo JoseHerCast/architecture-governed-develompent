@@ -39,6 +39,10 @@ Quedan 18 skills: `bmad-help`, `bmad-forge-idea`, `bmad-brainstorming`, `bmad-de
 
 Las skills de BMAD escriben con los permisos del agente que las invoca:
 
+También usan el modelo de ese agente: configúralo en `.engineering/models.json` del proyecto gobernado,
+mediante `agents` y `roles`. No se configura un modelo independiente por skill de BMAD en esta integración.
+Consulta [model-routing.md](model-routing.md) para verificar la asignación y su precedencia.
+
 - Con **`agd-analyst`** o **`agd-architect`** (sesión de diseño explícita): pueden escribir `docs/`.
 - Con cualquier agente de Gentle AI: OpenCode y el guard niegan la escritura en `docs/`. Si la implementación descubre que
   hace falta otro diseño, abre un CR y te pasa el turno a un agente de diseño.
