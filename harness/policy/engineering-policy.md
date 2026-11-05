@@ -15,7 +15,8 @@ You may question the baseline, but you never change it on your own.
 3. **Code and tests**: show how the baseline is implemented today. If code and baseline
    disagree, the baseline wins and the gap is a defect or a change request.
 4. **Not authoritative, ever:** `changes/proposed/` (until approved), `changes/archived/`,
-   `odd/` task files, `.atl/`, Engram memories, previous sessions, chat history. Use them as
+   `odd/` task files, `.atl/`, `_bmad-output/` (BMAD working documents), Engram memories,
+   previous sessions, chat history. Use them as
    evidence of what happened, never as requirements. If a memory contradicts the baseline,
    the memory is stale.
 
@@ -67,7 +68,16 @@ IDs not found in the baseline are **new scope**, never implied scope.
 - Keep code, tests and baseline describing the same accepted behavior. Code that implements
   behavior absent from the baseline is a defect, even if it compiles and passes tests.
 
-## 5. Models
+## 5. BMAD (discovery and design only)
+
+BMAD skills (`bmad-product-brief`, `bmad-prd`, `bmad-ux`, `bmad-architecture`, `bmad-brainstorming`,
+`bmad-party-mode`, `bmad-review`, …) are tools for **discovery and design**, used by `agd-analyst`
+and `agd-architect`. Their output lands in `_bmad-output/` and is a working document, not the baseline.
+To use it: `agd bmad import <CR-ID>` (freezes it into the change request as evidence), then convert it
+into baseline drafts with stable IDs. BMAD's implementation skills are intentionally not installed:
+implementation always runs through Gentle AI ODD under an approved change request.
+
+## 6. Models
 
 Model selection per agent is governed by `.engineering/models.json` and audited by the guard.
 Do not pass a `model` to the `subagent` tool unless the task truly needs a different role;

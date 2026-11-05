@@ -30,12 +30,33 @@ jobs:
       - name: Smoke - scaffold a project and verify it
         shell: bash
         run: |
-          node tools/agd/agd.mjs init "$RUNNER_TEMP/demo" --name demo --owner @ci
+          node tools/agd/agd.mjs init "$RUNNER_TEMP/demo" --name demo --owner @ci --no-bmad
           cd "$RUNNER_TEMP/demo"
           node .engineering/agd/agd.mjs verify
           node .engineering/agd/agd.mjs preflight "add alert enrichment"
       - name: Smoke - install plan (no changes)
         run: node tools/agd/agd.mjs install --dry-run --force
+
+  bmad:
+    name: BMAD integration (real installer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Init a project with the pinned BMAD and check the pruned skill set
+        run: |
+          git config --global user.name "agd-ci" && git config --global user.email "agd-ci@example.invalid"
+          export AGD_HOME="$RUNNER_TEMP/agd-home"
+          node tools/agd/agd.mjs init "$RUNNER_TEMP/bmad-demo" --name bmad-demo --owner @ci
+          cd "$RUNNER_TEMP/bmad-demo"
+          node .engineering/agd/agd.mjs bmad status
+          test "$(ls .agents/skills | grep -c '^bmad-')" -eq 17
+          test ! -e .agents/skills/bmad-build
+          node .engineering/agd/agd.mjs verify
+      - name: Update check reaches npm and GitHub
+        run: node tools/agd/agd.mjs update --check
 
   host:
     name: OpenCode host test (real binary, loopback model)

@@ -9,10 +9,11 @@
 | **agd-guard** (plugin) | Modelo por agente, auditoría, negación de escrituras protegidas | No decide qué implementar |
 | **Agentes agd** (`agd-analyst`, `agd-architect`, `agd-reviewer`) | Diseño: escriben CRs y borradores | No escriben código |
 | **Gentle AI** | Ejecución ODD: orquestación, exploración, implementación, verificación, revisiones | No redefine requisitos |
+| **BMAD** (`.agents/skills/bmad-*`) | Talleres de descubrimiento y diseño (brief, PRD, UX, arquitectura) | No implementa (sus skills de implementación se eliminan) ni escribe en `docs/` |
 | **Engram** | Memoria operativa entre sesiones | No es fuente de verdad |
 | **CI + CODEOWNERS** | Garantía final de que lo integrado respeta el baseline | — |
 
-Hay un solo ejecutor de implementación (Gentle AI). BMAD, si se usa, vive fuera del runtime ([bmad.md](bmad.md)).
+Hay un solo ejecutor de implementación (Gentle AI). BMAD solo aporta descubrimiento y diseño ([bmad.md](bmad.md)).
 
 ## Dónde vive cada configuración
 
@@ -39,6 +40,8 @@ Hay un solo ejecutor de implementación (Gentle AI). BMAD, si se usa, vive fuera
     agd.lock.json              ← hashes de los archivos gestionados
     local/                     ← NO se versiona: routing.jsonl, governance.jsonl, active-change.json
   docs/ changes/               ← semillas; luego solo cambian por CRs
+  _bmad/  .agents/skills/bmad-*  ← BMAD fijado y podado (se versiona; lo actualiza `agd update`)
+  _bmad-output/                ← salida de trabajo de BMAD (NO se versiona; `agd bmad import` la congela en un CR)
   .github/workflows/engineering-gates.yml ← gestionado
   .github/CODEOWNERS           ← semilla
 ```

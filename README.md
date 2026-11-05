@@ -11,12 +11,14 @@ Funciona sobre el stack que ya usas, sin reemplazarlo:
 | [OpenCode](https://www.npmjs.com/package/@opencode/cli) V2 | 2.2.5 | Interfaz única; conecta Claude Pro, ChatGPT Plus y OpenCode Go |
 | [Gentle AI](https://github.com/Gentleman-Programming/gentle-ai) | 4.3.1 | Orquestación y ejecución ODD, revisiones (sin cambios) |
 | [Engram](https://github.com/Gentleman-Programming/engram) | 3.6.2 | Memoria operativa entre sesiones (**no** normativa) |
-| **agd** (este repo) | 0.1.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación reproducible |
-| BMAD Method / Langfuse | 6.12.4 / plugin 0.7.0 | Opcionales y desacoplados |
+| [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) | 6.12.4 | Descubrimiento y diseño (brief, PRD, UX, arquitectura); sin sus skills de implementación |
+| **agd** (este repo) | 0.2.0 | Gobierno de arquitectura, enrutamiento de modelos, gates de CI, instalación y actualización reproducibles |
+| Langfuse | plugin 0.7.0 | Opcional: trazas completas |
 
 ```mermaid
 flowchart LR
   subgraph Diseño["Diseño (antes del código)"]
+    BM[Skills BMAD<br/>brief · PRD · UX · arquitectura] -. agd bmad import .-> CR
     A[agd-analyst<br/>GPT-6.1 Sol high] --> CR[Change request<br/>changes/proposed]
     B[agd-architect<br/>Opus 5.5 high] --> CR
     R[agd-reviewer<br/>Sol high] -. revisa .-> CR
@@ -47,8 +49,12 @@ flowchart LR
 3. **Diseñar antes de codificar, de verdad.** Tres barreras independientes: instrucciones + skills
    (preflight), permisos en tiempo de ejecución (el guard niega editar `docs/` y aprobar), y CI
    (código no trivial sin CR aprobado previamente, o docs que no coinciden con lo aprobado, no se integran).
-4. **Replicable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
-   versiones fijadas y checksums SHA-256 verificados; todo lo del proyecto viaja en Git.
+4. **Descubrimiento con BMAD, ejecución con Gentle AI.** BMAD aporta sus talleres de producto y arquitectura;
+   agd elimina sus 12 skills de implementación (que competirían con ODD), envía su salida fuera de `docs/` y la
+   congela dentro del CR como evidencia. → [docs/bmad.md](docs/bmad.md)
+5. **Replicable y actualizable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
+   versiones fijadas y checksums SHA-256 verificados. `agd update` actualiza OpenCode, Gentle AI, Engram, BMAD y el
+   plugin de Langfuse de forma controlada, con rollback. → [docs/upgrade.md](docs/upgrade.md)
 
 ## Instalación (una vez por máquina)
 
@@ -117,12 +123,28 @@ agd models check
 ```
 
 `init` nunca sobrescribe tus archivos. Agrega `.engineering/` (política, baseline, CLI vendorizado),
-`docs/` (plantillas del baseline), `changes/`, `.opencode/` (plugin, agentes, skills), el gate de CI,
-`CODEOWNERS` y un bloque en `AGENTS.md`. Haz commit de todo menos `.engineering/local/`.
+`docs/` (plantillas del baseline), `changes/`, `.opencode/` (plugin, agentes, skills), BMAD (`_bmad/`,
+`.agents/skills/bmad-*`, salvo `--no-bmad`), el gate de CI, `CODEOWNERS` y un bloque en `AGENTS.md`, y registra
+el proyecto para `agd update --all-projects`. Haz commit de todo (lo local ya queda en `.gitignore`).
 
 Después abre `opencode`, cambia con **Tab** al agente `agd-architect` y pídele:
 *"Haz el bootstrap del baseline de ingeniería de este proyecto."* El flujo completo, con ejemplos, está en
 [docs/workflow.md](docs/workflow.md).
+
+## Mantener todo actualizado
+
+```bash
+agd update --check
+```
+
+```bash
+agd update --all-projects
+```
+
+Descubre las versiones estables nuevas, bloquea los saltos de versión mayor (salvo `--allow-major`), mueve OpenCode
+y su SDK juntos, fija los checksums de los releases, instala, ejecuta `gentle-ai sync`, actualiza BMAD y los archivos
+gestionados en cada proyecto y muestra `agd doctor`. Si algo sale mal: `agd update --rollback --all-projects`.
+Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --self --all-projects`.
 
 ## Comandos más usados
 
@@ -136,7 +158,9 @@ Después abre `opencode`, cambia con **Tab** al agente `agd-architect` y pídele
 | `agd verify` · `agd verify --diff origin/main` | CI / humano | Consistencia del baseline · gate de cambios del PR |
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
-| `agd upgrade` | humano | Actualizar archivos gestionados (respeta tus modificaciones) |
+| `agd bmad import CR-0001` | agente / humano | Congelar los documentos de BMAD dentro del CR como evidencia |
+| `agd update [--check] [--all-projects] [--rollback]` | **humano** | Actualizar las herramientas del stack y los proyectos |
+| `agd upgrade` | humano | Actualizar archivos gestionados de un proyecto (respeta tus modificaciones) |
 
 ## Qué está verificado y qué no
 
@@ -146,6 +170,8 @@ Verificado el 2026-11-05 en Linux con binarios reales (detalle en [docs/compatib
 - Con Gentle AI 4.3.1 real instalado, OpenCode 2.2.5 carga los 17 agentes de la política y cada uno resuelve el modelo de su rol, sin perder sus prompts.
 - Prueba de host automatizada (`tests/host/`) contra OpenCode 2.2.5 con un proveedor de modelo simulado: asignación de modelos, corrección de `subagent`, bloqueo en `enforce`, negación de escrituras normativas por edición y por shell, inyección de la política.
 - `gentle-ai sync` no modifica ningún archivo gestionado por agd.
+- BMAD 6.12.4 real instalado por `agd init`: quedan 17 skills de diseño, salida en `_bmad-output/`, registro de Gentle AI correcto.
+- `agd update` con versiones reales: Engram, OpenCode + SDK y BMAD hacia atrás y rollback, con `gentle-ai sync`.
 
 No verificado: llamadas a los modelos comerciales reales (los IDs de la política se validan en tu máquina con
 `agd models check`), macOS y Windows en ejecución real (el CI de este repo corre las pruebas unitarias en los tres
@@ -173,5 +199,6 @@ docs/             documentación
 - [docs/subscriptions.md](docs/subscriptions.md): Claude Pro + ChatGPT Plus + OpenCode Go.
 - [docs/architecture.md](docs/architecture.md): cómo encaja cada pieza y quién es dueño de cada archivo.
 - [docs/compatibility.md](docs/compatibility.md): matriz de compatibilidad y hallazgos.
-- [docs/upgrade.md](docs/upgrade.md): actualizar el stack y hacer rollback.
-- [docs/bmad.md](docs/bmad.md) y [docs/langfuse.md](docs/langfuse.md): componentes opcionales.
+- [docs/upgrade.md](docs/upgrade.md): `agd update`, rollback y sincronizar varias máquinas.
+- [docs/bmad.md](docs/bmad.md): BMAD para descubrimiento y diseño.
+- [docs/langfuse.md](docs/langfuse.md): trazas completas (opcional).

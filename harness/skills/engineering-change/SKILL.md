@@ -22,6 +22,9 @@ implementation. The baseline changes only after a human approves and promotes yo
      --affects FR-012,BR-004,ADR-0003 --introduces FR-020 --risk low|medium|high
    ```
 
+   For a large feature, discovery can use BMAD first (`bmad-prd` in update mode, `bmad-ux`,
+   `bmad-architecture`), then `node .engineering/agd/agd.mjs bmad import CR-XXXX` to attach the result.
+
 2. Fill every section of `changes/proposed/CR-XXXX-*/change.md`:
    request (quoted), preflight table, conflicts, proposal, alternatives with trade-offs,
    testable acceptance criteria, verification plan, implementation notes for ODD

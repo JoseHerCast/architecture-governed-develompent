@@ -20,10 +20,12 @@ pero no `docs/` ni nada humano-exclusivo. Las aprobaciones las haces tú, en Git
 ## 1. Bootstrap del baseline (una vez por proyecto)
 
 1. `agd init <dir>` y commit.
-2. En OpenCode, `agd-architect`: *"Haz el bootstrap del baseline de ingeniería. Es una plataforma SOC
-   que recibe alertas, las enriquece y abre incidentes; usamos LangGraph y puertos y adaptadores."*
-3. El agente carga la skill `engineering-bootstrap`, te hace preguntas por lotes, y crea
-   `changes/proposed/CR-0001-initial-engineering-baseline/` con borradores de `requirements.md`,
+2. **Descubrimiento con BMAD.** En OpenCode, Tab → `agd-analyst`: *"Usa bmad-product-brief y luego bmad-prd.
+   Es una plataforma SOC que recibe alertas, las enriquece y abre incidentes."* Después Tab → `agd-architect`:
+   *"Usa bmad-architecture; usamos LangGraph y puertos y adaptadores."* Todo queda en `_bmad-output/` (no normativo).
+3. `agd-architect`: *"Haz el bootstrap del baseline a partir de lo de BMAD."* Carga la skill `engineering-bootstrap`,
+   crea el CR, ejecuta `agd bmad import CR-0001` y convierte los documentos de BMAD en
+   borradores dentro de `changes/proposed/CR-0001-initial-engineering-baseline/`: `requirements.md`,
    `business-rules.md`, `non-functional.md`, `architecture.md`, `components.json` y los ADR.
    Para un código existente, primero hace ingeniería inversa y marca lo inferido como `proposed`.
 4. Pide una segunda opinión: Tab → `agd-reviewer`, *"Revisa CR-0001"*. Corrige con el arquitecto.

@@ -55,7 +55,7 @@ export const DEFAULT_GOVERNANCE = {
     ".claude/settings.json",
   ],
   // Non-authoritative sources: evidence only, never requirements.
-  historical_paths: ["odd/**", "changes/archived/**", ".atl/**"],
+  historical_paths: ["odd/**", "changes/archived/**", ".atl/**", "_bmad-output/**"],
   changes_dir: "changes",
   implementation_paths: ["src/**", "lib/**", "app/**", "apps/**", "packages/**", "services/**", "internal/**", "cmd/**"],
   change_control: {

@@ -9,6 +9,7 @@ con binarios reales descargados por el propio instalador.
 | SDK de plugins | 2.2.5 | npm `@opencode/plugin` (en el directorio de config de OpenCode) |
 | Gentle AI | 4.3.1 | release de GitHub, SHA-256 verificado (Windows: `go install` con tag fijo) |
 | Engram | 3.6.2 | release de GitHub, SHA-256 verificado |
+| BMAD Method | 6.12.4 | npm `bmad-method`, instalado por proyecto |
 | Node.js | ≥ 22 | prerrequisito |
 
 ## Matriz
@@ -25,7 +26,8 @@ con binarios reales descargados por el propio instalador.
 | Modelos comerciales reales (Sol, Terra, Luna, Opus, GLM…) | ⚠️ no verificado aquí | IDs de OpenAI y Anthropic presentes en el catálogo embebido de OpenCode 2.2.5; los de OpenCode Go se validan con `agd models check` |
 | Claude Pro vía `claude-agent` | ⚠️ con reserva | la integración existe y resuelve; ver [subscriptions.md](subscriptions.md) |
 | Langfuse plugin 0.7.0 | ⚠️ no verificado aquí | requiere Langfuse ≥ 4.59.0 ([langfuse.md](langfuse.md)) |
-| BMAD Method 6.12.4 | ⚠️ no verificado aquí | uso aislado recomendado ([bmad.md](bmad.md)) |
+| BMAD 6.12.4 en un proyecto gobernado | ✅ verificado | instalación no interactiva vía `agd init`, poda a 17 skills, salida en `_bmad-output/`, `AGENTS.md` intacto, registro de Gentle AI (17 + 3), actualización a 6.12.3 y rollback |
+| `agd update` | ✅ verificado | Engram 3.6.2 ⇄ 3.6.1, OpenCode + SDK 2.2.5 ⇄ 2.2.4 (con `gentle-ai sync`), BMAD 6.12.4 ⇄ 6.12.3, `--locked`, bloqueo de versión mayor |
 
 ## Hallazgos que condicionaron el diseño
 
@@ -57,6 +59,11 @@ Todos reproducidos contra OpenCode 2.2.5 salvo que se indique lo contrario.
 13. **Gentle AI no publica binario para Windows** → `go install …@v4.3.1` con Go ≥ 1.25.10.
 14. **En redes restringidas**, OpenCode intenta descargar el catálogo de `models.opencode.ai` al arrancar; la primera
     ejecución puede tardar o colgarse si ese host está bloqueado.
+15. **BMAD 6.12 instala skills en `.agents/skills`, OpenCode 2.2.5 las carga y Gentle AI las indexa**, incluidas las de
+    implementación (`bmad-build`, `bmad-agent-dev`…). → agd las elimina tras cada instalación o actualización.
+16. **BMAD guarda "project knowledge" en `docs/` por defecto**, que aquí es normativo. → se redirige a `_bmad-output/`.
+17. **No se puede sobrescribir un binario en ejecución en Linux** (`ETXTBSY`, p. ej. el servidor de Engram). → el instalador
+    reemplaza de forma atómica (renombrado).
 
 ## Política de versiones
 

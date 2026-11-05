@@ -1,58 +1,99 @@
-# Actualizar el stack y hacer rollback
+# Actualizar herramientas
 
-## Principio
+Todas las versiones viven en `stack.lock.json`. `agd update` las mueve de forma controlada: descubre versiones
+nuevas, descarga sus checksums, reescribe el lock (guardando el anterior), instala, ejecuta `gentle-ai sync`,
+refresca tus proyectos y muestra el estado final.
 
-`stack.lock.json` es la única fuente de verdad de versiones. Se cambia **un componente a la vez**, en una rama,
-y solo se promueve si pasan las pruebas.
+## Ver qué hay nuevo
 
-## Procedimiento
+```bash
+agd update --check
+```
 
-1. Rama de actualización en este repo:
+Consulta npm (`@opencode/cli`, `bmad-method`, plugin de Langfuse) y los tags de GitHub (Gentle AI, Engram) vía
+`git ls-remote`, sin la API de GitHub (que limita peticiones). Solo considera versiones estables.
 
-   ```bash
-   git checkout -b stack/gentle-ai-4.4.0
-   ```
+## Actualizar todo
 
-2. Edita el componente en `stack.lock.json`: `version` y, para releases de GitHub, los `sha256` de cada plataforma
-   tomados del `checksums.txt` publicado en el release. Sube `stack_version` y `verified_on`.
-3. Instala en un HOME aislado o en una máquina de prueba (no en tu entorno principal):
+```bash
+agd update --all-projects
+```
 
-   ```bash
-   HOME=/tmp/agd-try XDG_CONFIG_HOME=/tmp/agd-try/.config AGD_BIN_DIR=/tmp/agd-try/bin NPM_CONFIG_PREFIX=/tmp/agd-try/npm ./bootstrap/install.sh --setup-gentle-ai
-   ```
+Lo que hace, en orden:
 
-4. Verifica:
+1. Calcula la versión estable más reciente de cada componente. Un **cambio de versión mayor queda bloqueado**
+   (por ejemplo OpenCode 2 → 3 o Gentle AI 4 → 5) hasta que lo autorices con `--allow-major` después de revisar el
+   changelog y la compatibilidad.
+2. **OpenCode y su SDK de plugins se mueven juntos** (`@opencode/cli` y `@opencode/plugin` con la misma versión);
+   si el SDK aún no está publicado para esa versión, no se actualiza nada.
+3. Para Gentle AI y Engram descarga `checksums.txt` del release y fija el SHA-256 de cada plataforma; si una plataforma
+   que antes tenía binario deja de tenerlo, se detiene.
+4. Escribe `stack.lock.json` (sube `stack_version`) y guarda el anterior en `.stack.lock.previous.json`.
+5. Instala lo que cambió. Los binarios en ejecución (como el servidor de Engram) se reemplazan de forma atómica;
+   el proceso viejo sigue hasta que reinicies OpenCode.
+6. Si cambió Gentle AI o el SDK: `gentle-ai sync`, para que Gentle AI regenere sus agentes, skills y plugins
+   para las versiones nuevas.
+7. En cada proyecto registrado (`agd projects`): `agd upgrade` (archivos gestionados y CLI vendorizado con el lock nuevo),
+   actualización de BMAD a la versión fijada (con poda) y del plugin de Langfuse si lo tienes en `opencode.extra.json`.
+8. Muestra `agd doctor`.
 
-   ```bash
-   npm test
-   ```
+Al final: haz commit de `stack.lock.json` en el repo del harness y push. En las demás máquinas:
 
-   ```bash
-   npm run test:host
-   ```
+```bash
+agd update --self --all-projects
+```
 
-   ```bash
-   agd doctor --deep
-   ```
+(`--self` hace `git pull --ff-only` del harness e instala exactamente las versiones del lock compartido.)
+Y en cada proyecto, commit de los cambios que dejó `agd upgrade`.
 
-   Y en un proyecto gobernado de prueba: `agd models show` (¿siguen cargándose todos los agentes de la política?) y
-   `gentle-ai sync --dry-run` (¿qué tocaría?).
-5. Si una versión nueva de Gentle AI agrega o renombra agentes, actualiza el mapa `agents` de
-   `template/.engineering/models.json` (y en tus proyectos, su `models.json`).
-6. Commit, PR, merge. En cada máquina: `git pull && ./bootstrap/install.sh`.
-7. En cada proyecto: `agd upgrade` (respeta tus modificaciones) y commit.
+## Actualizar solo una pieza o fijar una versión
+
+```bash
+agd update gentle-ai
+```
+
+```bash
+agd update opencode --to 2.2.4
+```
+
+```bash
+agd update bmad-method --projects ~/code/soc-platform
+```
+
+Componentes: `opencode` (arrastra `opencode-plugin-sdk`), `gentle-ai`, `engram`, `bmad-method`, `langfuse-plugin`.
+Opciones útiles: `--no-install` (solo reescribe el lock), `--no-sync` (sin `gentle-ai sync`), `--dry-run`.
 
 ## Rollback
 
-- **Stack:** `git revert` del commit de `stack.lock.json` y vuelve a ejecutar `./bootstrap/install.sh`; reinstala
-  exactamente las versiones anteriores (las releases verifican checksum).
-- **Gentle AI:** tiene su propio mecanismo de snapshots y rollback (`docs/rollback.md` en su repo).
-- **Archivos de un proyecto:** haz checkout de la versión anterior de este repo (`git checkout v<anterior>`) y
-  ejecuta `agd upgrade <proyecto> --force`, o simplemente revierte el commit del upgrade en el proyecto.
+```bash
+agd update --rollback --all-projects
+```
+
+Restaura el lock anterior y reinstala esas versiones (también en los proyectos). Ejecutarlo dos veces vuelve a aplicar
+la actualización. Para ir más atrás, usa Git sobre `stack.lock.json` y `agd install`. Gentle AI además guarda sus propios
+snapshots (ver `docs/rollback.md` en su repositorio).
+
+## Antes de compartir un lock nuevo con tu equipo
+
+```bash
+npm test
+```
+
+```bash
+npm run test:host
+```
+
+Y en un proyecto real: `agd models show` (¿siguen cargándose todos los agentes de la política?). Si una versión nueva de
+Gentle AI agrega o renombra agentes, actualiza el mapa `agents` de `.engineering/models.json`; `agd doctor --deep` avisa
+cuando la política nombra agentes que OpenCode ya no carga.
+
+## Verificado (2026-11-05, Linux, binarios reales)
+
+Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con
+`gentle-ai sync`; BMAD 6.12.4 → 6.12.3 → rollback en un proyecto; bloqueo de versión mayor; `update --check` contra npm y GitHub.
 
 ## Qué no hacer
 
-- No uses `latest` ni rangos de versión.
-- No ejecutes `engram setup opencode` si `gentle-ai install` ya lo configuró; úsalo solo si `gentle-ai doctor` reporta
-  que falta la integración.
-- No instales a la vez `opencode-ai` (V1) y `@opencode/cli` (V2) de forma global.
+- No uses los auto-actualizadores de cada herramienta (`opencode upgrade`, etc.): romperían el lock y la reproducibilidad.
+- No instales a la vez `opencode-ai` (V1) y `@opencode/cli` (V2) globalmente.
+- No ejecutes `engram setup opencode` si `gentle-ai install` ya lo configuró.

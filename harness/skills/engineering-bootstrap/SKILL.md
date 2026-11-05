@@ -13,9 +13,27 @@ description: >
 The baseline is written once with engineering rigor, approved by a human and then treated as
 the source of truth. Use the strongest reasoning model available (role `architecture`).
 
-## 1. Elicit before writing
+## 1. Discover before writing (BMAD)
 
-Ask the user (batch the questions, max ~10, then iterate):
+If BMAD is installed (`_bmad/` exists), run discovery with its skills instead of improvising:
+
+| Step | BMAD skill | Typical agent |
+|---|---|---|
+| Frame the problem | `bmad-forge-idea` / `bmad-brainstorming` / `bmad-deep-recon` | agd-analyst |
+| Product brief | `bmad-product-brief` (or `bmad-prfaq`) | agd-analyst |
+| Requirements | `bmad-prd` (create, then validate) | agd-analyst |
+| UX (if there is a UI) | `bmad-ux` | agd-analyst |
+| Architecture | `bmad-architecture` | agd-architect |
+| Challenge it | `bmad-review` / `bmad-party-mode` / `bmad-advanced-elicitation` | either |
+
+BMAD writes to `_bmad-output/` (not normative). When the documents are good enough:
+
+```bash
+node .engineering/agd/agd.mjs change new "Initial engineering baseline" --type structural
+node .engineering/agd/agd.mjs bmad import CR-XXXX
+```
+
+Without BMAD, elicit directly. Ask the user (batch the questions, max ~10, then iterate):
 - Problem, users, goals, explicit non-goals.
 - Core domain concepts and their lifecycle; invariants that must never break.
 - Business rules: who may do what, when, with which limits; regulatory constraints.
@@ -28,8 +46,11 @@ inferences as decisions.
 
 ## 2. Draft the baseline inside a change request
 
+Convert the BMAD documents (now frozen under `changes/proposed/CR-XXXX-*/inputs/bmad/`) into the
+baseline format. BMAD documents are input; the drafts are what gets approved.
+
 ```bash
-node .engineering/agd/agd.mjs change new "Initial engineering baseline" --type structural
+node .engineering/agd/agd.mjs change new "Initial engineering baseline" --type structural   # if not created yet
 node .engineering/agd/agd.mjs change draft CR-XXXX docs/product/requirements.md
 node .engineering/agd/agd.mjs change draft CR-XXXX docs/product/business-rules.md
 node .engineering/agd/agd.mjs change draft CR-XXXX docs/product/non-functional.md

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // agd — Architecture-Governed Development for OpenCode + Gentle AI + Engram.
 // Zero dependencies; Node >= 22. Vendored into projects at .engineering/agd/.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PATHS, loadBaseline, loadGovernance, loadModels } from "./lib/config.mjs";
@@ -21,17 +22,23 @@ import {
   startChange,
   stopChange,
 } from "./lib/changes.mjs";
+import { bmadStatus, importBmad, installBmad, pruneBmad, bmadConfig } from "./lib/bmad.mjs";
 import { renderContext, renderPreflight } from "./lib/context.mjs";
 import { userName } from "./lib/git.mjs";
 import { formatModelRef } from "./lib/policy.mjs";
 import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
-import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall } from "./lib/stack.mjs";
+import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
+import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, which } from "./lib/stack.mjs";
+import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
 import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot } from "./lib/util.mjs";
 import { verifyDiff, verifyProject } from "./lib/verify.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BOOLEAN_FLAGS = new Set(["json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes"]);
+const BOOLEAN_FLAGS = new Set([
+  "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
+  "check", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
+]);
 
 export function parseArgs(argv) {
   const positionals = [];
@@ -67,6 +74,11 @@ Machine setup (run from the harness clone):
   doctor  [--deep]                       Versions vs stack.lock.json, SDK, PATH, project config
   init    <dir> [--name N] [--owner @u]  Add governance to a project (never overwrites your files)
   upgrade [dir] [--force]                Refresh managed files (skips files you modified)
+  update  --check                        Show newer versions of OpenCode, Gentle AI, Engram, BMAD, Langfuse plugin
+  update  [components] [--to X.Y.Z] [--allow-major] [--all-projects | --projects a,b] [--self]
+                                         Pin new versions (with checksums), install them, gentle-ai sync,
+                                         refresh projects. --rollback restores the previous lock.
+  projects [add <dir>]                   Governed projects registered on this machine
 
 Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mjs ...):
   status                                 Baseline, active change, open change requests, routing mode
@@ -86,6 +98,11 @@ Change requests:
   change promote <CR> [--by NAME]        (human only) drafts → baseline, version bump
   change start <CR> | stop               (human only) mark the change being implemented
   change close <CR> [--status implemented|withdrawn] (human only)
+
+BMAD (discovery & design skills, implementation skills removed):
+  bmad install [--force] [--dry-run]     Install/update the pinned BMAD into this project
+  bmad status | prune
+  bmad import <CR> [--from _bmad-output] Freeze BMAD artifacts into a change request (inputs/bmad/)
 
 Models:
   models check [--json]                  Are the policy's models reachable in this OpenCode?
@@ -194,7 +211,33 @@ async function main(argv) {
       if (!target) throw new AgdError("Usage: agd init <project-dir> [--name N] [--owner @user]");
       const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force) });
       printActions(actions);
-      out(`\n✓ ${root} is now architecture-governed.\nNext:\n  cd ${root}\n  gentle-ai skill-registry refresh      # let Gentle AI index the engineering skills\n  opencode                               # Tab → agd-architect, ask it to bootstrap the baseline`);
+      registerProject(root);
+      const gov = loadGovernance(root);
+      if (!flags["no-bmad"] && bmadConfig(gov).enabled) {
+        out(`\nInstalling BMAD (discovery & design skills) …`);
+        try {
+          const r = installBmad(root, gov, { version: loadStack(stackFile()).components["bmad-method"].version, log: out });
+          out(`✓ BMAD ${r.version}: ${r.removed.filter((p) => !p.endsWith(".md")).length} implementation-phase skill(s) removed so Gentle AI keeps execution`);
+        } catch (error) {
+          out(`⚠ BMAD was not installed (${error.message.split("\n")[0]}). Retry later with: agd bmad install`);
+        }
+      }
+      if (which("gentle-ai")) spawnSync("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore", shell: process.platform === "win32" });
+      out(`\n✓ ${root} is now architecture-governed (registered for "agd update --all-projects").\nNext:\n  cd ${root} && git add -A && git commit -m "Adopt architecture-governed development"\n  opencode                               # Tab → agd-architect, ask it to bootstrap the baseline`);
+      return;
+    }
+    case "update":
+      return updateCommand(positionals.slice(1), flags);
+    case "projects": {
+      if (sub === "add") {
+        const root = requireProjectRoot(rest[0] ?? process.cwd());
+        registerProject(root);
+        out(`✓ registered ${root}`);
+        return;
+      }
+      const live = new Set(liveProjects());
+      out(`Registry: ${registryFile()}`);
+      for (const p of listProjects()) out(`  ${live.has(p) ? "✓" : "✗ (missing)"} ${p}`);
       return;
     }
     case "upgrade": {
@@ -265,6 +308,8 @@ async function main(argv) {
     }
     case "change":
       return changeCommand(root, gov, sub, rest, flags);
+    case "bmad":
+      return bmadCommand(root, gov, sub, rest, flags);
     case "models": {
       if (sub === "show") {
         const models = loadModels(root);
@@ -302,6 +347,141 @@ async function main(argv) {
     }
     default:
       throw new AgdError(`Unknown command "${cmd}". Run "agd help".`);
+  }
+}
+
+function bmadCommand(root, gov, sub, rest, flags) {
+  switch (sub) {
+    case "install": {
+      const version = loadStack(stackFile()).components["bmad-method"].version;
+      const r = installBmad(root, gov, { version, force: Boolean(flags.force), dryRun: Boolean(flags["dry-run"]), log: out });
+      out(`✓ BMAD ${r.version} (${r.action})${r.removed.length ? `; removed: ${r.removed.join(", ")}` : ""}`);
+      if (!flags["dry-run"] && which("gentle-ai")) spawnSync("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore", shell: process.platform === "win32" });
+      return;
+    }
+    case "prune": {
+      const removed = pruneBmad(root, gov);
+      out(removed.length ? `✓ removed ${removed.join(", ")}` : "✓ nothing to prune");
+      return;
+    }
+    case "import": {
+      const r = importBmad(root, gov, rest[0], { from: flags.from });
+      out(`✓ ${r.files.length} BMAD artifact(s) frozen into ${r.dest}\n  Convert them into baseline drafts with the engineering-bootstrap / engineering-change skill.`);
+      return;
+    }
+    case "status":
+    case undefined: {
+      const st = bmadStatus(root);
+      const pinned = loadStack(stackFile()).components["bmad-method"].version;
+      if (!st.installed) return out(`BMAD not installed (pinned ${pinned}). Run: agd bmad install`);
+      out(`BMAD ${st.version}${st.version === pinned ? "" : ` (pinned ${pinned}: run agd bmad install)`} · ${st.skills.length} skill(s):`);
+      for (const s of st.skills) out(`  ${s}`);
+      return;
+    }
+    default:
+      throw new AgdError(`Unknown bmad subcommand "${sub}"`);
+  }
+}
+
+function sh(cmd, args, cwd) {
+  return spawnSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" }).status === 0;
+}
+
+const INSTALLABLE = new Set(["opencode", "opencode-plugin-sdk", "engram", "gentle-ai"]);
+
+function updateCommand(components, flags) {
+  const h = harnessRoot();
+  if (!h) throw new AgdError("Run updates from the harness clone (bin/agd), where stack.lock.json lives.");
+  const file = path.join(h, "stack.lock.json");
+
+  if (flags.self) {
+    out(`→ updating the harness: git -C ${h} pull --ff-only`);
+    if (!sh("git", ["-C", h, "pull", "--ff-only"])) throw new AgdError("git pull failed; resolve it and re-run");
+    // Re-run with the freshly pulled code and install exactly the shared lock (no version discovery).
+    const args = [...process.argv.slice(2).filter((a) => a !== "--self"), "--locked"];
+    const r = spawnSync(process.execPath, [path.join(h, "tools/agd/agd.mjs"), ...args], { stdio: "inherit" });
+    process.exitCode = r.status ?? 1;
+    return;
+  }
+
+  const stack = loadStack(file);
+  let changed = [];
+  if (flags.locked) {
+    out(`Installing the shared lock ${stack.stack_version} (no version discovery)`);
+    changed = [...UPDATABLE, "opencode-plugin-sdk"];
+  } else if (flags.rollback) {
+    const previous = rollbackLock(file);
+    out(`✓ stack.lock.json restored to ${previous.stack_version}`);
+    changed = UPDATABLE.flatMap((n) => (n === "opencode" ? [n, "opencode-plugin-sdk"] : [n])).filter((n) => previous.components[n]?.version !== stack.components[n]?.version);
+  } else {
+    const plan = planUpdate(stack, { components, to: flags.to, allowMajor: Boolean(flags["allow-major"]) });
+    out(`Stack ${stack.stack_version}:`);
+    for (const c of plan.changes) {
+      const state = c.upToDate ? "up to date" : c.blocked ? `BLOCKED — ${c.reason}` : `${c.from} → ${c.to}${c.major ? " (major)" : ""}${c.downgrade ? " (downgrade)" : ""}${c.follows ? ` (with ${c.follows})` : ""}`;
+      out(`  ${c.upToDate ? "✓" : c.blocked ? "✗" : "↑"} ${c.name.padEnd(20)} ${c.upToDate ? c.from : ""} ${state}`);
+    }
+    const pending = plan.changes.filter((c) => !c.upToDate && !c.blocked && c.to);
+    if (flags.check || flags["dry-run"]) {
+      if (pending.length) out(`\nApply with: agd update ${components.join(" ")}`.trimEnd());
+      return;
+    }
+    if (!pending.length) out("\nNothing to update.");
+    else {
+      const { next, applied } = applyPlan(stack, plan);
+      writeLock(file, next);
+      changed = applied.map((c) => c.name);
+      out(`\n✓ stack.lock.json → ${next.stack_version} (previous lock kept for "agd update --rollback")`);
+    }
+  }
+
+  const nextStack = loadStack(file);
+  const toInstall = changed.filter((n) => INSTALLABLE.has(n));
+  if (toInstall.length && !flags["no-install"]) {
+    const plan = planInstall(nextStack, { components: toInstall });
+    for (const p of plan.problems) out(`✗ ${p}`);
+    if (plan.problems.length && !flags.force) throw new AgdError("Fix the problems above (lock already updated; re-run `agd update` or `agd install`).");
+    let executed;
+    try {
+      executed = executeInstall(plan, { log: out });
+    } catch (error) {
+      throw new AgdError(`${error.message}\nstack.lock.json is already updated. Finish with "agd install", or undo with "agd update --rollback".`);
+    }
+    if ((executed.includes("gentle-ai") || executed.includes("opencode-plugin-sdk")) && which("gentle-ai") && !flags["no-sync"]) {
+      out("→ gentle-ai sync (refresh Gentle AI's managed agents, skills and plugins for the new versions)");
+      if (!sh("gentle-ai", ["sync"])) out("⚠ gentle-ai sync failed: run `gentle-ai doctor`");
+    }
+  }
+
+  const projects = flags["all-projects"] ? liveProjects() : list(flags.projects).map((p) => path.resolve(p));
+  for (const p of projects) {
+    out(`\n→ project ${p}`);
+    const { actions } = upgradeProject(p, { force: Boolean(flags.force) });
+    printActions(actions.length ? actions : [{ kind: "ok", path: "managed files up to date" }]);
+    const gov = loadGovernance(p);
+    const st = bmadStatus(p);
+    const pinnedBmad = nextStack.components["bmad-method"].version;
+    if (bmadConfig(gov).enabled && st.installed && st.version !== pinnedBmad) {
+      const r = installBmad(p, gov, { version: pinnedBmad, log: out });
+      out(`✓ BMAD ${r.version} (${r.action})`);
+    }
+    const extra = path.join(p, PATHS.extra);
+    const lf = nextStack.components["langfuse-plugin"];
+    if (existsSync(extra)) {
+      const text = readFileSync(extra, "utf8");
+      const updated = text.replace(new RegExp(`${lf.package.replace(/[/@.]/g, "\\$&")}@\\d+\\.\\d+\\.\\d+`, "g"), `${lf.package}@${lf.version}`);
+      if (updated !== text) {
+        writeFileSync(extra, updated);
+        configureProject(p);
+        out(`✓ ${lf.package} pinned to ${lf.version} in ${PATHS.extra}`);
+      }
+    }
+  }
+  if (!projects.length && changed.length) out(`\nProjects were not touched. Refresh them with: agd update --all-projects (registered: ${liveProjects().length})`);
+
+  if (changed.length || projects.length) {
+    out("\nHealth after update:");
+    for (const c of doctorStack(nextStack)) out(`  ${{ pass: "✓", warn: "⚠", fail: "✗" }[c.status]} ${c.name.padEnd(20)} ${c.message}`);
+    if (!flags.locked) out(`\nCommit stack.lock.json in ${h} and push. Other machines then run: agd update --self --all-projects`);
   }
 }
 
@@ -396,6 +576,11 @@ const norm = (p) => {
 };
 const isMain = Boolean(process.argv[1]) && norm(process.argv[1]) === norm(fileURLToPath(import.meta.url));
 if (isMain) {
+  // `agd … | head` closes the pipe early: exit quietly instead of crashing.
+  process.stdout.on("error", (error) => {
+    if (error.code === "EPIPE") process.exit(process.exitCode ?? 0);
+    throw error;
+  });
   main(process.argv.slice(2)).catch((error) => {
     if (error instanceof AgdError) {
       process.stderr.write(`agd: ${error.message}\n`);

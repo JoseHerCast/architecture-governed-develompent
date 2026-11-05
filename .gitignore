@@ -2,3 +2,4 @@ node_modules/
 .engineering/local/
 *.log
 .DS_Store
+.stack.lock.previous.json

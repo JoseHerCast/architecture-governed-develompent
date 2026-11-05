@@ -133,6 +133,14 @@ const READ_ONLY_COMMANDS = new Set([
 const GIT_READ = new Set(["diff", "log", "show", "status", "blame", "ls-files", "grep", "rev-parse", "describe", "shortlog", "cat-file"]);
 const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "models", "doctor", "help", "--help", "version", "list"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase"]);
+const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
+
+function agentMayRun(args) {
+  if (AGD_AGENT_SUBCOMMANDS.has(args[0])) return true;
+  if (args[0] === "change") return AGD_AGENT_CHANGE_SUBCOMMANDS.has(args[1]);
+  if (args[0] === "bmad") return AGD_AGENT_BMAD_SUBCOMMANDS.has(args[1] ?? "status");
+  return false;
+}
 
 function tokenize(segment) {
   return (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((t) => t.replace(/^["']|["']$/g, ""));
@@ -168,10 +176,7 @@ function segmentIsReadOnly(segment) {
   }
   if (cmd === "find") return !tokens.some((t) => ["-delete", "-exec", "-execdir", "-ok", "-fprint"].includes(t));
   const agd = agdArgs(tokens);
-  if (agd) {
-    if (AGD_AGENT_SUBCOMMANDS.has(agd[0])) return true;
-    return agd[0] === "change" && AGD_AGENT_CHANGE_SUBCOMMANDS.has(agd[1]);
-  }
+  if (agd) return agentMayRun(agd);
   return READ_ONLY_COMMANDS.has(cmd);
 }
 
@@ -207,11 +212,10 @@ export function evaluateShell(gov, command, _ctx = {}) {
   for (const segment of splitShell(command)) {
     const args = agdArgs(tokenize(segment));
     if (args) {
-      const allowed = AGD_AGENT_SUBCOMMANDS.has(args[0]) || (args[0] === "change" && AGD_AGENT_CHANGE_SUBCOMMANDS.has(args[1]));
-      if (!allowed) {
+      if (!agentMayRun(args)) {
         return DENY(
           "AGD_HUMAN_COMMAND",
-          `AGD: "agd ${args.slice(0, 2).join(" ")}" is a human-only command (approval, promotion, baseline). Ask the user to run it.`,
+          `AGD: "agd ${args.slice(0, 2).join(" ")}" is a human-only command (approvals, promotion, installs, updates). Ask the user to run it.`,
         );
       }
     }

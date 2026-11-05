@@ -1,7 +1,7 @@
 // Reproducible installation and diagnosis of the pinned stack (stack.lock.json).
 // One implementation for Linux, macOS and Windows; bootstrap scripts only ensure Node exists.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AgdError, compareSemver, ensureDir, fileSha256, parseJsonc } from "./util.mjs";
@@ -127,6 +127,11 @@ export function planInstall(stack, { components, binDir = defaultBinDir(), setup
         if (v1.ok && /opencode-ai@/.test(v1.stdout)) problems.push('OpenCode V1 ("opencode-ai") is installed globally and also provides "opencode". Remove it: npm uninstall -g opencode-ai');
       }
     } else if (c.kind === "npm-opencode-config") {
+      const current = which("opencode") ? installedPackageVersion(opencodeConfigDir(), c.package) : null;
+      if (current === c.version) {
+        steps.push({ name, action: "ok", detail: `${c.package}@${current}` });
+        continue;
+      }
       steps.push({ name, action: "npm-config", detail: `npm install --save-exact ${c.package}@${c.version} (in the OpenCode config directory)`, component: c });
     } else if (c.kind === "github-release") {
       const p = probe(c);
@@ -155,7 +160,9 @@ export function planInstall(stack, { components, binDir = defaultBinDir(), setup
           binDir,
         });
       }
-    } else if (c.kind === "npx-optional" || c.kind === "opencode-plugin-optional") {
+    } else if (c.kind === "npx-project") {
+      steps.push({ name, action: "info", detail: `${c.package}@${c.version} is installed per project (agd init / agd bmad install)` });
+    } else if (c.kind === "opencode-plugin-optional") {
       steps.push({ name, action: "info", detail: `optional: ${c.package}@${c.version} — see docs` });
     }
   }
@@ -171,6 +178,27 @@ export function planInstall(stack, { components, binDir = defaultBinDir(), setup
 // ---------------------------------------------------------------------------
 // Execution
 // ---------------------------------------------------------------------------
+
+/**
+ * Replace an executable that may be running (e.g. the Engram MCP server).
+ * POSIX: write next to it and rename over it; the running process keeps the old inode.
+ * Windows: a running .exe cannot be overwritten but can be renamed aside.
+ */
+export function replaceBinary(src, dest) {
+  const staged = `${dest}.agd-new`;
+  copyFileSync(src, staged);
+  if (!IS_WIN) chmodSync(staged, 0o755);
+  if (IS_WIN && existsSync(dest)) {
+    const aside = `${dest}.old-${Date.now()}`;
+    renameSync(dest, aside);
+    try {
+      rmSync(aside, { force: true });
+    } catch {
+      // still running: removed on a later install
+    }
+  }
+  renameSync(staged, dest);
+}
 
 function installRelease(step, log) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "agd-"));
@@ -190,9 +218,9 @@ function installRelease(step, log) {
     if (!found) throw new AgdError(`${exe} not found inside ${archive}`);
     ensureDir(step.binDir);
     const dest = path.join(step.binDir, exe);
-    copyFileSync(found, dest);
-    if (!IS_WIN) chmodSync(dest, 0o755);
+    replaceBinary(found, dest);
     log(`  installed ${dest}`);
+    if (step.component.command === "engram") log("  note: a running `engram serve` keeps the old version until it restarts (restart OpenCode or the Engram server)");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -215,7 +243,9 @@ function installSdk(step, log) {
   if (!r.ok) throw new AgdError(`npm install failed in ${dir}`);
 }
 
+/** Run the plan. Returns the names of the steps that actually changed something. */
 export function executeInstall(plan, { dryRun = false, log = console.log } = {}) {
+  const executed = [];
   for (const step of plan.steps) {
     const label = `${step.name}: ${step.detail}`;
     if (step.action === "ok" || step.action === "info") {
@@ -245,7 +275,9 @@ export function executeInstall(plan, { dryRun = false, log = console.log } = {})
       const r = run("gentle-ai", args, { capture: false });
       if (!r.ok) throw new AgdError("gentle-ai install failed (see its output; `gentle-ai doctor` helps)");
     }
+    executed.push(step.name);
   }
+  return executed;
 }
 
 // ---------------------------------------------------------------------------

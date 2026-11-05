@@ -66,10 +66,10 @@
       "setup_args": ["install", "--agent", "opencode", "--preset", "full-gentleman"]
     },
     "bmad-method": {
-      "kind": "npx-optional",
+      "kind": "npx-project",
       "package": "bmad-method",
       "version": "6.12.4",
-      "why": "Optional, isolated discovery workshops. Not installed into the OpenCode runtime (see docs/bmad.md)."
+      "why": "Discovery and design skills (brief, PRD, UX, architecture). Installed per project by agd, pruned of implementation-phase skills so Gentle AI keeps ODD execution (see docs/bmad.md)."
     },
     "langfuse-plugin": {
       "kind": "opencode-plugin-optional",
