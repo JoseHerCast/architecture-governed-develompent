@@ -146,6 +146,7 @@
   },
 
   "agents": {
+    "agd": "orchestration",
     "agd-architect": "architecture",
     "agd-analyst": "requirements",
     "agd-reviewer": "design-review",

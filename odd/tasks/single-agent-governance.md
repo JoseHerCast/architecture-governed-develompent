@@ -47,7 +47,7 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
   - approve takes only the files recorded for that CR and closes the window
   - role by agent name kept only as backwards compatibility
   - checks: unit tests (policy, plugin), host test for a docs edit inside/outside the window
-- [ ] T3 Single `agd` agent
+- [x] T3 Single `agd` agent
   - ship a primary `agd` agent, set as `default_agent` in the generated `opencode.jsonc`
   - skill flow: preflight → classify → if design needed: create CR, explain why, ask the user to run
     `!agd change design CR-X` → design in the same chat with BMAD skills → ask for `!agd change approve` →
@@ -76,7 +76,7 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
 |---|---|---|---|
 | T1 | delegated writer (2+ non-trivial files) | done | RED: 10 new tests in ledger.test.mjs failed; GREEN: npm test 85/85 (parent re-ran). Seeding: lazy at next acceptance for baselines without `ids`; CR_EMPTY also applies to promote. |
 | T2 | delegated writer | done | RED: design-window/policy/plugin tests failed; GREEN: npm test 94/94 three times (parent), 55 s. Window state in `.engineering/local/design-window.json` (human-only). Follow-ups: shell writes inside a window are allowed but not recorded; ID ledger diffs the whole index, so IDs can be attributed to another CR approved while a window is open; host test for the window flow pending. T1 RDD assess: medium, under_budget. |
-| T3 | delegated writer | pending | |
+| T3 | delegated writer | done | RED: 3 scaffold tests failed; GREEN: npm test 97/97 (parent re-ran). `default_agent` confirmed in the installed OpenCode V2 schema, not tested in a live OpenCode. `agd` needs a native `docs/**` allow (the guard cannot override a native deny), so only agents with that allow can edit inside a window; Gentle AI subagents cannot. Follow-ups: model switch on window open; `agd` mapping for projects with an existing models.json; host test. Delivery: user asked to continue without stopping, so the branch stays one unit (> 400 lines); the chain decision is deferred to the user. |
 | T4 | inline or delegated | pending | |
 | T5 | inline | pending | |
 

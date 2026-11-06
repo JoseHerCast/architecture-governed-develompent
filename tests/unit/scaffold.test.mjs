@@ -7,6 +7,7 @@ import { parseJsonc } from "../../tools/agd/lib/util.mjs";
 import { configureProject, initProject, upgradeProject, upsertRegion } from "../../tools/agd/lib/scaffold.mjs";
 import { verifyProject } from "../../tools/agd/lib/verify.mjs";
 import { loadGovernance } from "../../tools/agd/lib/config.mjs";
+import { evaluateEdit } from "../../tools/agd/lib/policy.mjs";
 
 const tmp = () => path.join(mkdtempSync(path.join(os.tmpdir(), "agd-scaffold-")), "p");
 
@@ -78,4 +79,37 @@ test("agd init refuses to govern the harness clone itself unless --in-harness", 
   const { initProject: init } = await import("../../tools/agd/lib/scaffold.mjs");
   assert.throws(() => init(path.resolve("."), { name: "x" }), /harness clone/);
   assert.throws(() => init(path.resolve("tests"), { name: "x" }), /harness clone/);
+});
+
+test("the single agd agent is installed and is OpenCode's default agent", () => {
+  const root = tmp();
+  initProject(root, {});
+  const cfg = parseJsonc(readFileSync(path.join(root, ".opencode/opencode.jsonc"), "utf8"));
+  assert.equal(cfg.default_agent, "agd");
+  const agent = readFileSync(path.join(root, ".opencode/agents/agd.md"), "utf8");
+  assert.match(agent, /^---\n[\s\S]*mode: primary[\s\S]*\n---\n/);
+  assert.match(agent, /!agd change design CR-/, "asks the user to open the design window");
+  assert.match(agent, /!agd change approve CR-/, "asks the user to approve");
+  // OpenCode's native deny on docs/** wins before the guard runs, so agd carries the native allow and the guard
+  // opens the baseline to it only while a design window is open.
+  assert.match(agent, /resource: "docs\/\*\*"\n    effect: allow/);
+  const gov = loadGovernance(root);
+  assert.equal(evaluateEdit(gov, "docs/product/business-rules.md", { agent: "agd" }).code, "AGD_NORMATIVE");
+  assert.equal(evaluateEdit(gov, "docs/product/business-rules.md", { agent: "agd", designWindow: { cr: "CR-0001", files: [] } }).effect, null);
+  const models = JSON.parse(readFileSync(path.join(root, ".engineering/models.json"), "utf8"));
+  assert.equal(models.agents.agd, "orchestration");
+});
+
+test("Claude Code settings deny agents the human-only design window command", () => {
+  const root = tmp();
+  initProject(root, {});
+  const claude = JSON.parse(readFileSync(path.join(root, ".claude/settings.json"), "utf8"));
+  assert.ok(claude.permissions.deny.includes("Bash(node .engineering/agd/agd.mjs change design:*)"));
+});
+
+test("the AGENTS.md block tells agents to ask for a design window instead of switching agents", async () => {
+  const { agentsBlock } = await import("../../tools/agd/lib/scaffold.mjs");
+  const block = agentsBlock();
+  assert.match(block, /!agd change design CR-/);
+  assert.doesNotMatch(block, /hand over to a design agent/);
 });

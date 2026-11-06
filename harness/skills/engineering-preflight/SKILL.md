@@ -40,11 +40,12 @@ anyone plans or writes code. Spend tokens on the relevant items only.
    | question | No change requested | Answer with citations |
    | patch | Code is wrong w.r.t. the accepted baseline, small and local | Implement via ODD, cite the IDs |
    | authorized | An approved change request covers it | Implement via ODD with `Change-Request: CR-XXXX` |
-   | design needed | New/changed behavior, rule, story, UX, API, data, boundary or ADR; or the work cannot be done without deviating from the architecture | `engineering-change` skill, then **stop** and hand over to `agd-analyst` / `agd-architect` |
+   | design needed | New/changed behavior, rule, story, UX, API, data, boundary or ADR; or the work cannot be done without deviating from the architecture | `engineering-change` skill, then **stop** and ask the user to open a design window (`!agd change design CR-XXXX`) |
    | conflict | The request contradicts an accepted BR, ADR, story or contract | Report it, open a CR, **stop** |
 
-   When unsure between patch and design needed, choose design needed. Implementation agents never
-   edit `docs/`; design agents may, inside a change request.
+   When unsure between patch and design needed, choose design needed. `docs/` changes only inside a
+   change request: while the user keeps its design window open, or through the optional design agents
+   (`agd-analyst`, `agd-architect`). Never open the window yourself.
 
 ## Output (always produce this block)
 
