@@ -9,6 +9,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline, loadGovernance } from "./config.mjs";
+import { buildIndex } from "./docs.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
@@ -252,14 +253,69 @@ function hashes(root, files) {
   return Object.fromEntries(files.map((f) => [f, existsSync(path.join(root, f)) ? fileSha256(path.join(root, f)) : null]));
 }
 
-/** Record a new accepted baseline version for a change request. Returns { version, previous } for rollback. */
-function acceptBaseline(root, cr, by, files) {
+const sorted = (xs) => [...xs].sort();
+
+/**
+ * Diff the docs index against the ID registry (`ids` in baseline.json) for the acceptance of `cr`, enforce
+ * the integrity rules of an approval, and return { ids, entry, warnings }: the next registry and the
+ * `ids` field of the new history entry. Throws (nothing written) when the approval is not sound.
+ *
+ * Seeding: a baseline that was never accepted has an empty registry, so its first acceptance defines every
+ * ID. An accepted baseline without `ids` (written by an older agd) is seeded lazily at its next acceptance:
+ * the pre-approval state is only known for the files this CR did not change, so IDs found there are known
+ * to pre-exist (they still count for ID_REUSED). Only the IDs the CR lists in `introduces` are attributed to
+ * it; every other ID is registered with `cr: null` (defined before the registry existed), and the
+ * removed/changed checks start with the next acceptance. The history entry is marked `seeded: true`.
+ */
+function ledgerFor(root, gov, baseline, cr, files, version) {
+  const current = new Map([...buildIndex(root, gov).items.values()].map((i) => [i.id, i]));
+  const introduces = [cr.meta.introduces ?? []].flat();
+  const affects = new Set([cr.meta.affects ?? []].flat());
+  const seeded = !baseline.ids && baseline.status === "accepted";
+  const changedFiles = new Set(files);
+  const registry = seeded
+    ? Object.fromEntries([...current.values()].filter((i) => !changedFiles.has(i.file)).map((i) => [i.id, { title: i.title, status: i.status, cr: null, version: baseline.version }]))
+    : (baseline.ids ?? {});
+
+  const added = seeded ? introduces.filter((id) => current.has(id) && !registry[id]) : [...current.keys()].filter((id) => !registry[id]);
+  const removed = seeded ? [] : Object.keys(registry).filter((id) => !current.has(id));
+  const changed = Object.keys(registry).filter((id) => current.has(id) && (current.get(id).title !== registry[id].title || current.get(id).status !== registry[id].status));
+
+  const problems = [];
+  if (!files.length && !added.length && !changed.length && !removed.length) {
+    problems.push(["CR_EMPTY", `${cr.id} changes no baseline file and no ID; a change request must carry a design change`]);
+  }
+  for (const id of introduces.filter((x) => !current.has(x))) problems.push(["INTRODUCED_MISSING", `${id} is listed in "introduces" but is not defined in the baseline`]);
+  for (const id of introduces.filter((x) => registry[x])) {
+    problems.push(["ID_REUSED", `${id} is listed in "introduces" but was already defined${registry[id].cr ? ` by ${registry[id].cr}` : ""} (v${registry[id].version}); use a new ID`]);
+  }
+  for (const id of removed) problems.push(["ID_REMOVED", `${id} was removed from the baseline; mark it superseded or deprecated instead of deleting it`]);
+  for (const id of changed.filter((x) => current.get(x).title !== registry[x].title && !affects.has(x))) {
+    problems.push(["ID_CHANGED_WITHOUT_AFFECTS", `${id} changed title ("${registry[id].title}" -> "${current.get(id).title}") but ${cr.id} does not list it in "affects"`]);
+  }
+  if (problems.length) {
+    throw new AgdError(`Cannot accept ${cr.id}:\n  - ${problems.map(([code, msg]) => `${code}: ${msg}`).join("\n  - ")}`, { code: problems[0][0] });
+  }
+  const warnings = added.filter((id) => !introduces.includes(id)).map((id) => ({ code: "ID_NOT_INTRODUCED", message: `${id} is new but ${cr.id} does not list it in "introduces"` }));
+
+  const ids = {};
+  for (const id of sorted(current.keys())) {
+    const prev = registry[id] ?? (seeded && !added.includes(id) ? { cr: null, version: baseline.version } : { cr: cr.id, version });
+    ids[id] = { title: current.get(id).title, status: current.get(id).status, cr: prev.cr, version: prev.version };
+  }
+  const entry = { added: sorted(added), changed: sorted(changed), removed: sorted(removed), ...(seeded ? { seeded: true } : {}) };
+  return { ids, entry, warnings };
+}
+
+/** Record a new accepted baseline version for a change request. Returns { version, previous, warnings } for rollback. */
+function acceptBaseline(root, gov, cr, by, files) {
   const baselineFile = path.join(root, PATHS.baseline);
   const previous = existsSync(baselineFile) ? readFileSync(baselineFile) : null;
   const baseline = loadBaseline(root);
   const level = BUMP_BY_TYPE[cr.meta.type] ?? "minor";
   const first = baseline.status !== "accepted";
   const version = first && baseline.version === "0.0.0" ? "1.0.0" : first ? baseline.version : bumpSemver(baseline.version, level);
+  const ledger = ledgerFor(root, gov, baseline, cr, files, version);
   const at = nowIso();
   let documentationLevel = baseline.documentation_level ?? null;
   try {
@@ -274,9 +330,10 @@ function acceptBaseline(root, cr, by, files) {
     status: "accepted",
     accepted_at: at,
     documentation_level: documentationLevel,
-    history: [...(baseline.history ?? []), { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files) }],
+    ids: ledger.ids,
+    history: [...(baseline.history ?? []), { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files), ids: ledger.entry }],
   });
-  return { version, previous, baselineFile };
+  return { version, previous, baselineFile, warnings: ledger.warnings };
 }
 
 /**
@@ -304,12 +361,14 @@ export function approveChange(root, gov, id, { by, note, validate }) {
   const fields = { status: "approved", approved_by: by, approved_at: nowIso() };
   if (note) fields.approval_note = note;
   if (cr.meta.baseline && cr.meta.baseline !== baseline.version) fields.approved_against_baseline = baseline.version;
+  let warnings = [];
   if (direct) {
     const files = changedNormativeFiles(root, gov);
-    const { version } = acceptBaseline(root, cr, by, files);
-    Object.assign(fields, { baseline_after: version, accepted_files: files });
+    const accepted = acceptBaseline(root, gov, cr, by, files);
+    warnings = accepted.warnings;
+    Object.assign(fields, { baseline_after: accepted.version, accepted_files: files });
   }
-  return move(cr, root, gov, "approved", fields);
+  return Object.assign(move(cr, root, gov, "approved", fields), { warnings });
 }
 
 export function rejectChange(root, gov, id, { by, reason }) {
@@ -365,13 +424,23 @@ export function promoteChange(root, gov, id, { by, validate }) {
     ensureDir(path.dirname(file));
     cpSync(path.join(cr.dir, "drafts", target), file);
   }
-  const { version, previous: baselineBefore, baselineFile } = acceptBaseline(root, cr, by, targets);
-  const at = nowIso();
-  const restore = () => {
+  const restoreDocs = () => {
     for (const [file, content] of backups) {
       if (content === null) rmSync(file, { force: true });
       else writeFileSync(file, content);
     }
+  };
+  let accepted;
+  try {
+    accepted = acceptBaseline(root, gov, cr, by, targets);
+  } catch (error) {
+    restoreDocs();
+    throw error;
+  }
+  const { version, previous: baselineBefore, baselineFile, warnings } = accepted;
+  const at = nowIso();
+  const restore = () => {
+    restoreDocs();
     if (baselineBefore === null) rmSync(baselineFile, { force: true });
     else writeFileSync(baselineFile, baselineBefore);
   };
@@ -383,7 +452,7 @@ export function promoteChange(root, gov, id, { by, validate }) {
     }
   }
   writeFileSync(cr.file, setFrontmatterFields(readFileSync(cr.file, "utf8"), { promoted_at: at, promoted_by: by, baseline_after: version }));
-  return { cr: readChange(cr.dir, cr.state, root), version, files: targets };
+  return { cr: readChange(cr.dir, cr.state, root), version, files: targets, warnings };
 }
 
 export function closeChange(root, gov, id, { by, status = "implemented", note }) {

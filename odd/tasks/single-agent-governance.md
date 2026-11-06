@@ -1,0 +1,85 @@
+# Feature: single-agent governance
+
+Branch: `feat/single-agent-governance` (from `master` at 1a48130)
+Engram mirror: `odd/single-agent-governance/tasks`
+Delivery strategy: `ask-on-risk` (forecast > 400 lines; chain strategy to be chosen before it is exceeded)
+
+## Objective
+
+One agent in one OpenCode chat runs the whole flow: it checks the baseline, tells the user when a request
+needs a redesign, and switches to design work only after the user authorizes it with a human-only command.
+After the user approves the design, it implements under that change request. No manual agent switching.
+
+## Problem
+
+- agd design agents are `mode: primary` and agd ships no orchestrator, so roles change by switching agents by hand.
+- The design/implementation role is decided by agent name (`policy.mjs:95-97`), not by a human decision.
+- The CR lifecycle cannot be trusted by an autonomous agent: `introduces` is never checked, approval accepts
+  CRs with no design changes and sweeps unrelated normative edits, CI accepts rejected/archived CRs, and IDs
+  can be redefined without detection (FR-13 incident).
+- CI forces design and code into separate PRs (`CR_APPROVED_IN_SAME_CHANGE`).
+
+## Decisions
+
+- Option A (user-approved 2026-11-06): one agent whose permissions follow the CR state. The user opens a
+  design window with `!agd change design CR-X` (human-only); docs/ edits are allowed only inside it;
+  `!agd change approve CR-X` closes it.
+- The ID registry lives in the repo (`baseline.json`), computed by agd at approval time. Engram is not the
+  source of truth (not in Git or CI, writable by any agent); it keeps sessions, decisions and task tracking.
+
+## Scope
+
+In: CR lifecycle hardening, design mode by CR state, single `agd` agent and skills, CI same-branch flow,
+docs and tests for all of it. Out: model-routing changes, installer, proportional-docs detector (separate feature).
+
+## Tasks
+
+- [x] T1 ID ledger and approval integrity
+  - approve computes IDs added/changed/superseded from the docs/ diff and stores them per history entry in `baseline.json`
+  - approve fails when the CR has no normative changes
+  - every `introduces` ID must exist after approval and must not have been defined before (ledger)
+  - verify reports an ID whose title changed meaning without supersession, using the ledger
+  - fix: CI must not accept rejected/withdrawn CRs (`verify.mjs:293`)
+  - checks: unit tests first (RED), `npm test`
+- [ ] T2 Design mode by CR state
+  - `agd change design CR-X` (human-only, denied to agents like `approve`) marks the CR as being designed
+  - guard: docs/ edits allowed for any agent only while a design window is open, and recorded as that CR's files
+  - approve takes only the files recorded for that CR and closes the window
+  - role by agent name kept only as backwards compatibility
+  - checks: unit tests (policy, plugin), host test for a docs edit inside/outside the window
+- [ ] T3 Single `agd` agent
+  - ship a primary `agd` agent, set as `default_agent` in the generated `opencode.jsonc`
+  - skill flow: preflight → classify → if design needed: create CR, explain why, ask the user to run
+    `!agd change design CR-X` → design in the same chat with BMAD skills → ask for `!agd change approve` →
+    implement (delegating to Gentle AI subagents) with `Change-Request:` trailer
+  - optional: switch to the design model while a design window is open (`session.switchModel`)
+  - analyst/architect stay available for users who prefer them
+  - checks: scaffold tests, host test that the default agent is `agd`
+- [ ] T4 CI same-branch flow
+  - allow design and code in one branch when the approval commit precedes the implementation commits
+  - checks: lifecycle tests for both orders
+- [ ] T5 Docs
+  - README, governance.md, opencode.md: single-agent flow, design window, ledger, Engram's role
+  - checks: structural readback
+
+## Acceptance criteria
+
+1. A request needing a redesign makes the agent stop, create a CR and ask the user to open the design window; without it, docs/ edits are denied.
+2. Inside the window the same chat edits docs/; after approval it implements; no agent switch is needed.
+3. Approving a CR with no design changes fails; approving never includes another CR's files.
+4. Redefining an existing ID or citing a rejected CR is reported by verify/CI.
+5. All existing tests keep passing.
+
+## Progress
+
+| Task | Route | Status | Evidence |
+|---|---|---|---|
+| T1 | delegated writer (2+ non-trivial files) | done | RED: 10 new tests in ledger.test.mjs failed; GREEN: npm test 85/85 (parent re-ran). Seeding: lazy at next acceptance for baselines without `ids`; CR_EMPTY also applies to promote. |
+| T2 | delegated writer | pending | |
+| T3 | delegated writer | pending | |
+| T4 | inline or delegated | pending | |
+| T5 | inline | pending | |
+
+## Next step
+
+Start T1 with failing tests.

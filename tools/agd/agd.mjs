@@ -659,6 +659,7 @@ function changeCommand(root, gov, sub, rest, flags) {
         const files = [cr.meta.accepted_files ?? []].flat();
         out(`✓ ${cr.id} approved by ${cr.meta.approved_by}: baseline v${cr.meta.baseline_after} accepted${files.length ? `\n${files.map((f) => `  ~ ${f}`).join("\n")}` : ""}\n  Commit docs/, the change request and .engineering/baseline.json together (CODEOWNERS reviews the PR).\n  Implementation then references it: "Change-Request: ${cr.id}".`);
       } else out(`✓ ${cr.id} approved by ${cr.meta.approved_by} → ${cr.relDir}\n  It carries drafts: apply them with "agd change promote ${cr.id}".`);
+      for (const w of cr.warnings ?? []) out(`⚠ ${w.code}: ${w.message}`);
       return;
     }
     case "reject": {
@@ -669,6 +670,7 @@ function changeCommand(root, gov, sub, rest, flags) {
     case "promote": {
       const r = promoteChange(root, gov, rest[0], { by: humanName(root, flags), validate });
       out(`✓ ${r.cr.id} promoted: baseline v${r.version}\n${r.files.map((f) => `  ~ ${f}`).join("\n") || "  (no normative files)"}\n  Commit, then implement with "Change-Request: ${r.cr.id}" in commits.`);
+      for (const w of r.warnings ?? []) out(`⚠ ${w.code}: ${w.message}`);
       return;
     }
     case "start": {

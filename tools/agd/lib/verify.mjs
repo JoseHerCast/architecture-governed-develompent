@@ -10,6 +10,7 @@ import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBa
 import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
+import { parseFrontmatter } from "./frontmatter.mjs";
 import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
 
 class Report {
@@ -120,6 +121,10 @@ export function verifyProject(root, gov, { strict = false } = {}) {
   else if (baseline.status !== "accepted") {
     r.warn("BASELINE_NOT_ACCEPTED", `Baseline ${baseline.version} is "${baseline.status}". Run the engineering-bootstrap skill and promote the initial change request before implementing features.`);
   }
+  // The ID registry only grows: an ID accepted once stays in docs/ (superseded or deprecated, never deleted).
+  for (const id of Object.keys(baseline.ids ?? {})) {
+    if (!items.has(id)) r.error("ID_REMOVED", `${id} is in the accepted ID registry (${PATHS.baseline}) but no longer in the baseline; mark it superseded or deprecated instead of deleting it`);
+  }
   if (isGitRepo(root)) {
     const tracked = new Set(lsFiles(root));
     const untracked = Object.keys(acceptedFingerprints(baseline)).filter((f) => !tracked.has(f) && existsSync(path.join(root, f)));
@@ -197,6 +202,18 @@ function changesAt(root, gov, ref) {
     }
   }
   return out;
+}
+
+/** Front-matter status of an archived change request at a git ref (implemented, rejected, withdrawn), or null. */
+function archivedStatus(root, gov, ref, id) {
+  const dir = showTreeDirs(root, ref, `${gov.changes_dir}/archived`).find((d) => d.startsWith(id));
+  const text = dir ? showFile(root, ref, `${gov.changes_dir}/archived/${dir}/change.md`) : null;
+  if (!text) return null;
+  try {
+    return parseFrontmatter(text.toString("utf8"), `${ref}:${dir}/change.md`).data?.status ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function showTreeDirs(root, ref, dir) {
@@ -288,9 +305,12 @@ export function verifyDiff(root, gov, options = {}) {
       for (const id of refs) {
         const atHead = stateAtHead.get(id);
         const atBase = stateAtBase.get(id);
+        const closedAs = atHead === "archived" ? archivedStatus(root, gov, head, id) : null;
         if (!atHead) r.error("CR_UNKNOWN", `Referenced ${id} does not exist`);
         else if (atHead === "proposed") r.error("CR_NOT_APPROVED", `Referenced ${id} is still proposed; it must be approved before implementation`);
-        else if (cc.require_prior_approval && atBase !== "approved" && atBase !== "archived") {
+        else if (atHead === "archived" && closedAs !== "implemented") {
+          r.error("CR_NOT_APPROVED", `Referenced ${id} is ${closedAs ?? "archived without a status"}; only approved or implemented change requests authorize implementation`);
+        } else if (cc.require_prior_approval && atBase !== "approved" && atBase !== "archived") {
           r.error("CR_APPROVED_IN_SAME_CHANGE", `${id} must be approved on the base branch before implementation lands (design before code)`);
         } else r.note("CR_OK", `${id} is ${atHead}; implementation is authorized`);
       }

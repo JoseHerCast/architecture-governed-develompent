@@ -113,7 +113,8 @@ test("CI gate: design must be approved before code, normative text must equal ap
   assert.deepEqual(codes(gate({ crs: ["CR-0042"] })), ["CR_UNKNOWN"]);
 
   // A change request approved in the same branch as its implementation is rejected.
-  const cr = createChange(root, gov, { title: "Same-branch approval", type: "feature" });
+  const cr = createChange(root, gov, { title: "Same-branch approval", type: "feature", introduces: ["FR-002"] });
+  appendFileSync(path.join(root, "docs/product/requirements.md"), "\n## FR-002: Escalate confirmed incidents\n- Status: accepted\n");
   approveChange(root, gov, cr.id, { by: "Owner" });
   git(root, "add", "-A");
   git(root, "commit", "-qm", "approve and implement at once");
