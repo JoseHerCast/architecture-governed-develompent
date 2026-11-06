@@ -7,13 +7,30 @@ máquina (`./bootstrap/install.sh`, `agd update`), y aun eso puedes lanzarlo des
 
 | Forma | Cómo | Para qué |
 |---|---|---|
-| **Conversación** | Escribes normal; **Tab** cambia de agente | Diseñar con `agd-analyst` / `agd-architect`, implementar con `gentle-orchestrator` |
+| **Conversación** | Escribes normal con `agd`, el agente por defecto; **Tab** cambia de agente si lo prefieres | Todo el flujo en un chat: consultar, diseñar (con la ventana abierta) e implementar |
 | **Comandos `/`** | `/implementar …`, `/disenar …` | Lanzan cada flujo con el agente correcto y las instrucciones correctas |
 | **Modo shell `!`** | `!` al inicio del mensaje, luego el comando | Lo que **solo tú** puedes hacer: aprobar, rechazar, cerrar, actualizar |
 
 Los agentes ejecutan solos los comandos de consulta (`agd preflight`, `agd context`, `agd verify`, `agd change new`…);
 tú no tienes que escribirlos. Lo que se ejecuta con `!` lo ejecutas tú, sin pasar por ningún agente: por eso las
 aprobaciones van por ahí, y el guard impide que un agente las ejecute (ni directamente, ni escondidas en otro comando).
+
+## Un solo agente: `agd`
+
+`.opencode/opencode.jsonc` declara `default_agent: "agd"`. En el mismo chat, `agd`:
+
+1. Ejecuta `agd preflight` y clasifica la petición: pregunta, *patch*, trabajo autorizado por un CR, diseño necesario
+   o conflicto.
+2. Si hace falta rediseñar, explica en pocas líneas qué cambia en el baseline y por qué, crea el CR y te pide elegir:
+   abrir la ventana de diseño con `!agd change design CR-0007` o seguir explorando la idea. Luego espera.
+3. Con la ventana abierta, diseña en el mismo chat con las skills de BMAD, te pregunta lo que falte (una cosa a la vez),
+   ejecuta `agd verify` y te pide `!agd change approve CR-0007`. Sin ventana no puede editar `docs/`.
+4. Tras la aprobación implementa con Gentle AI ODD (delega en sus subagentes) y firma los commits con
+   `Change-Request: CR-0007`.
+
+`agd` nunca abre la ventana ni aprueba: esos pasos los escribes tú con `!`. `agd-analyst` y `agd-architect` siguen
+disponibles (Tab o `/disenar`, `/arquitectura`) si prefieres agentes de diseño separados. Detalle de la ventana y sus
+límites: [governance.md](governance.md#ventana-de-diseño).
 
 ## Comandos `/` del proyecto
 
@@ -34,7 +51,9 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 ## Lo que haces tú con `!`
 
 ```text
-!agd change approve CR-0007          aceptar un diseño (sube la versión del baseline)
+!agd change design CR-0007           abrir la ventana de diseño de un CR (agd puede editar docs/)
+!agd change design --close           cerrarla sin aprobar
+!agd change approve CR-0007          aceptar un diseño (sube la versión del baseline y cierra la ventana)
 !agd change reject CR-0007 --reason "…"
 !agd change close CR-0007            cerrar cuando la implementación terminó
 !agd status                          estado rápido
@@ -52,22 +71,34 @@ en Windows). Si no, usa `!node .engineering/agd/agd.mjs …`.
 
 ## Un día normal
 
+Con el agente `agd` (por defecto), todo en un chat:
+
+```text
+enriquecer alertas con threat intel antes del triage
+  → agd hace el preflight: es diseño nuevo. Abre CR-0007, explica qué cambia y te pide abrir la ventana
+!agd change design CR-0007
+  → agd actualiza el PRD, las historias, el spine, ADR-0004 y la regla AR-3 con BMAD; ejecuta agd verify y te pide aprobar
+/aprobar CR-0007                     (opcional: resumen para decidir)
+!agd change approve CR-0007
+  (commit de aprobación: docs + CR + baseline.json)
+  → agd implementa con Gentle AI en la misma rama, con "Change-Request: CR-0007", y respeta AR-3
+!agd change close CR-0007
+```
+
+Alternativa con agentes de diseño separados:
+
 ```text
 /disenar  enriquecer alertas con threat intel antes del triage
   → el analista abre CR-0007, actualiza el PRD y las historias con BMAD y te dice qué revisar
 /arquitectura  CR-0007: dónde vive el enriquecimiento
   → el arquitecto actualiza el spine, escribe ADR-0004 y la regla AR-3 en rules.json
-/aprobar CR-0007
-  → resumen para decidir
 !agd change approve CR-0007
-  (commit y PR del diseño; tras el merge)
 /implementar CR-0007
-  → Gentle AI hace el preflight, implementa con los modelos de cada rol y respeta AR-3
 !agd change close CR-0007
 ```
 
 Si durante `/implementar` Gentle AI descubre que necesita otro diseño, no lo cambia: abre un CR, te explica por qué y
-te sugiere `/arquitectura` o `/disenar`.
+te sugiere abrir su ventana de diseño (o `/arquitectura`, `/disenar`).
 
 ## Qué te protege mientras trabajas así
 
@@ -76,7 +107,7 @@ te sugiere `/arquitectura` o `/disenar`.
   `AGD_PREFLIGHT_REQUIRED` con el comando exacto a ejecutar.
 - **Reglas de arquitectura en cada edición:** si una edición introduce un import prohibido por `docs/architecture/rules.json`,
   se bloquea antes de escribirse, con la regla y el ADR que rompe (`AGD_ARCHITECTURE_VIOLATION`).
-- **El baseline solo lo cambian los agentes de diseño**, y lo acepta solo un humano.
+- **El baseline solo cambia dentro de una ventana de diseño que abres tú** (o con los agentes de diseño), y lo acepta solo un humano.
 - **Cada agente en el modelo de su rol**, con registro en `!agd routing report`.
 - **Límites en la barra lateral:** la sección "Límites" muestra, por proveedor, barras de 0 a 100 % para la ventana de
   5 horas y la semanal, leídas de las respuestas de Claude y ChatGPT ([detalle](model-routing.md)).

@@ -43,10 +43,11 @@ flowchart LR
    `subagent`, que **sobrescribe** el modelo del agente. El plugin `agd-guard` asigna a cada agente el
    modelo de su rol, corrige esas sobrescrituras, registra cada petición y, en modo `enforce`, bloquea
    cualquier agente que corra en un modelo fuera de su rol. → [docs/model-routing.md](docs/model-routing.md)
-2. **El diseño manda sobre la implementación.** Los agentes de diseño (`agd-analyst`, `agd-architect`) usan BMAD para escribir
-   directamente el baseline en `docs/`: PRD, reglas de negocio, UX, arquitectura, ADR, historias. Los agentes de
-   implementación (Gentle AI ODD) lo leen y lo respetan, **pero no pueden cambiarlo**: si el trabajo exige otro diseño,
-   abren un change request y se detienen. Tú aceptas cada cambio de diseño con `agd change approve`. → [docs/governance.md](docs/governance.md)
+2. **El diseño manda sobre la implementación.** Un solo agente, `agd` (el agente por defecto en OpenCode), consulta el
+   baseline, te dice cuándo una petición exige rediseño y abre un change request. Solo cuando tú abres su ventana de
+   diseño (`!agd change design CR-0007`) edita `docs/` con BMAD; tras tu `agd change approve` implementa con Gentle AI
+   ODD, en el mismo chat. Fuera de la ventana, la implementación no puede cambiar el baseline. `agd-analyst` y
+   `agd-architect` siguen disponibles como alternativa. → [docs/governance.md](docs/governance.md)
 3. **La implementación no puede saltarse el diseño.** Antes de editar cualquier archivo, un agente de implementación tiene
    que haber consultado el baseline (`agd preflight`): si no, la edición se niega. Y las decisiones de arquitectura son
    ejecutables (`docs/architecture/rules.json`): una edición que introduce un import prohibido (p. ej. el núcleo importando un
@@ -56,10 +57,11 @@ flowchart LR
    datos → modelo de datos, datos personales → seguridad y privacidad…). `agd docs` mide el repositorio y dice "con esto
    basta" o "ya creció, conviene definir X porque Y". → [docs/documentation.md](docs/documentation.md)
 5. **Specs que no se acumulan ni quedan obsoletas.** Una ubicación fija por documento (BMAD actualiza en su lugar), IDs estables
-   con estados (`superseded` redirige al sucesor), y `odd/`, Engram y lo archivado son historial, nunca autoridad. Los agentes
+   con estados (`superseded` redirige al sucesor) y un registro de IDs en `baseline.json` que impide reutilizarlos o
+   borrarlos al aprobar. `odd/`, Engram (memoria operativa) y lo archivado son historial, nunca autoridad. Los agentes
    consultan solo lo relevante (`agd context FR-12`). Tres barreras: instrucciones y skills; permisos en tiempo de ejecución
-   (OpenCode + guard); y CI (código no trivial sin un CR aprobado **antes**, o `docs/` modificado sin aprobación o después de
-   ella, no se integra).
+   (OpenCode + guard); y CI (código no trivial sin un CR aprobado o comprometido antes del commit de aprobación, o `docs/`
+   modificado sin aprobación o después de ella, no se integra).
 6. **Diseño con BMAD, ejecución con Gentle AI.** BMAD queda configurado para escribir en `docs/design/` con rutas fijas y las
    reglas del baseline inyectadas; agd elimina sus 11 skills de ejecución, que competirían con ODD. → [docs/bmad.md](docs/bmad.md)
 7. **Replicable y actualizable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
@@ -153,9 +155,10 @@ usan sus roles en ese mismo archivo. Detalle en [docs/model-routing.md](docs/mod
 `.agents/skills/bmad-*`, salvo `--no-bmad`), el gate de CI, `CODEOWNERS` y un bloque en `AGENTS.md`, y registra
 el proyecto para `agd update --all-projects`. Haz commit de todo (lo local ya queda en `.gitignore`).
 
-Después abre `opencode`, cambia con **Tab** a `agd-analyst` y pídele: *"Haz el bootstrap del baseline de ingeniería
-de este proyecto"*; sigue con `agd-architect` para la arquitectura. Cuando estés conforme: `agd change approve CR-0001`.
-A partir de ahí implementas con el orquestador de Gentle AI. El flujo completo, con ejemplos, está en
+Después abre `opencode` y pídele al agente `agd` (el agente por defecto): *"Haz el bootstrap del baseline de ingeniería
+de este proyecto"*. Abre `CR-0001` y te pide abrir su ventana de diseño (`!agd change design CR-0001`); diseña en el mismo
+chat. Cuando estés conforme: `!agd change approve CR-0001`. A partir de ahí `agd` implementa con Gentle AI. Si prefieres
+agentes separados, cambia con **Tab** a `agd-analyst` y luego a `agd-architect`. El flujo completo, con ejemplos, está en
 [docs/workflow.md](docs/workflow.md).
 
 ## Trabajar desde OpenCode
@@ -165,8 +168,10 @@ No necesitas la terminal para el día a día. Dentro de OpenCode:
 - **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/documentacion`, `/revisar`, `/aprobar`, `/implementar`, `/estado`,
   y **`/modelos`** para elegir con menús qué modelo usa cada rol de Gentle AI y de BMAD.
   Cada uno abre el flujo con el agente y las reglas correctas.
-- **Conversación normal** con **Tab** para cambiar entre `agd-analyst`, `agd-architect` y el orquestador de Gentle AI.
-- **Modo shell `!`** para lo que solo tú decides: `!agd change approve CR-0007`, `!agd status`, `!agd routing report`.
+- **Conversación normal** con `agd`, el agente por defecto: consulta, diseña cuando abres la ventana e implementa tras
+  tu aprobación. **Tab** sigue cambiando a `agd-analyst`, `agd-architect` o el orquestador de Gentle AI.
+- **Modo shell `!`** para lo que solo tú decides: `!agd change design CR-0007`, `!agd change approve CR-0007`,
+  `!agd status`, `!agd routing report`.
 
 Los agentes ejecutan por sí mismos las consultas (`agd preflight`, `agd context`, `agd verify`). Detalle y un día de
 ejemplo: [docs/opencode.md](docs/opencode.md).
@@ -193,7 +198,8 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 | `agd preflight "<petición>" --paths src/x.py` | agente / humano | Qué dice el baseline sobre la petición, conflictos, CRs abiertos |
 | `agd context FR-012 ADR-0003` · `--search` · `--paths` | agente | Texto normativo exacto, solo lo relevante, redirige lo *superseded* |
 | `agd change new "<título>" --type feature --affects FR-12` | agente | Abrir un change request (diseño o rediseño) |
-| `agd change approve CR-0007` · `close` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas) · cerrar |
+| `agd change design CR-0007` · `--close` | **humano** | Abrir la ventana de diseño de un CR (permite editar `docs/` y registra los archivos) · cerrarla sin aprobar |
+| `agd change approve CR-0007` · `close` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs) · cerrar |
 | `agd verify` · `agd verify --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR |
 | `agd arch check [archivos]` | agente / humano / CI | Reglas de arquitectura ejecutables (`docs/architecture/rules.json`) |
 | `agd docs [--expect has_api,…]` · `agd docs new <clave>` | agente / humano | Qué documentación corresponde ahora y por qué · crearla desde su plantilla |

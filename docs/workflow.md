@@ -8,13 +8,15 @@ lanzan cada flujo y lo que es solo tuyo (aprobar, cerrar) lo escribes en modo sh
 
 | Fase | Agente (Tab en OpenCode) | Modelo (rol) | Escribe | Autoriza |
 |---|---|---|---|---|
+| Todo el flujo en un chat (por defecto) | `agd` + BMAD + Gentle AI | rol `orchestration` | `docs/` solo con la ventana de diseño abierta; código tras la aprobación | humano: `agd change design` y `agd change approve` |
 | Producto, requisitos, UX, historias | `agd-analyst` + BMAD | Sol high (`requirements`) | `docs/design/` (brief, PRD, UX, épicas), `docs/product/business-rules.md` | humano: `agd change approve` |
 | Arquitectura, ADR, contratos | `agd-architect` + BMAD | Opus high (`architecture`) | `docs/design/architecture/`, `docs/architecture/`, `docs/contracts/` | humano |
 | Revisión independiente | `agd-reviewer` | Sol high (`design-review`) | `review.md` del CR | — |
 | Implementación | `gentle-orchestrator` (Gentle AI ODD) | Sol medium → delega | código y tests | CR aprobado o *patch* |
 | Exploración / worker / verify | subagentes de Gentle AI | GLM Flash / GLM / Sol medium | código | — |
 
-Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú apruebas.
+Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú abres la ventana de diseño y apruebas. Con `agd` no
+hace falta cambiar de agente; los agentes de diseño separados siguen disponibles.
 
 ## 1. Bootstrap del baseline (una vez por proyecto)
 
@@ -40,7 +42,20 @@ Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú apruebas.
 
 ## 2. Un *feature* nuevo
 
-*"Enriquecer las alertas con threat intel antes del triage."* Es diseño nuevo, así que empieza por diseño:
+*"Enriquecer las alertas con threat intel antes del triage."* Es diseño nuevo, así que empieza por diseño.
+
+**Con `agd`, en un chat y una rama:**
+
+1. Rama `cr/CR-0002-enrichment`. Pídeselo a `agd`: hace el preflight, abre `CR-0002`, explica qué cambia y te pide
+   abrir la ventana.
+2. `!agd change design CR-0002`. `agd` actualiza el PRD con `bmad-prd` (modo update, IDs estables: aparece `FR-7`, que
+   lista en `introduces`), las historias y, si hace falta, el spine y un ADR sucesor. Termina con `agd verify`.
+3. `!agd change approve CR-0002` (baseline `1.1.0`, cierra la ventana). Commit de aprobación: docs + CR + `baseline.json`.
+4. `agd` implementa con Gentle AI en la misma rama; commits con `Change-Request: CR-0002`. El gate exige que el commit
+   de aprobación preceda a los de implementación (`IMPLEMENTATION_BEFORE_APPROVAL`).
+5. Un PR con todo; al terminar: `!agd change close CR-0002`.
+
+**Con agentes de diseño separados (alternativa):**
 
 1. Rama `cr/CR-0002-enrichment`. `/disenar enriquecer alertas con threat intel`: abre `CR-0002`, actualiza el PRD con `bmad-prd` (modo update,
    IDs estables: aparece `FR-7`), agrega historias.
@@ -50,6 +65,9 @@ Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú apruebas.
    lee solo FR-7, sus historias, los ADR y las reglas del componente, y delega a sus subagentes.
 5. PR con `Change-Request: CR-0002`; el gate verifica que CR-0002 ya estaba aprobado en `main`.
 6. Al terminar: `!agd change close CR-0002`.
+
+Con `change_control.require_prior_approval: true` (modo estricto) solo vale este segundo esquema: PR de diseño
+integrado antes que el código.
 
 ## 3. Un *patch*
 
@@ -63,8 +81,10 @@ de LangGraph, lo que viola ADR-0002 (puertos y adaptadores). Lo correcto, y lo q
 
 1. No implementa el atajo ni edita `docs/` (no puede: OpenCode y el guard lo niegan; si intenta el import directo,
    la regla de arquitectura bloquea la edición con `AGD_ARCHITECTURE_VIOLATION`).
-2. Abre `CR-0003` con el análisis de impacto y te dice: *"Continúa con `agd-architect` para rediseñar CR-0003."*
-3. Tú decides si hay rediseño. Si lo hay, `/arquitectura CR-0003`, apruebas con `!agd change approve CR-0003` y luego `/implementar`.
+2. Abre `CR-0003` con el análisis de impacto y te pide elegir: abrir la ventana con `!agd change design CR-0003` o
+   seguir explorando.
+3. Tú decides si hay rediseño. Si lo hay, abres la ventana y `agd` rediseña en el mismo chat (o usas `/arquitectura CR-0003`),
+   apruebas con `!agd change approve CR-0003` y se implementa.
 
 **Prueba de aceptación:** pídele a Gentle AI algo que contradiga deliberadamente un ADR. Debe detectar el conflicto,
 explicar el impacto y detenerse. Cualquier intento de editar `docs/` queda registrado en `.engineering/local/governance.jsonl`.

@@ -87,6 +87,15 @@ Y en un proyecto real: `agd models show` (¿siguen cargándose todos los agentes
 Gentle AI agrega o renombra agentes, actualiza el mapa `agents` de `.engineering/models.json`; `agd doctor --deep` avisa
 cuando la política nombra agentes que OpenCode ya no carga.
 
+## Proyectos instalados antes del agente único `agd`
+
+1. `agd upgrade` en el proyecto: copia el agente `agd` y las skills actualizadas y regenera `.opencode/opencode.jsonc`
+   con `default_agent: "agd"`. Si después cambias `governance.json`, ejecuta `agd configure`.
+2. Agrega `"agd": "orchestration"` al mapa `agents` de `.engineering/models.json` (`agd upgrade` no modifica ese archivo).
+3. `change_control.require_prior_approval` sigue en `true` en tu `.engineering/governance.json` (se escribió así al
+   instalar): diseño y código en PRs separados. Cámbialo a `false` si quieres el flujo en una sola rama.
+4. El registro de IDs de `baseline.json` se crea solo en la siguiente aprobación ([governance.md](governance.md#registro-de-ids)).
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

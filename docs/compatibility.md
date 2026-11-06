@@ -33,6 +33,8 @@ con binarios reales descargados por el propio instalador.
 | Preflight obligatorio y reglas de arquitectura | ✅ verificado | prueba de host: `build` sin preflight no puede editar; un preflight del agente principal habilita a su subagente; una escritura que viola `AR-1` se bloquea antes de escribirse |
 | Comandos `/` y modo shell `!` | ✅ verificado | OpenCode 2.2.5 carga `.opencode/commands/*.md`; un comando con `agent:` es atendido por ese agente con `$ARGUMENTS`; el shell de sesión (modo `!`) ejecuta `agd change approve` sin pasar por los permisos de los agentes |
 | Separación diseño / implementación | ✅ verificado | OpenCode 2.2.5 + Gentle AI 4.3.1: última regla sobre `docs/**` = `allow` en `agd-analyst`/`agd-architect`, `deny` en revisor y agentes de Gentle AI; prueba de host: el arquitecto escribe el PRD y no código, el worker escribe código y no el PRD (ni por shell) |
+| Flujo de un solo agente (`agd`), `default_agent` y ventana de diseño | ⏳ solo pruebas unitarias | `tests/unit/` (ventana de diseño, política, plugin, scaffold); `default_agent` existe en el esquema de OpenCode V2 instalado. Pendiente la prueba de host en un OpenCode real: agente por defecto, edición de `docs/` dentro y fuera de la ventana |
+| Registro de IDs y orden de aprobación en la misma rama | ✅ verificado | `tests/unit/` sobre repos git reales (`CR_EMPTY`, `ID_REUSED`, `IMPLEMENTATION_BEFORE_APPROVAL`…) |
 | `agd update` | ✅ verificado | Engram 3.6.2 ⇄ 3.6.1, OpenCode + SDK 2.2.5 ⇄ 2.2.4 (con `gentle-ai sync`), BMAD 6.12.4 ⇄ 6.12.3, `--locked`, bloqueo de versión mayor |
 
 ## Hallazgos que condicionaron el diseño
