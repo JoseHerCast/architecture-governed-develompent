@@ -41,7 +41,7 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
   - verify reports an ID whose title changed meaning without supersession, using the ledger
   - fix: CI must not accept rejected/withdrawn CRs (`verify.mjs:293`)
   - checks: unit tests first (RED), `npm test`
-- [ ] T2 Design mode by CR state
+- [x] T2 Design mode by CR state
   - `agd change design CR-X` (human-only, denied to agents like `approve`) marks the CR as being designed
   - guard: docs/ edits allowed for any agent only while a design window is open, and recorded as that CR's files
   - approve takes only the files recorded for that CR and closes the window
@@ -75,7 +75,7 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
 | Task | Route | Status | Evidence |
 |---|---|---|---|
 | T1 | delegated writer (2+ non-trivial files) | done | RED: 10 new tests in ledger.test.mjs failed; GREEN: npm test 85/85 (parent re-ran). Seeding: lazy at next acceptance for baselines without `ids`; CR_EMPTY also applies to promote. |
-| T2 | delegated writer | pending | |
+| T2 | delegated writer | done | RED: design-window/policy/plugin tests failed; GREEN: npm test 94/94 three times (parent), 55 s. Window state in `.engineering/local/design-window.json` (human-only). Follow-ups: shell writes inside a window are allowed but not recorded; ID ledger diffs the whole index, so IDs can be attributed to another CR approved while a window is open; host test for the window flow pending. T1 RDD assess: medium, under_budget. |
 | T3 | delegated writer | pending | |
 | T4 | inline or delegated | pending | |
 | T5 | inline | pending | |

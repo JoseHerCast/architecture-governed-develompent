@@ -152,3 +152,26 @@ test("architecture rules block edits that add forbidden imports", async () => {
   await fire("tool.execute.before", { tool: "write", agent: "gentle-ai-worker", input: { path: "src/adapters/db.py", content: "import sqlalchemy\n" } });
   assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.code === "AGD_ARCHITECTURE_VIOLATION"));
 });
+
+test("design window: any agent edits the baseline while it is open, and each edit is recorded for its CR", async () => {
+  const { root, fire, log } = await setup("correct");
+  const { createChange, designWindow, openDesignWindow, closeDesignWindow } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/changes.mjs")).href);
+  const { loadGovernance } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/config.mjs")).href);
+  const gov = loadGovernance(root);
+  await preflight(fire);
+  assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"], { agent: "agd" })).effect, "deny", "no window: denied");
+  const cr = createChange(root, gov, { title: "Enrich", type: "feature" });
+  openDesignWindow(root, gov, cr.id, { by: "Owner" });
+  assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"], { agent: "agd" })).effect, "allow");
+  assert.equal((await ask(fire, "edit", [path.join(root, "docs/design/prd/prd.md")])).effect, "allow");
+  assert.equal((await ask(fire, "edit", ["docs/product/business-rules.md"], { agent: "agd-architect" })).effect, "allow");
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "allow");
+  assert.equal((await ask(fire, "edit", [".engineering/local/design-window.json"], { agent: "agd" })).effect, "deny");
+  assert.equal((await ask(fire, "edit", ["docs/design/epics.md", ".engineering/baseline.json"], { agent: "agd" })).effect, "deny");
+  assert.equal((await ask(fire, "shell", ["echo x >> docs/design/epics.md"], { agent: "agd" })).effect, "allow");
+  assert.equal((await ask(fire, "shell", ["node .engineering/agd/agd.mjs change design --close"], { agent: "agd" })).effect, "deny");
+  assert.deepEqual(designWindow(root).files, ["docs/design/prd/prd.md", "docs/product/business-rules.md"], "deduplicated, normative only, denied requests not recorded");
+  closeDesignWindow(root);
+  assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"], { agent: "agd" })).effect, "deny", "closed window: denied again");
+  assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "design.edit" && e.cr === cr.id));
+});

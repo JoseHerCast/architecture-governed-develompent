@@ -362,20 +362,74 @@ export function approveChange(root, gov, id, { by, note, validate }) {
   if (note) fields.approval_note = note;
   if (cr.meta.baseline && cr.meta.baseline !== baseline.version) fields.approved_against_baseline = baseline.version;
   let warnings = [];
+  const window = designWindow(root);
   if (direct) {
-    const files = changedNormativeFiles(root, gov);
+    // The window's CR owns exactly the files recorded in it; any other CR never takes them.
+    const changed = changedNormativeFiles(root, gov);
+    const recorded = new Set(window?.files ?? []);
+    const files = window?.cr === id ? changed.filter((f) => recorded.has(f)) : changed.filter((f) => !recorded.has(f));
     const accepted = acceptBaseline(root, gov, cr, by, files);
     warnings = accepted.warnings;
     Object.assign(fields, { baseline_after: accepted.version, accepted_files: files });
   }
-  return Object.assign(move(cr, root, gov, "approved", fields), { warnings });
+  const approved = move(cr, root, gov, "approved", fields);
+  if (window?.cr === id) closeDesignWindow(root);
+  return Object.assign(approved, { warnings });
 }
 
 export function rejectChange(root, gov, id, { by, reason }) {
   if (!by) throw new AgdError("Rejection requires --by <name>");
   const cr = findChange(root, gov, id);
   if (cr.state === "archived") throw new AgdError(`${id} is already archived`);
-  return move(cr, root, gov, "archived", { status: "rejected", closed_by: by, closed_at: nowIso(), reason: reason ?? null });
+  const rejected = move(cr, root, gov, "archived", { status: "rejected", closed_by: by, closed_at: nowIso(), reason: reason ?? null });
+  if (designWindow(root)?.cr === id) closeDesignWindow(root);
+  return rejected;
+}
+
+// ---------------------------------------------------------------------------
+// Design window: a human (`agd change design <CR>`) lets any agent edit the baseline for one proposed CR.
+// The state lives under .engineering/ (human-only for agents); the guard plugin records each normative
+// file edited inside the window, and approval accepts exactly those files.
+// ---------------------------------------------------------------------------
+
+export function designWindow(root) {
+  const file = path.join(root, PATHS.designWindow);
+  if (!existsSync(file)) return null;
+  try {
+    const w = readJsonc(file);
+    return w?.cr ? { ...w, files: [w.files ?? []].flat() } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function openDesignWindow(root, gov, id, { by }) {
+  const cr = findChange(root, gov, id);
+  if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}; a design window opens only for proposed changes`);
+  const current = designWindow(root);
+  if (current?.cr === id) return current;
+  if (current) {
+    throw new AgdError(`A design window is already open for ${current.cr}. Approve, reject or close it first (agd change design --close).`, { code: "DESIGN_WINDOW_OPEN" });
+  }
+  const value = { cr: id, title: cr.meta.title ?? null, opened_at: nowIso(), opened_by: by ?? null, files: [] };
+  writeJson(path.join(root, PATHS.designWindow), value);
+  return value;
+}
+
+export function closeDesignWindow(root) {
+  rmSync(path.join(root, PATHS.designWindow), { force: true });
+}
+
+/** Record a normative file edited inside the open window (deduplicated). Returns the window, or null when none is open. */
+export function recordDesignEdit(root, rel) {
+  const window = designWindow(root);
+  if (!window) return null;
+  const file = toPosix(rel).replace(/^\.\//, "");
+  if (!window.files.includes(file)) {
+    window.files = [...window.files, file].sort();
+    writeJson(path.join(root, PATHS.designWindow), window);
+  }
+  return window;
 }
 
 /** Re-base proposed drafts whose target changed since drafting: refresh the lock (content must be re-reviewed). */

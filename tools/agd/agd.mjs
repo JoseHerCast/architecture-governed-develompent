@@ -11,11 +11,14 @@ import {
   activeChange,
   approveChange,
   closeChange,
+  closeDesignWindow,
   createChange,
+  designWindow,
   draftAdr,
   draftFile,
   findChange,
   listChanges,
+  openDesignWindow,
   promoteChange,
   rebaseChange,
   rejectChange,
@@ -42,7 +45,7 @@ import { verifyDiff, verifyProject } from "./lib/verify.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BOOLEAN_FLAGS = new Set(["in-harness", 
   "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
-  "check", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
+  "check", "close", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
 ]);
 
 export function parseArgs(argv) {
@@ -101,6 +104,7 @@ Change requests:
   change draft <CR> <normative-file>     Copy a baseline file into the CR's drafts/ for editing
   change adr <CR> "<title>" [--supersedes ADR-0002]
   change list | show <CR> | rebase <CR>
+  change design <CR> | --close          (human only) let the agent edit the baseline for this CR
   change approve <CR> [--by NAME]        (human only)
   change reject  <CR> [--by NAME] [--reason TEXT]   (human only)
   change promote <CR> [--by NAME]        (human only) drafts → baseline, version bump
@@ -294,6 +298,9 @@ async function main(argv) {
       const changes = listChanges(root, gov);
       out(`Project ${gov.project} · baseline v${baseline.version} (${baseline.status}) · routing mode: ${models.mode}`);
       out(`Active change: ${active ? `${active.id} ${active.title ?? ""}` : "none"}`);
+      const window = designWindow(root);
+      out(`Design window: ${window ? `${window.cr} ${window.title ?? ""} (${window.files.length} file(s) recorded)` : "none"}`);
+      for (const f of window?.files ?? []) out(`  ~ ${f}`);
       for (const state of ["proposed", "approved"]) {
         const items = changes.filter((c) => c.state === state);
         out(`${state} (${items.length}):`);
@@ -651,6 +658,19 @@ function changeCommand(root, gov, sub, rest, flags) {
     case "rebase": {
       const { changed } = rebaseChange(root, gov, rest[0]);
       out(changed.length ? `⚠ ${changed.join(", ")} changed in the baseline since drafting. Re-apply your edits on top of the current text and re-review.` : "✓ drafts are current");
+      return;
+    }
+    case "design": {
+      if (flags.close) {
+        const w = designWindow(root);
+        closeDesignWindow(root);
+        out(w ? `✓ design window closed for ${w.cr} (not approved; ${w.files.length} recorded file(s) stay as they are)` : "✓ no design window was open");
+        return;
+      }
+      if (!rest[0]) throw new AgdError("Usage: agd change design <CR-ID> | agd change design --close");
+      const w = openDesignWindow(root, gov, rest[0], { by: humanName(root, flags) });
+      out(`✓ design window open for ${w.cr}: any agent may now edit the baseline; each edited file is recorded for ${w.cr}.
+  Approve with "agd change approve ${w.cr}" (accepts only the recorded files) or close with "agd change design --close".`);
       return;
     }
     case "approve": {

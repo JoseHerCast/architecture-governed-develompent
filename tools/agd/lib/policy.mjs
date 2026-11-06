@@ -95,6 +95,14 @@ const DENY = (code, message) => ({ effect: "deny", code, message });
 export function isDesignAgent(gov, agent) {
   return Boolean(agent) && (gov.design_agents ?? []).includes(agent);
 }
+
+/**
+ * Whether the baseline is open to this agent: while a human keeps a design window open
+ * (`agd change design <CR>`, passed as ctx.designWindow) any agent may; otherwise only design agents by name.
+ */
+export function mayEditBaseline(gov, ctx = {}) {
+  return Boolean(ctx.designWindow?.cr) || isDesignAgent(gov, ctx.agent);
+}
 const PASS = { effect: null };
 
 /**
@@ -111,13 +119,13 @@ export function evaluateEdit(gov, rel, ctx = {}) {
         `Agents cannot change it. If a change is needed, describe it in a change request under ${gov.changes_dir}/proposed/.`,
     );
   }
-  if (matchAny(path_, gov.normative_paths) && !isDesignAgent(gov, ctx.agent)) {
+  if (matchAny(path_, gov.normative_paths) && !mayEditBaseline(gov, ctx)) {
     return DENY(
       "AGD_NORMATIVE",
       `AGD: "${path_}" is part of the approved engineering baseline (design, architecture, business rules, stories). ` +
         `Implementation must respect it, not change it. If this work needs a different design, stop and open a change request ` +
-        `("node ${PATHS.vendoredCli} change new …" with the impact analysis); the redesign is done by a design agent ` +
-        `(${(gov.design_agents ?? []).join(", ")}) and approved by a human.`,
+        `("node ${PATHS.vendoredCli} change new …" with the impact analysis) and ask the user to open its design window ` +
+        `("!agd change design <CR-ID>") or hand over to a design agent (${(gov.design_agents ?? []).join(", ")}); a human approves the result.`,
     );
   }
   if (gov.runtime?.implementation_edits === "require-active-change" && matchAny(path_, gov.implementation_paths)) {
@@ -254,7 +262,7 @@ export function runsPreflight(command) {
 }
 
 // Human-only agd operations, even when smuggled inside another command (curl JSON, python -c, scripts).
-const HIDDEN_HUMAN_COMMAND = /\bagd(?:\.mjs|\.cmd|\.ps1)?["'\\]*\s+["'\\]*(?:change\s+(?:approve|reject|promote|close|start|stop)|update|install)\b/;
+const HIDDEN_HUMAN_COMMAND = /\bagd(?:\.mjs|\.cmd|\.ps1)?["'\\]*\s+["'\\]*(?:change\s+(?:approve|reject|promote|close|start|stop|design)|update|install)\b/;
 const SESSION_SHELL_API = /\/api\/session\/[^\s/]+\/shell/;
 
 /** Decide whether an agent may run a shell command. */
@@ -266,21 +274,21 @@ export function evaluateShell(gov, command, _ctx = {}) {
   for (const segment of splitShell(command)) {
     const args = agdArgs(tokenize(segment));
     if (args) {
-      if (!agentMayRun(args, isDesignAgent(gov, _ctx.agent))) {
+      if (!agentMayRun(args, mayEditBaseline(gov, _ctx))) {
         return DENY(
           "AGD_HUMAN_COMMAND",
-          `AGD: "agd ${args.slice(0, 2).join(" ")}" is a human-only command (approvals, promotion, installs, updates). Ask the user to run it.`,
+          `AGD: "agd ${args.slice(0, 2).join(" ")}" is a human-only command (approvals, design windows, promotion, installs, updates). Ask the user to run it.`,
         );
       }
     }
   }
   if (HIDDEN_HUMAN_COMMAND.test(command)) {
-    return DENY("AGD_HUMAN_COMMAND", "AGD: approvals, promotions, installs and updates are human-only. Ask the user to run it (in OpenCode: `!agd …`).");
+    return DENY("AGD_HUMAN_COMMAND", "AGD: approvals, design windows, promotions, installs and updates are human-only. Ask the user to run it (in OpenCode: `!agd …`).");
   }
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
   const scanned = command.split(PATHS.vendoredCli).join(" agd ");
   // Directory prefixes without the trailing slash also catch `cd docs/architecture && …`.
-  const guarded = isDesignAgent(gov, _ctx.agent) ? gov.human_only_paths : [...gov.human_only_paths, ...gov.normative_paths];
+  const guarded = mayEditBaseline(gov, _ctx) ? gov.human_only_paths : [...gov.human_only_paths, ...gov.normative_paths];
   const prefixes = guarded.map((g) => literalPrefix(g).replace(/\/$/, "")).filter((p) => p.length > 1);
   const mentioned = prefixes.filter((p) => scanned.includes(p));
   if (!mentioned.length) return PASS;
@@ -290,6 +298,6 @@ export function evaluateShell(gov, command, _ctx = {}) {
   return DENY(
     "AGD_SHELL_PROTECTED",
     `AGD: shell command would modify protected paths (${mentioned.join(", ")}). ` +
-      `The baseline (docs/) is changed only by design agents within a change request; approvals and governance files are human-only.`,
+      `The baseline (docs/) is changed only inside a change request's design window or by design agents; approvals and governance files are human-only.`,
   );
 }

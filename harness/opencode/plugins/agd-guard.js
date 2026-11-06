@@ -3,9 +3,10 @@
 // 1. Model routing: assigns each governed agent the model of its role (.engineering/models.json),
 //    corrects `model` overrides passed to the `subagent` tool, records every model request in
 //    .engineering/local/routing.jsonl and, in "enforce" mode, blocks agents running on the wrong model.
-// 2. Governance: the baseline (docs/) may be edited only by design agents (agd-analyst, agd-architect and
-//    the BMAD skills they run); implementation agents (Gentle AI ODD) are denied edits and shell writes there.
-//    Human-only paths (approvals, governance config, gates) are denied to every agent.
+// 2. Governance: the baseline (docs/) may be edited by any agent while a human keeps a design window open
+//    (`agd change design <CR>`; each edited file is recorded for that CR), otherwise only by design agents
+//    (agd-analyst, agd-architect and the BMAD skills they run); other agents are denied edits and shell writes
+//    there. Human-only paths (approvals, governance config, gates, the window state) are denied to every agent.
 //
 // 3. Mandatory preflight: implementation agents cannot edit files until `agd preflight` ran in their root
 //    session (subagents inherit their parent's preflight).
@@ -26,7 +27,7 @@ import { DEFAULT_GOVERNANCE, DEFAULT_MODELS, PATHS, loadGovernance, loadModels }
 import { discoverAgentIds } from "../../.engineering/agd/lib/agents.mjs";
 import { checkContent, formatViolation, languageOf, loadRules } from "../../.engineering/agd/lib/archrules.mjs";
 import { matchAny } from "../../.engineering/agd/lib/glob.mjs";
-import { activeChange } from "../../.engineering/agd/lib/changes.mjs";
+import { activeChange, designWindow, recordDesignEdit } from "../../.engineering/agd/lib/changes.mjs";
 import {
   agentRule,
   changeIsApproved,
@@ -369,12 +370,15 @@ export default {
         if (request.effect === "deny") return;
         const g = gov();
         const active = activeChange(root);
-        const state = { agent: request.agent, activeChange: active, activeChangeApproved: active ? changeIsApproved(root, g, active.id) : false };
+        const window = designWindow(root);
+        const state = { agent: request.agent, activeChange: active, activeChangeApproved: active ? changeIsApproved(root, g, active.id) : false, designWindow: window };
         let decision = null;
+        const designEdits = [];
         if (isEditAction(request.action)) {
           for (const resource of request.resources ?? []) {
             const rel = relPath(root, resource);
             const d = evaluateEdit(g, rel, state);
+            if (window && rel !== null && d.effect !== "deny" && matchAny(rel, g.normative_paths)) designEdits.push(rel);
             if (d.effect === "deny") {
               decision = d;
               break;
@@ -398,7 +402,18 @@ export default {
           const d = evaluateShell(g, (request.resources ?? []).join(" && "), state);
           if (d.effect === "deny") decision = d;
         }
-        if (!decision) return;
+        if (!decision) {
+          // Allowed baseline edits inside the design window belong to its CR: approval accepts exactly these.
+          for (const rel of designEdits) {
+            try {
+              recordDesignEdit(root, rel);
+              log(PATHS.governanceLog, { event: "design.edit", cr: window.cr, file: rel, agent: request.agent ?? null, session: request.sessionID });
+            } catch (error) {
+              log(PATHS.governanceLog, { event: "guard.error", message: `design window not updated for ${rel}: ${error.message}` });
+            }
+          }
+          return;
+        }
         request.effect = "deny";
         request.message = decision.message;
         log(PATHS.governanceLog, { event: "denied", code: decision.code, agent: request.agent ?? null, action: request.action, resources: request.resources, session: request.sessionID });

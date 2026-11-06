@@ -13,6 +13,8 @@ export const PATHS = {
   policy: ".engineering/policy/engineering-policy.md",
   local: ".engineering/local",
   activeChange: ".engineering/local/active-change.json",
+  // Open design window (agd change design): human-only like everything under .engineering/.
+  designWindow: ".engineering/local/design-window.json",
   routingLog: ".engineering/local/routing.jsonl",
   usageLog: ".engineering/local/usage.jsonl",
   governanceLog: ".engineering/local/governance.jsonl",

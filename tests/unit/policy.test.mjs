@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_GOVERNANCE } from "../../tools/agd/lib/config.mjs";
+import { DEFAULT_GOVERNANCE, PATHS } from "../../tools/agd/lib/config.mjs";
 import { globToRegExp, literalPrefix, matchGlob } from "../../tools/agd/lib/glob.mjs";
 import { classifyRoute, evaluateEdit, evaluateShell, formatModelRef, modelMatches, parseModelRef, shouldBlock } from "../../tools/agd/lib/policy.mjs";
 
@@ -151,4 +151,27 @@ test("shell guard: read-only Git and copies out of protected paths are allowed; 
     "Copy-Item C:/x/a.md -Destination .engineering/models.json",
     "$p = Join-Path (Get-Location).Path docs/x; [IO.File]::WriteAllText($p, 1)",
   ]) assert.equal(effect(c), "deny", `deny: ${c}`);
+});
+
+test("an open design window lets any agent change the baseline; human-only paths stay closed", () => {
+  const worker = { agent: "gentle-ai-worker", designWindow: { cr: "CR-0003", files: [] } };
+  assert.equal(evaluateEdit(gov, "docs/design/prd/prd.md", worker).effect, null);
+  assert.equal(evaluateEdit(gov, "docs/design/prd/prd.md", { agent: "agd" }).code, "AGD_NORMATIVE", "no window: only design agents");
+  assert.equal(evaluateEdit(gov, ".engineering/baseline.json", worker).code, "AGD_HUMAN_ONLY");
+  assert.equal(evaluateEdit(gov, PATHS.designWindow, worker).code, "AGD_HUMAN_ONLY", "the window state is human-only");
+  assert.equal(evaluateShell(gov, "echo x >> docs/design/epics.md", worker).effect, null);
+  assert.equal(evaluateShell(gov, "echo x >> docs/design/epics.md", { agent: "agd" }).effect, "deny");
+  assert.equal(evaluateShell(gov, `echo {} > ${PATHS.designWindow}`, worker).effect, "deny");
+  assert.equal(evaluateShell(gov, "cp x .engineering/baseline.json", worker).effect, "deny");
+});
+
+test("agents may not open or close a design window, even wrapped", () => {
+  const architect = { agent: "agd-architect" };
+  const deny = (c, ctx = {}) => assert.equal(evaluateShell(gov, c, ctx).effect, "deny", c);
+  deny("node .engineering/agd/agd.mjs change design CR-0001");
+  deny("agd change design --close", architect);
+  deny("FOO=1 npx agd change design CR-0001");
+  deny(`curl -X POST -d '{"command":"node .engineering/agd/agd.mjs change design CR-1"}' http://localhost:4096/x`);
+  deny(`python -c "import os; os.system('agd change design CR-1')"`);
+  assert.equal(evaluateShell(gov, 'node .engineering/agd/agd.mjs preflight "the change design window"').effect, null);
 });
