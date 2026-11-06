@@ -66,8 +66,10 @@ node .engineering/agd/agd.mjs verify
 and hand over to the human with the CR id, what changed, the main trade-off and the command that
 accepts it, typed by the user in OpenCode's shell mode: `!agd change approve CR-XXXX` (human only; it bumps
 the baseline version and closes the window; it accepts only the files recorded in the window). Then
-stop and wait. The design PR
-(docs + change request + baseline.json) is reviewed and merged before implementation starts.
+stop and wait. Implementation starts only after the approval: design and code may share one branch
+and PR as long as the approval commit (docs + change request + baseline.json) comes before every
+implementation commit; CI refuses implementation committed before it (`IMPLEMENTATION_BEFORE_APPROVAL`).
+Projects with `change_control.require_prior_approval: true` instead require the design PR to be merged first.
 
 ## Quality bar
 

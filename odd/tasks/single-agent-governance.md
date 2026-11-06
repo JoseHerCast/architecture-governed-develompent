@@ -55,7 +55,7 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
   - optional: switch to the design model while a design window is open (`session.switchModel`)
   - analyst/architect stay available for users who prefer them
   - checks: scaffold tests, host test that the default agent is `agd`
-- [ ] T4 CI same-branch flow
+- [x] T4 CI same-branch flow
   - allow design and code in one branch when the approval commit precedes the implementation commits
   - checks: lifecycle tests for both orders
 - [ ] T5 Docs
@@ -77,7 +77,7 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
 | T1 | delegated writer (2+ non-trivial files) | done | RED: 10 new tests in ledger.test.mjs failed; GREEN: npm test 85/85 (parent re-ran). Seeding: lazy at next acceptance for baselines without `ids`; CR_EMPTY also applies to promote. |
 | T2 | delegated writer | done | RED: design-window/policy/plugin tests failed; GREEN: npm test 94/94 three times (parent), 55 s. Window state in `.engineering/local/design-window.json` (human-only). Follow-ups: shell writes inside a window are allowed but not recorded; ID ledger diffs the whole index, so IDs can be attributed to another CR approved while a window is open; host test for the window flow pending. T1 RDD assess: medium, under_budget. |
 | T3 | delegated writer | done | RED: 3 scaffold tests failed; GREEN: npm test 97/97 (parent re-ran). `default_agent` confirmed in the installed OpenCode V2 schema, not tested in a live OpenCode. `agd` needs a native `docs/**` allow (the guard cannot override a native deny), so only agents with that allow can edit inside a window; Gentle AI subagents cannot. Follow-ups: model switch on window open; `agd` mapping for projects with an existing models.json; host test. Delivery: user asked to continue without stopping, so the branch stays one unit (> 400 lines); the chain decision is deferred to the user. |
-| T4 | inline or delegated | pending | |
+| T4 | delegated writer | done | RED: 2 lifecycle tests failed; GREEN: npm test 98/98 (parent re-ran). Default `change_control.require_prior_approval: false` (ordered same-branch flow); `true` restores the strict rule. Existing installs keep `true` written in governance.json until changed. Squash commits pass only if the CR is approved in that commit. |
 | T5 | inline | pending | |
 
 ## Next step

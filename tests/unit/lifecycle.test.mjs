@@ -112,13 +112,16 @@ test("CI gate: design must be approved before code, normative text must equal ap
   assert.deepEqual(codes(gate({ branch: "cr/CR-0001-initial" })), []);
   assert.deepEqual(codes(gate({ crs: ["CR-0042"] })), ["CR_UNKNOWN"]);
 
-  // A change request approved in the same branch as its implementation is rejected.
+  // Implementation committed before its change request was approved in the same branch is rejected;
+  // strict mode (require_prior_approval) rejects any approval inside the same change.
   const cr = createChange(root, gov, { title: "Same-branch approval", type: "feature", introduces: ["FR-002"] });
   appendFileSync(path.join(root, "docs/product/requirements.md"), "\n## FR-002: Escalate confirmed incidents\n- Status: accepted\n");
   approveChange(root, gov, cr.id, { by: "Owner" });
   git(root, "add", "-A");
-  git(root, "commit", "-qm", "approve and implement at once");
-  assert.deepEqual(codes(gate({ crs: [cr.id] })), ["CR_APPROVED_IN_SAME_CHANGE"]);
+  git(root, "commit", "-qm", "approve after implementing");
+  assert.deepEqual(codes(gate({ crs: [cr.id] })), ["IMPLEMENTATION_BEFORE_APPROVAL"]);
+  const strict = { ...gov, change_control: { ...gov.change_control, require_prior_approval: true } };
+  assert.deepEqual(codes(verifyDiff(root, strict, { base: "main", branch: "feature", crs: [cr.id] })), ["CR_APPROVED_IN_SAME_CHANGE"]);
 
   // Editing a normative file without promotion fails.
   git(root, "checkout", "-q", "main");
@@ -141,6 +144,72 @@ test("CI gate: design must be approved before code, normative text must equal ap
   appendFileSync(path.join(root, "docs/product/business-rules.md"), "\nextra unapproved sentence\n");
   git(root, "commit", "-qam", "tamper");
   assert.deepEqual(codes(gate()), ["NORMATIVE_CHANGED_AFTER_APPROVAL"]);
+});
+
+test("CI gate: one branch may carry design, the human approval and then the implementation, in that order", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "Promote CR-0001");
+  const strict = { ...gov, change_control: { ...gov.change_control, require_prior_approval: true } };
+  const gate = (g = gov) => verifyDiff(root, g, { base: "main", branch: "feature" });
+  const codes = (r) => r.report.errors.map((e) => e.code);
+  const commitAll = (message) => {
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", message);
+  };
+  const design = (title) => {
+    const cr = createChange(root, gov, { title, type: "feature", introduces: ["FR-002"] });
+    appendFileSync(path.join(root, "docs/product/requirements.md"), "\n## FR-002: Escalate confirmed incidents\n- Status: accepted\n");
+    return cr;
+  };
+  const implement = (id) => {
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(path.join(root, "src/escalate.py"), Array.from({ length: 80 }, (_, i) => `e${i} = ${i}`).join("\n"));
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "Implement escalation", "-m", `Change-Request: ${id}`);
+  };
+
+  // Design → approval → implementation in one branch passes by default; strict mode wants the design merged first.
+  git(root, "checkout", "-qb", "ordered");
+  const ordered = design("Ordered flow");
+  commitAll("Design: escalation");
+  approveChange(root, gov, ordered.id, { by: "Owner" });
+  commitAll(`Approve ${ordered.id}`);
+  implement(ordered.id);
+  assert.deepEqual(codes(gate()), []);
+  assert.deepEqual(codes(gate(strict)), ["CR_APPROVED_IN_SAME_CHANGE"]);
+
+  // Implementation committed before the approval commit is refused, naming the commit and the CR.
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "reversed");
+  const reversed = design("Reversed flow");
+  commitAll("Design: escalation");
+  implement(reversed.id);
+  const early = git(root, "rev-parse", "--short=7", "HEAD").trim();
+  approveChange(root, gov, reversed.id, { by: "Owner" });
+  commitAll(`Approve ${reversed.id}`);
+  const result = gate();
+  assert.deepEqual(codes(result), ["IMPLEMENTATION_BEFORE_APPROVAL"]);
+  assert.ok(result.report.errors[0].message.includes(early) && result.report.errors[0].message.includes(reversed.id), result.report.errors[0].message);
+
+  // Squashed: one commit with design, approval and implementation passes because the CR is approved in it.
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "squashed");
+  const squashed = design("Squashed flow");
+  approveChange(root, gov, squashed.id, { by: "Owner" });
+  implement(squashed.id);
+  assert.equal(git(root, "rev-list", "--count", "main..HEAD").trim(), "1");
+  assert.deepEqual(codes(gate()), []);
+
+  // A rejected change request never authorizes implementation, whatever the order.
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "rejected");
+  const rejected = createChange(root, gov, { title: "Rejected flow", type: "feature" });
+  rejectChange(root, gov, rejected.id, { by: "Owner", reason: "no" });
+  commitAll(`Reject ${rejected.id}`);
+  implement(rejected.id);
+  assert.deepEqual(codes(gate()), ["CR_NOT_APPROVED"]);
 });
 
 test("direct design flow: design agents edit docs/, approval accepts it, CI separates design from code", () => {

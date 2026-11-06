@@ -6,7 +6,7 @@ import { CHANGE_STATES, PATHS, loadBaseline, loadModels } from "./config.mjs";
 import { buildIndex, isActive } from "./docs.mjs";
 import { CHANGE_TYPES, acceptedFingerprints, listChanges } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
-import { commitMessages, currentBranch, diffNumstat, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
+import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
@@ -216,6 +216,43 @@ function archivedStatus(root, gov, ref, id) {
   }
 }
 
+/** Commits in base..head, parents before children, as [{ sha, message, files[] }] (one git call). */
+function rangeCommits(root, base, head) {
+  const out = git(root, ["log", "--reverse", "--topo-order", "--no-renames", "--name-only", "--format=%x01%H%x02%B%x03", `${base}..${head}`], { allowFail: true }) ?? "";
+  return out.split("\x01").filter(Boolean).map((chunk) => {
+    const [sha, rest = ""] = chunk.split("\x02");
+    const [message = "", names = ""] = rest.split("\x03");
+    return { sha: sha.trim(), message, files: names.split("\n").map((l) => l.trim()).filter(Boolean) };
+  });
+}
+
+/**
+ * Same-branch flow: the first commit where `id` is approved (or archived as implemented) must be an ancestor
+ * of, or equal to, every implementation commit attributed to `id`. A commit is attributed to `id` when it
+ * changes implementation paths and either cites `id` or cites no change request at all (the branch name or
+ * PR text then applies to it). Merge commits list no files and are skipped; their parents are in the range.
+ * Returns the offending commit hashes.
+ */
+function implementationBeforeApproval(root, gov, commits, id) {
+  let approval = null;
+  for (const c of commits) {
+    const state = changesAt(root, gov, c.sha).get(id);
+    if (state === "approved" || (state === "archived" && archivedStatus(root, gov, c.sha, id) === "implemented")) {
+      approval = c.sha;
+      break;
+    }
+  }
+  const early = [];
+  for (const c of commits) {
+    if (!c.files.some((f) => matchAny(f, gov.implementation_paths) && !matchAny(f, gov.normative_paths))) continue;
+    const cited = crRefsFrom(c.message, gov);
+    if (cited.length && !cited.includes(id)) continue;
+    const ordered = approval && git(root, ["merge-base", "--is-ancestor", approval, c.sha], { allowFail: true }) !== null;
+    if (!ordered) early.push(c.sha);
+  }
+  return early;
+}
+
 function showTreeDirs(root, ref, dir) {
   const buf = showFile(root, ref, dir);
   if (!buf) return [];
@@ -310,9 +347,19 @@ export function verifyDiff(root, gov, options = {}) {
         else if (atHead === "proposed") r.error("CR_NOT_APPROVED", `Referenced ${id} is still proposed; it must be approved before implementation`);
         else if (atHead === "archived" && closedAs !== "implemented") {
           r.error("CR_NOT_APPROVED", `Referenced ${id} is ${closedAs ?? "archived without a status"}; only approved or implemented change requests authorize implementation`);
-        } else if (cc.require_prior_approval && atBase !== "approved" && atBase !== "archived") {
+        } else if (atBase === "approved" || atBase === "archived") {
+          r.note("CR_OK", `${id} is ${atHead}; implementation is authorized`);
+        } else if (cc.require_prior_approval) {
           r.error("CR_APPROVED_IN_SAME_CHANGE", `${id} must be approved on the base branch before implementation lands (design before code)`);
-        } else r.note("CR_OK", `${id} is ${atHead}; implementation is authorized`);
+        } else {
+          const early = implementationBeforeApproval(root, gov, rangeCommits(root, base, head), id);
+          if (early.length) {
+            r.error(
+              "IMPLEMENTATION_BEFORE_APPROVAL",
+              `${id} is approved in this change, but implementation commit(s) ${early.map((c) => c.slice(0, 12)).join(", ")} come before the approval commit. Commit the approval first, then the implementation.`,
+            );
+          } else r.note("CR_OK", `${id} is approved in this change before its implementation commits`);
+        }
       }
     }
   }

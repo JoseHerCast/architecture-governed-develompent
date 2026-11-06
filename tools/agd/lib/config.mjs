@@ -72,8 +72,10 @@ export const DEFAULT_GOVERNANCE = {
   change_control: {
     // Implementation diffs up to this many changed lines may land without a change request.
     trivial_max_changed_lines: 40,
-    // The referenced change request must already be approved on the base branch.
-    require_prior_approval: true,
+    // false (default): a change request may be approved in the same branch/PR as its implementation, as long
+    // as the approval commit is an ancestor of (or equal to) every implementation commit that cites it.
+    // true (strict): the change request must already be approved on the base branch (design PR merged first).
+    require_prior_approval: false,
     // When a change request carries drafts/, the promoted files must equal them byte-for-byte.
     normative_changes_must_match_drafts: true,
     cr_trailer: "Change-Request",
