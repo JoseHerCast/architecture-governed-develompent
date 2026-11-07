@@ -80,9 +80,20 @@ docs and tests for all of it. Out: model-routing changes, installer, proportiona
 | T4 | delegated writer | done | RED: 2 lifecycle tests failed; GREEN: npm test 98/98 (parent re-ran). Default `change_control.require_prior_approval: false` (ordered same-branch flow); `true` restores the strict rule. Existing installs keep `true` written in governance.json until changed. Squash commits pass only if the CR is approved in that commit. |
 | T5 | delegated writer (6 docs) | done | Structural readback; commands and codes grepped in code; npm test 98/98. compatibility.md marks the single-agent flow as unit-tested only. |
 
+## Live smoke (2026-11-06, Windows, OpenCode 2.2.5, opencode-go/kimi-k2.7-code)
+
+Throwaway project, one session, no agent switch. Passed: default agent `agd`; redesign request → preflight,
+CR created, asks for `!agd change design`, stops; refuses docs edits without a window; inside the window
+edits docs and each edit is recorded for the CR; human approve → ledger `added` matches `introduces`, window
+closed; implementation commit carries `Change-Request:`; `verify --diff` passes for design + code in one branch.
+About 100k input tokens. Not exercised live: the guard's deny (the model refused first; covered by the
+loopback host test); delegation to Gentle AI subagents (the agent implemented the small change itself).
+Fix: `agd` no longer offers other agents as a way around the window. Not an agd issue: replies in voseo come
+from the user's global Gentle AI persona (`~/.config/opencode/AGENTS.md`), which outranks the agent prompt.
+
 ## Follow-ups (not in this feature)
 
-- Host test in a live OpenCode: default agent, docs edit denied/allowed by window, edits recorded, model for `agd`.
+- Live check of the guard's deny path and of Gentle AI subagent delegation; run the loopback host test on Windows.
 - Switch to the design model while a window is open.
 - Record shell writes inside a window; scope the ID ledger diff to the window's files.
 - `agd upgrade` migration for `models.json` (`agd` mapping) and `require_prior_approval`.

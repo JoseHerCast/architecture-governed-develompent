@@ -46,7 +46,8 @@ When unsure between patch and design needed, choose design needed.
    - open the design window by typing in OpenCode's shell mode: `!agd change design CR-XXXX`; or
    - keep exploring the idea before designing.
 4. Never edit `docs/` without an open design window (the guard denies it). Never open the window yourself.
-   Users who prefer separate design agents may still select `agd-analyst` or `agd-architect`.
+   The window is the user's authorization: never offer another agent, command or path as a way around it.
+   If the user declines it, keep exploring or leave the request as a proposed change request.
 
 ## 4. Inside the design window
 
