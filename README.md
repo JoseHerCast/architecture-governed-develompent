@@ -159,7 +159,7 @@ Después abre `opencode` y pídele al agente `agd` (el agente por defecto): *"Ha
 de este proyecto"*. Abre `CR-0001` y te pide abrir su ventana de diseño (`!agd change design CR-0001`); diseña en el mismo
 chat. Cuando estés conforme: `!agd change approve CR-0001`. A partir de ahí `agd` implementa con Gentle AI. Si prefieres
 agentes separados, cambia con **Tab** a `agd-analyst` y luego a `agd-architect`. El flujo completo, con ejemplos, está en
-[docs/workflow.md](docs/workflow.md).
+[docs/workflow.md](docs/workflow.md). Repositorio nuevo o existente, paso a paso: [docs/getting-started.md](docs/getting-started.md).
 
 ## Trabajar desde OpenCode
 
@@ -244,6 +244,7 @@ docs/             documentación
 
 ## Documentación
 
+- [docs/getting-started.md](docs/getting-started.md): empezar en un repositorio nuevo o existente.
 - [docs/opencode.md](docs/opencode.md): trabajar desde OpenCode (comandos `/` y `!`).
 - [docs/documentation.md](docs/documentation.md): qué documentación lleva cada proyecto según su tamaño y riesgo.
 - [docs/workflow.md](docs/workflow.md): uso diario, del bootstrap a un feature, con ejemplo.

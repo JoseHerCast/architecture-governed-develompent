@@ -20,25 +20,30 @@ hace falta cambiar de agente; los agentes de diseño separados siguen disponible
 
 ## 1. Bootstrap del baseline (una vez por proyecto)
 
-1. `agd init <dir>` (instala BMAD) y commit en `main`.
-2. Crea la rama de diseño: `git checkout -b cr/CR-0001-initial-baseline`.
-3. `/bootstrap` (o Tab → `agd-analyst`): *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
-   incidentes."* Abre `CR-0001` y, con BMAD (`bmad-product-brief` → `bmad-prd` → `bmad-ux` si hay UI), escribe en
-   `docs/design/`. Las reglas de negocio van a `docs/product/business-rules.md`. En un código existente, primero hace
-   ingeniería inversa y marca lo inferido como supuesto.
-4. `/arquitectura CR-0001: LangGraph, puertos y adaptadores`. Usa `bmad-architecture` (`docs/design/architecture/`),
-   escribe los ADR, `components.json`, los contratos y las reglas ejecutables de `docs/architecture/rules.json`
-   (por ejemplo: `src/core/**` no puede importar `src/adapters/**`).
-5. Tab → `agd-analyst`: *"Épicas e historias"* (`bmad-create-epics-and-stories` → `docs/design/epics.md`).
-6. Opcional: `/revisar CR-0001`.
-7. Tú revisas (`/aprobar CR-0001` te prepara el resumen) y aceptas, en modo shell de OpenCode:
+Los pasos para un repositorio nuevo y para uno existente están en [getting-started.md](getting-started.md). Con el
+ejemplo SOC:
+
+1. `agd init <dir>` (instala BMAD) y commit en `main`. Rama de diseño: `git checkout -b cr/CR-0001-initial-baseline`.
+2. Pídeselo a `agd`: *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
+   incidentes."* Abre `CR-0001`, explica qué va a diseñar y te pide abrir la ventana. En un código existente,
+   primero hace ingeniería inversa y marca lo inferido como supuesto.
+3. `!agd change design CR-0001`. En el mismo chat, `agd` usa BMAD: `bmad-product-brief` → `bmad-prd` →
+   `bmad-ux` si hay UI → `bmad-architecture` (*"LangGraph, puertos y adaptadores"*) →
+   `bmad-create-epics-and-stories`. Escribe en `docs/design/`, las reglas de negocio en
+   `docs/product/business-rules.md`, y los ADR, `components.json`, los contratos y las reglas ejecutables de
+   `docs/architecture/rules.json` (por ejemplo: `src/core/**` no puede importar `src/adapters/**`).
+4. Opcional: `/revisar CR-0001`.
+5. Tú revisas (`/aprobar CR-0001` te prepara el resumen) y aceptas, en modo shell de OpenCode:
 
    ```text
    !agd change approve CR-0001
    ```
 
-   Valida que el baseline sea consistente (si no, no aprueba), lo fija en `1.0.0 accepted` y registra los archivos
-   con su huella. Commit, PR, revisión de CODEOWNERS, merge.
+   Valida que el baseline sea consistente (si no, no aprueba), lo fija en `1.0.0 accepted`, registra los archivos
+   con su huella y los IDs nuevos, y cierra la ventana. Commit, PR, revisión de CODEOWNERS, merge.
+
+Con agentes separados (alternativa): `/bootstrap` (o Tab → `agd-analyst`) para producto e historias y
+`/arquitectura CR-0001` (`agd-architect`) para la arquitectura; luego el mismo `approve`.
 
 ## 2. Un *feature* nuevo
 
@@ -71,7 +76,8 @@ integrado antes que el código.
 
 ## 3. Un *patch*
 
-*"El triage crea incidentes sin validar."* Contradice BR-1 aceptada: es un defecto. Gentle AI lo corrige citando BR-1.
+*"El triage crea incidentes sin validar."* Contradice BR-1 aceptada: es un defecto. `agd` lo corrige con Gentle AI
+citando BR-1.
 Hasta 40 líneas no necesita CR; si crece, el gate lo exige.
 
 ## 4. Implementación que choca con la arquitectura
