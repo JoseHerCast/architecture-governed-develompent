@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { loadBaseline, loadGovernance } from "../../tools/agd/lib/config.mjs";
 import { approveChange, closeChange, createChange, draftAdr, draftFile, listChanges, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
+import { readJsonc } from "../../tools/agd/lib/util.mjs";
 import { verifyDiff, verifyProject } from "../../tools/agd/lib/verify.mjs";
 
 function git(root, ...args) {
@@ -28,7 +29,7 @@ function project() {
 const validate = (root, gov) => () => verifyProject(root, gov).report.errors.map((e) => `${e.code}: ${e.message}`);
 
 function bootstrap(root, gov) {
-  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"] });
   const { draft } = draftFile(root, gov, cr.id, "docs/product/requirements.md");
   appendFileSync(path.join(root, draft), "\n## FR-001: Triage alerts\n- Status: accepted\n- Rules: BR-001\n\nGiven an alert…\n");
   const br = draftFile(root, gov, cr.id, "docs/product/business-rules.md");
@@ -61,7 +62,7 @@ test("approval refuses stale drafts; promotion refuses conflicts and rolls back 
   assert.throws(() => approveChange(root, gov, stale.id, { by: "Owner" }), /drafted against an older version/);
   rejectChange(root, gov, stale.id, { by: "Owner", reason: "stale" });
 
-  const bad = createChange(root, gov, { title: "Broken", type: "feature" });
+  const bad = createChange(root, gov, { title: "Broken", type: "feature", scope: ["src/**"] });
   const { draft } = draftFile(root, gov, bad.id, "docs/product/requirements.md");
   appendFileSync(path.join(root, draft), "\n## FR-002: Refers to nothing\nSee BR-404.\n");
   approveChange(root, gov, bad.id, { by: "Owner" });
@@ -78,7 +79,7 @@ test("approval refuses stale drafts; promotion refuses conflicts and rolls back 
 test("feature promotion bumps the minor version and records history", () => {
   const { root, gov } = project();
   bootstrap(root, gov);
-  const cr = createChange(root, gov, { title: "Enrichment", type: "feature", affects: ["FR-001"], introduces: ["FR-002"] });
+  const cr = createChange(root, gov, { title: "Enrichment", type: "feature", scope: ["src/**"], affects: ["FR-001"], introduces: ["FR-002"] });
   const { draft } = draftFile(root, gov, cr.id, "docs/product/requirements.md");
   appendFileSync(path.join(root, draft), "\n## FR-002: Enrich alerts with threat intel\n- Status: accepted\n- Rules: BR-001\n");
   approveChange(root, gov, cr.id, { by: "Owner" });
@@ -114,14 +115,14 @@ test("CI gate: design must be approved before code, normative text must equal ap
 
   // Implementation committed before its change request was approved in the same branch is rejected;
   // strict mode (require_prior_approval) rejects any approval inside the same change.
-  const cr = createChange(root, gov, { title: "Same-branch approval", type: "feature", introduces: ["FR-002"] });
+  const cr = createChange(root, gov, { title: "Same-branch approval", type: "feature", scope: ["src/**"], introduces: ["FR-002"] });
   appendFileSync(path.join(root, "docs/product/requirements.md"), "\n## FR-002: Escalate confirmed incidents\n- Status: accepted\n");
   approveChange(root, gov, cr.id, { by: "Owner" });
   git(root, "add", "-A");
   git(root, "commit", "-qm", "approve after implementing");
   assert.deepEqual(codes(gate({ crs: [cr.id] })), ["IMPLEMENTATION_BEFORE_APPROVAL"]);
   const strict = { ...gov, change_control: { ...gov.change_control, require_prior_approval: true } };
-  assert.deepEqual(codes(verifyDiff(root, strict, { base: "main", branch: "feature", crs: [cr.id] })), ["CR_APPROVED_IN_SAME_CHANGE"]);
+  assert.deepEqual(codes(verifyDiff(root, strict, { base: "main", branch: "feature", crs: [cr.id], governanceSource: "given" })), ["CR_APPROVED_IN_SAME_CHANGE"]);
 
   // Editing a normative file without promotion fails.
   git(root, "checkout", "-q", "main");
@@ -152,14 +153,15 @@ test("CI gate: one branch may carry design, the human approval and then the impl
   git(root, "add", "-A");
   git(root, "commit", "-qm", "Promote CR-0001");
   const strict = { ...gov, change_control: { ...gov.change_control, require_prior_approval: true } };
-  const gate = (g = gov) => verifyDiff(root, g, { base: "main", branch: "feature" });
+  // The strict variant is not committed on main, so it is passed as already-resolved governance.
+  const gate = (g = gov) => verifyDiff(root, g, { base: "main", branch: "feature", governanceSource: "given" });
   const codes = (r) => r.report.errors.map((e) => e.code);
   const commitAll = (message) => {
     git(root, "add", "-A");
     git(root, "commit", "-qm", message);
   };
   const design = (title) => {
-    const cr = createChange(root, gov, { title, type: "feature", introduces: ["FR-002"] });
+    const cr = createChange(root, gov, { title, type: "feature", scope: ["src/**"], introduces: ["FR-002"] });
     appendFileSync(path.join(root, "docs/product/requirements.md"), "\n## FR-002: Escalate confirmed incidents\n- Status: accepted\n");
     return cr;
   };
@@ -205,7 +207,7 @@ test("CI gate: one branch may carry design, the human approval and then the impl
   // A rejected change request never authorizes implementation, whatever the order.
   git(root, "checkout", "-q", "main");
   git(root, "checkout", "-qb", "rejected");
-  const rejected = createChange(root, gov, { title: "Rejected flow", type: "feature" });
+  const rejected = createChange(root, gov, { title: "Rejected flow", type: "feature", scope: ["src/**"] });
   rejectChange(root, gov, rejected.id, { by: "Owner", reason: "no" });
   commitAll(`Reject ${rejected.id}`);
   implement(rejected.id);
@@ -219,7 +221,7 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
 
   // Design PR: BMAD/design agents write the baseline directly inside CR-0001.
   git(root, "checkout", "-qb", "cr/CR-0001-baseline");
-  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"] });
   mkdirSync(path.join(root, "docs/design/prd"), { recursive: true });
   writeFileSync(path.join(root, "docs/design/prd/prd.md"), "#### FR-1: Triage alerts\n\nAnalysts triage. Constrained by BR-1.\n\n- **NFR-1**: p95 under 2 s.\n");
   appendFileSync(path.join(root, "docs/product/business-rules.md"), "\n## BR-1: Validate before incident\n- Status: accepted\n");
@@ -240,7 +242,7 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
   // Approval refuses an inconsistent baseline.
   git(root, "checkout", "-q", "main");
   git(root, "merge", "-q", "--ff-only", "cr/CR-0001-baseline");
-  const bad = createChange(root, gov, { title: "Broken design", type: "feature" });
+  const bad = createChange(root, gov, { title: "Broken design", type: "feature", scope: ["src/**"] });
   appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\n#### FR-3: Uses BR-99\n");
   assert.throws(() => approveChange(root, gov, bad.id, { by: "Owner", validate: validate(root, gov) }), /inconsistent.*UNKNOWN_REF/s);
   git(root, "checkout", "-q", "--", "docs");
@@ -257,7 +259,7 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
 
 test("untracked accepted baseline: verify warns, and approval still sees deletions and edits (fingerprints, not Git)", () => {
   const { root, gov } = project();
-  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"] });
   mkdirSync(path.join(root, "docs/design/prd"), { recursive: true });
   writeFileSync(path.join(root, "docs/design/prd/prd.md"), "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
   writeFileSync(path.join(root, "docs/design/notes.md"), "# Notes\n\nContext.\n");
@@ -266,7 +268,7 @@ test("untracked accepted baseline: verify warns, and approval still sees deletio
   assert.ok(warnings.includes("BASELINE_UNTRACKED"), `untracked baseline is reported (${warnings})`);
 
   // Consolidation: one accepted file is deleted, another edited, while still untracked in Git.
-  const next = createChange(root, gov, { title: "Consolidate", type: "structural" });
+  const next = createChange(root, gov, { title: "Consolidate", type: "structural", scope: ["src/**"] });
   execFileSync(process.platform === "win32" ? "cmd" : "rm", process.platform === "win32" ? ["/c", "del", path.join(root, "docs/design/notes.md")] : [path.join(root, "docs/design/notes.md")]);
   appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\nNotes merged here.\n");
   const approved = approveChange(root, gov, next.id, { by: "Owner", validate: validate(root, gov) });
@@ -279,4 +281,159 @@ test("untracked accepted baseline: verify warns, and approval still sees deletio
   git(root, "add", "-A");
   git(root, "commit", "-qm", "baseline");
   assert.ok(!verifyProject(root, gov).report.warnings.some((w) => w.code === "BASELINE_UNTRACKED"), "committed baseline: no warning");
+});
+
+// ---------------------------------------------------------------------------
+// The gate checks what the cited change request authorizes (scope), not only that one is approved.
+// ---------------------------------------------------------------------------
+
+const lines = (prefix, n = 80) => Array.from({ length: n }, (_, i) => `${prefix}${i} = ${i}`).join("\n");
+const errorCodes = (r) => r.report.errors.map((e) => e.code);
+const warningCodes = (r) => r.report.warnings.map((w) => w.code);
+
+function writeAt(root, rel, text) {
+  mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  writeFileSync(path.join(root, rel), text);
+}
+
+function commitAll(root, message) {
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", message);
+}
+
+/** A feature CR designed directly in docs/ and approved; `scope` omitted means a legacy CR approved without one. */
+function approvedFeature(root, gov, n, scope) {
+  const cr = createChange(root, gov, { title: `Feature ${n}`, type: "feature", introduces: [`FR-00${n}`], scope });
+  appendFileSync(path.join(root, "docs/product/requirements.md"), `\n## FR-00${n}: Feature ${n}\n- Status: accepted\n`);
+  const lenient = { ...gov, change_control: { ...gov.change_control, require_scope: false } };
+  approveChange(root, scope ? gov : lenient, cr.id, { by: "Owner" });
+  return cr;
+}
+
+test("change new records the scope; approving a feature or structural CR requires it, a patch does not", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  const scoped = createChange(root, gov, { title: "Billing", type: "feature", scope: ["src/billing/**", "tests/billing/**"] });
+  assert.deepEqual(listChanges(root, gov).find((c) => c.id === scoped.id).meta.scope, ["src/billing/**", "tests/billing/**"]);
+  rejectChange(root, gov, scoped.id, { by: "Owner" });
+
+  const out = execFileSync("node", [path.resolve("tools/agd/agd.mjs"), "change", "new", "Invoices", "--scope", "src/invoices/**,tests/invoices/**"], { cwd: root, encoding: "utf8", stdio: "pipe" });
+  const viaCli = listChanges(root, gov).find((c) => c.meta.title === "Invoices");
+  assert.ok(viaCli, out);
+  assert.deepEqual(viaCli.meta.scope, ["src/invoices/**", "tests/invoices/**"]);
+  rejectChange(root, gov, viaCli.id, { by: "Owner" });
+
+  for (const type of ["feature", "structural"]) {
+    const cr = createChange(root, gov, { title: `Unscoped ${type}`, type });
+    assert.throws(() => approveChange(root, gov, cr.id, { by: "Owner" }), { code: "CR_SCOPE_MISSING" });
+    rejectChange(root, gov, cr.id, { by: "Owner" });
+  }
+
+  const patch = createChange(root, gov, { title: "Clarify BR-001", type: "patch", affects: ["BR-001"] });
+  appendFileSync(path.join(root, "docs/product/business-rules.md"), "\nExample: duplicates are never escalated.\n");
+  assert.equal(approveChange(root, gov, patch.id, { by: "Owner" }).meta.status, "approved");
+
+  // Projects may opt out; a legacy CR approved without scope cannot be promoted while the rule is on.
+  const lenient = { ...gov, change_control: { ...gov.change_control, require_scope: false } };
+  const legacy = createChange(root, gov, { title: "Legacy", type: "feature", introduces: ["FR-002"] });
+  const { draft } = draftFile(root, gov, legacy.id, "docs/product/requirements.md");
+  appendFileSync(path.join(root, draft), "\n## FR-002: Legacy feature\n- Status: accepted\n");
+  approveChange(root, lenient, legacy.id, { by: "Owner" });
+  assert.throws(() => promoteChange(root, gov, legacy.id, { by: "Owner" }), { code: "CR_SCOPE_MISSING" });
+  assert.equal(promoteChange(root, lenient, legacy.id, { by: "Owner" }).version, "1.1.0");
+});
+
+test("CI gate: implementation must fall inside the scope of a cited change request", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  writeAt(root, "src/legacy/old.py", lines("old", 5));
+  const scoped = approvedFeature(root, gov, 2, ["src/billing/**", "tests/billing/**"]);
+  const legacy = approvedFeature(root, gov, 3);
+  const closed = approvedFeature(root, gov, 4, ["src/**"]);
+  closeChange(root, gov, closed.id, { by: "Owner" });
+  commitAll(root, "design on main");
+  const gate = (crs) => verifyDiff(root, gov, { base: "main", branch: "feature", crs });
+
+  // Inside the scope: authorized, and nothing to warn about.
+  git(root, "checkout", "-qb", "impl");
+  writeAt(root, "src/billing/invoice.py", lines("inv"));
+  writeAt(root, "tests/billing/test_invoice.py", lines("t", 5));
+  commitAll(root, "implement billing");
+  assert.deepEqual(errorCodes(gate([scoped.id])), []);
+  assert.ok(!warningCodes(gate([scoped.id])).includes("CR_WITHOUT_SCOPE"));
+
+  // Outside the scope (a new file and a deleted one): refused, naming the files and the change request.
+  writeAt(root, "src/other/x.py", lines("x", 3));
+  git(root, "rm", "-q", "src/legacy/old.py");
+  commitAll(root, "touch other modules");
+  const out = gate([scoped.id]);
+  assert.deepEqual(errorCodes(out), ["IMPLEMENTATION_OUT_OF_SCOPE"]);
+  for (const s of ["src/other/x.py", "src/legacy/old.py", scoped.id]) assert.ok(out.report.errors[0].message.includes(s), out.report.errors[0].message);
+  assert.ok(!out.report.errors[0].message.includes("src/billing/invoice.py"));
+
+  // A legacy change request approved without a scope still authorizes everything, with a warning.
+  const withLegacy = gate([scoped.id, legacy.id]);
+  assert.deepEqual(errorCodes(withLegacy), []);
+  assert.ok(warningCodes(withLegacy).includes("CR_WITHOUT_SCOPE"));
+
+  // A change request already closed on the base branch authorizes nothing new.
+  const afterClose = gate([closed.id]);
+  assert.deepEqual(errorCodes(afterClose), ["CR_CLOSED"]);
+  assert.match(afterClose.report.errors[0].message, /open a new change request/);
+
+  // Approved on base and closed as implemented in the same range: still valid.
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "impl-and-close");
+  writeAt(root, "src/billing/invoice.py", lines("inv"));
+  closeChange(root, gov, scoped.id, { by: "Owner" });
+  commitAll(root, "implement and close");
+  assert.deepEqual(errorCodes(gate([scoped.id])), []);
+});
+
+test("CI gate: code outside implementation_paths is governed; exempt paths are not", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  commitAll(root, "Promote CR-0001");
+  const gate = (crs) => verifyDiff(root, gov, { base: "main", branch: "feature", crs });
+
+  git(root, "checkout", "-qb", "backend");
+  writeAt(root, "backend/api.py", lines("api"));
+  commitAll(root, "backend code");
+  assert.deepEqual(errorCodes(gate()), ["IMPLEMENTATION_WITHOUT_CR"]);
+  assert.equal(gate().implLines, 80);
+  // CR-0001 authorizes src/** only.
+  assert.deepEqual(errorCodes(gate(["CR-0001"])), ["IMPLEMENTATION_OUT_OF_SCOPE"]);
+
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "tests-only");
+  writeAt(root, "tests/test_api.py", lines("t"));
+  commitAll(root, "tests are governed too");
+  assert.deepEqual(errorCodes(gate()), ["IMPLEMENTATION_WITHOUT_CR"]);
+
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-qb", "tooling");
+  writeAt(root, ".github/scripts/release.js", lines("const r"));
+  writeAt(root, ".claude/hooks/check.mjs", lines("const c"));
+  commitAll(root, "tooling outside the product");
+  assert.deepEqual(errorCodes(gate()), []);
+  assert.equal(gate().implLines, 0);
+});
+
+test("CI gate: a diff is judged with the governance of the base ref, not its own", () => {
+  const { root, gov } = project();
+  bootstrap(root, gov);
+  commitAll(root, "Promote CR-0001");
+
+  git(root, "checkout", "-qb", "relax");
+  const file = path.join(root, ".engineering/governance.json");
+  const relaxed = readJsonc(file);
+  relaxed.change_control = { ...(relaxed.change_control ?? {}), trivial_max_changed_lines: 100000, exempt_paths: ["src/**"] };
+  writeFileSync(file, JSON.stringify(relaxed, null, 2));
+  writeAt(root, "src/big.py", lines("big"));
+  commitAll(root, "relax the gate and add code");
+
+  const result = verifyDiff(root, loadGovernance(root), { base: "main", branch: "relax" });
+  assert.deepEqual(errorCodes(result), ["IMPLEMENTATION_WITHOUT_CR"]);
+  assert.ok(warningCodes(result).includes("GOVERNANCE_CHANGED"), warningCodes(result).join());
+  assert.ok(warningCodes(result).includes("HUMAN_ONLY_CHANGED"), "human-only changes are a warning, not a note");
 });

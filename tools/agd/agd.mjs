@@ -101,6 +101,8 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
 
 Change requests:
   change new "<title>" [--type feature|structural|patch] [--affects IDs] [--introduces IDs] [--risk]
+             [--scope "src/billing/**,tests/billing/**"]   Paths the CR authorizes for implementation
+                                         (required to approve a feature or structural CR)
   change draft <CR> <normative-file>     Copy a baseline file into the CR's drafts/ for editing
   change adr <CR> "<title>" [--supersedes ADR-0002]
   change list | show <CR> | rebase <CR>
@@ -622,6 +624,7 @@ function changeCommand(root, gov, sub, rest, flags) {
         type: flags.type ?? "feature",
         affects: list(flags.affects),
         introduces: list(flags.introduces),
+        scope: list(flags.scope),
         risk: flags.risk ?? "medium",
         author: flags.author ?? "agent",
       });

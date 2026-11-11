@@ -44,8 +44,8 @@ const writePrd = (root, text) => {
 test("a design window opens only for a proposed CR, one at a time, and closes without approving", () => {
   const { root, gov } = project();
   assert.throws(() => openDesignWindow(root, gov, "CR-0042", { by: "Owner" }), { code: "CR_NOT_FOUND" });
-  const a = createChange(root, gov, { title: "Enrich", type: "feature" });
-  const b = createChange(root, gov, { title: "Other", type: "feature" });
+  const a = createChange(root, gov, { title: "Enrich", type: "feature", scope: ["src/**"] });
+  const b = createChange(root, gov, { title: "Other", type: "feature", scope: ["src/**"] });
   const w = openDesignWindow(root, gov, a.id, { by: "Owner" });
   assert.equal(w.cr, a.id);
   assert.deepEqual(w.files, []);
@@ -62,7 +62,7 @@ test("a design window opens only for a proposed CR, one at a time, and closes wi
 test("recorded edits are deduplicated and ignored without a window", () => {
   const { root, gov } = project();
   assert.equal(recordDesignEdit(root, PRD), null);
-  const cr = createChange(root, gov, { title: "Enrich", type: "feature" });
+  const cr = createChange(root, gov, { title: "Enrich", type: "feature", scope: ["src/**"] });
   openDesignWindow(root, gov, cr.id, { by: "Owner" });
   recordDesignEdit(root, PRD);
   recordDesignEdit(root, "./" + PRD);
@@ -72,7 +72,7 @@ test("recorded edits are deduplicated and ignored without a window", () => {
 
 test("approving the window's CR accepts only its recorded, changed files and closes the window", () => {
   const { root, gov } = project();
-  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", introduces: ["FR-1"] });
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"], introduces: ["FR-1"] });
   openDesignWindow(root, gov, cr.id, { by: "Owner" });
   writePrd(root, "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
   recordDesignEdit(root, PRD);
@@ -86,7 +86,7 @@ test("approving the window's CR accepts only its recorded, changed files and clo
 
 test("approving another CR while a window is open never takes the window's files", () => {
   const { root, gov } = project();
-  const open = createChange(root, gov, { title: "Being designed", type: "feature" });
+  const open = createChange(root, gov, { title: "Being designed", type: "feature", scope: ["src/**"] });
   const other = createChange(root, gov, { title: "Rules", type: "patch" });
   openDesignWindow(root, gov, open.id, { by: "Owner" });
   writePrd(root, "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
@@ -99,12 +99,12 @@ test("approving another CR while a window is open never takes the window's files
 
 test("rejecting the window's CR closes the window; the ledger still refuses an empty CR", () => {
   const { root, gov } = project();
-  const base = createChange(root, gov, { title: "Initial baseline", type: "structural" });
+  const base = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"] });
   writePrd(root, "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
   approveChange(root, gov, base.id, { by: "Owner" });
   git(root, "add", "-A");
   git(root, "commit", "-qm", "baseline");
-  const cr = createChange(root, gov, { title: "Nothing", type: "feature" });
+  const cr = createChange(root, gov, { title: "Nothing", type: "feature", scope: ["src/**"] });
   openDesignWindow(root, gov, cr.id, { by: "Owner" });
   appendFileSync(path.join(root, RULES), "\n<!-- unrelated -->\n");
   assert.throws(() => approveChange(root, gov, cr.id, { by: "Owner" }), { code: "CR_EMPTY" });
@@ -115,7 +115,7 @@ test("rejecting the window's CR closes the window; the ledger still refuses an e
 
 test("CLI: change design opens and --close closes the window; status shows it", () => {
   const { root, gov } = project();
-  const cr = createChange(root, gov, { title: "Enrich", type: "feature" });
+  const cr = createChange(root, gov, { title: "Enrich", type: "feature", scope: ["src/**"] });
   const run = (...args) => execFileSync("node", [CLI, ...args], { cwd: root, encoding: "utf8", stdio: "pipe" });
   assert.match(run("change", "design", cr.id, "--by", "Owner"), new RegExp(`design window open for ${cr.id}`));
   recordDesignEdit(root, PRD);

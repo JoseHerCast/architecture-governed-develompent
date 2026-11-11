@@ -2,14 +2,14 @@
 // and (in CI) a diff only changes normative content through approved, promoted drafts.
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { CHANGE_STATES, PATHS, loadBaseline, loadModels } from "./config.mjs";
+import { CHANGE_STATES, PATHS, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
 import { buildIndex, isActive } from "./docs.mjs";
-import { CHANGE_TYPES, acceptedFingerprints, listChanges } from "./changes.mjs";
+import { CHANGE_TYPES, acceptedFingerprints, changeScope, listChanges } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
-import { assessDocumentation } from "./docsplan.mjs";
+import { CODE_EXT, assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
 
@@ -204,17 +204,68 @@ function changesAt(root, gov, ref) {
   return out;
 }
 
-/** Front-matter status of an archived change request at a git ref (implemented, rejected, withdrawn), or null. */
-function archivedStatus(root, gov, ref, id) {
-  const dir = showTreeDirs(root, ref, `${gov.changes_dir}/archived`).find((d) => d.startsWith(id));
-  const text = dir ? showFile(root, ref, `${gov.changes_dir}/archived/${dir}/change.md`) : null;
+/** Front matter of a change request in `state` at a git ref, or null when absent or unreadable. */
+function changeMetaAt(root, gov, ref, state, id) {
+  const dir = showTreeDirs(root, ref, `${gov.changes_dir}/${state}`).find((d) => d.startsWith(id));
+  const text = dir ? showFile(root, ref, `${gov.changes_dir}/${state}/${dir}/change.md`) : null;
   if (!text) return null;
   try {
-    return parseFrontmatter(text.toString("utf8"), `${ref}:${dir}/change.md`).data?.status ?? null;
+    return parseFrontmatter(text.toString("utf8"), `${ref}:${dir}/change.md`).data ?? null;
   } catch {
     return null;
   }
 }
+
+/** Front-matter status of an archived change request at a git ref (implemented, rejected, withdrawn), or null. */
+function archivedStatus(root, gov, ref, id) {
+  return changeMetaAt(root, gov, ref, "archived", id)?.status ?? null;
+}
+
+/**
+ * Governed implementation: anything under implementation_paths or with a code extension, except the
+ * baseline, human-only paths, change requests and change_control.exempt_paths. Tests are governed.
+ */
+function isGovernedImplementation(gov, file) {
+  const outside = [...(gov.normative_paths ?? []), ...(gov.human_only_paths ?? []), ...(gov.change_control?.exempt_paths ?? []), `${gov.changes_dir}/**`];
+  if (matchAny(file, outside)) return false;
+  return matchAny(file, gov.implementation_paths) || CODE_EXT.test(file);
+}
+
+/**
+ * The governance a diff is judged with: the one at the base ref, so a change cannot relax its own gate.
+ * Falls back to `working` when the base has no governance.json (first adoption).
+ */
+function governanceAtBase(root, working, base, head, r) {
+  const atBase = showFile(root, base, PATHS.governance);
+  if (!atBase) return working;
+  const atHead = showFile(root, head, PATHS.governance);
+  if (!atHead || !atBase.equals(atHead)) {
+    r.warn("GOVERNANCE_CHANGED", `${PATHS.governance} changes in this diff; the diff is judged with the governance of the base ref, and the new settings apply after it is merged (human review required)`);
+  }
+  return parseGovernance(atBase.toString("utf8"), `${base}:${PATHS.governance}`);
+}
+
+/**
+ * Every governed implementation file must match the scope of at least one authorizing change request.
+ * A change request without a scope (approved before scopes existed, or a patch) authorizes everything.
+ */
+function checkScope(r, impl, authorizing) {
+  const unscoped = authorizing.filter((a) => !a.scope.length);
+  for (const a of unscoped) {
+    r.warn("CR_WITHOUT_SCOPE", `${a.id} has no "scope" in its front matter, so it authorizes any implementation path; new change requests list the paths they authorize`);
+  }
+  if (!authorizing.length || unscoped.length) return;
+  const outside = impl.filter((f) => !authorizing.some((a) => matchAny(f.path, a.scope))).map((f) => f.path);
+  if (!outside.length) return;
+  const shown = outside.slice(0, MAX_LISTED_FILES).join(", ");
+  r.error(
+    "IMPLEMENTATION_OUT_OF_SCOPE",
+    `${outside.length} implementation file(s) are outside the scope of ${authorizing.map((a) => a.id).join(", ")}: ${shown}${outside.length > MAX_LISTED_FILES ? `, … (${outside.length - MAX_LISTED_FILES} more)` : ""}. Cite the change request that authorizes them, or open a new one.`,
+    { files: outside },
+  );
+}
+
+const MAX_LISTED_FILES = 10;
 
 /** Commits in base..head, parents before children, as [{ sha, message, files[] }] (one git call). */
 function rangeCommits(root, base, head) {
@@ -244,7 +295,7 @@ function implementationBeforeApproval(root, gov, commits, id) {
   }
   const early = [];
   for (const c of commits) {
-    if (!c.files.some((f) => matchAny(f, gov.implementation_paths) && !matchAny(f, gov.normative_paths))) continue;
+    if (!c.files.some((f) => isGovernedImplementation(gov, f))) continue;
     const cited = crRefsFrom(c.message, gov);
     if (cited.length && !cited.includes(id)) continue;
     const ordered = approval && git(root, ["merge-base", "--is-ancestor", approval, c.sha], { allowFail: true }) !== null;
@@ -262,12 +313,15 @@ function showTreeDirs(root, ref, dir) {
 
 /**
  * Change-control gate for a diff (used in CI on pull requests).
- * options: { base, head, branch, prText, crs[] }
+ * options: { base, head, branch, prText, crs[], governanceSource }
+ * The diff is judged with the governance.json of the base ref; `working` is used only when the base has none,
+ * or when the caller passes governanceSource: "given" (it already resolved the governance to apply).
  */
-export function verifyDiff(root, gov, options = {}) {
+export function verifyDiff(root, working, options = {}) {
   const r = new Report();
   const head = options.head ?? "HEAD";
   const base = mergeBase(root, options.base, head);
+  const gov = options.governanceSource === "given" ? working : governanceAtBase(root, working, base, head, r);
   const files = diffNumstat(root, base, head);
   const cc = gov.change_control;
 
@@ -283,11 +337,12 @@ export function verifyDiff(root, gov, options = {}) {
 
   const human = files.filter((f) => matchAny(f.path, gov.human_only_paths));
   const normative = files.filter((f) => matchAny(f.path, gov.normative_paths));
-  const impl = files.filter((f) => matchAny(f.path, gov.implementation_paths) && !matchAny(f.path, gov.normative_paths));
+  // Added, modified and deleted files alike (numstat lists a deleted file with its removed lines).
+  const impl = files.filter((f) => isGovernedImplementation(gov, f.path));
   const implLines = impl.reduce((n, f) => n + f.added + f.deleted, 0);
 
   if (human.length) {
-    r.note("HUMAN_ONLY_CHANGED", `Human-only paths changed (CODEOWNERS review required): ${human.map((f) => f.path).join(", ")}`);
+    r.warn("HUMAN_ONLY_CHANGED", `Human-only paths changed (CODEOWNERS review required): ${human.map((f) => f.path).join(", ")}`);
   }
 
   // Normative content must equal the drafts of a change request promoted in this diff.
@@ -339,6 +394,12 @@ export function verifyDiff(root, gov, options = {}) {
         `${implLines} implementation lines changed in ${impl.length} file(s) without a change request. Add "${cc.cr_trailer}: CR-XXXX" to a commit or the PR description, or use a cr/CR-XXXX-... branch.`,
       );
     } else {
+      const authorizing = [];
+      // A change request approved on the base keeps the scope the base has: the diff cannot widen it.
+      const authorize = (id, atBase, atHead) => {
+        const meta = atBase === "approved" ? changeMetaAt(root, gov, base, "approved", id) : changeMetaAt(root, gov, head, atHead, id);
+        authorizing.push({ id, scope: changeScope(meta) });
+      };
       for (const id of refs) {
         const atHead = stateAtHead.get(id);
         const atBase = stateAtBase.get(id);
@@ -347,8 +408,11 @@ export function verifyDiff(root, gov, options = {}) {
         else if (atHead === "proposed") r.error("CR_NOT_APPROVED", `Referenced ${id} is still proposed; it must be approved before implementation`);
         else if (atHead === "archived" && closedAs !== "implemented") {
           r.error("CR_NOT_APPROVED", `Referenced ${id} is ${closedAs ?? "archived without a status"}; only approved or implemented change requests authorize implementation`);
-        } else if (atBase === "approved" || atBase === "archived") {
+        } else if (atBase === "archived") {
+          r.error("CR_CLOSED", `Referenced ${id} was already closed on the base branch and no longer authorizes implementation; open a new change request`);
+        } else if (atBase === "approved") {
           r.note("CR_OK", `${id} is ${atHead}; implementation is authorized`);
+          authorize(id, atBase, atHead);
         } else if (cc.require_prior_approval) {
           r.error("CR_APPROVED_IN_SAME_CHANGE", `${id} must be approved on the base branch before implementation lands (design before code)`);
         } else {
@@ -358,9 +422,13 @@ export function verifyDiff(root, gov, options = {}) {
               "IMPLEMENTATION_BEFORE_APPROVAL",
               `${id} is approved in this change, but implementation commit(s) ${early.map((c) => c.slice(0, 12)).join(", ")} come before the approval commit. Commit the approval first, then the implementation.`,
             );
-          } else r.note("CR_OK", `${id} is approved in this change before its implementation commits`);
+          } else {
+            r.note("CR_OK", `${id} is approved in this change before its implementation commits`);
+            authorize(id, atBase, atHead);
+          }
         }
       }
+      checkScope(r, impl, authorizing);
     }
   }
   return { report: r, base, files, refs: [...refs], implLines };

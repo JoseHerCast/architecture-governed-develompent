@@ -114,7 +114,7 @@ const CHANGE_BODY = `
 <!-- Filled by the human approver (agd change approve). -->
 `;
 
-export function createChange(root, gov, { title, type = "feature", affects = [], introduces = [], risk = "medium", author = "agent" }) {
+export function createChange(root, gov, { title, type = "feature", affects = [], introduces = [], scope = [], risk = "medium", author = "agent" }) {
   if (!title) throw new AgdError("A change request needs a title");
   if (!CHANGE_TYPES.includes(type)) throw new AgdError(`Unknown change type "${type}" (use ${CHANGE_TYPES.join(", ")})`);
   const id = nextChangeId(root, gov);
@@ -132,6 +132,7 @@ export function createChange(root, gov, { title, type = "feature", affects = [],
     risk,
     affects,
     introduces,
+    scope,
     approved_by: null,
     approved_at: null,
   });
@@ -200,6 +201,20 @@ export function draftAdr(root, gov, id, { title, supersedes = [] }) {
   lock[target] = { base_sha256: null };
   writeJson(lockFile, lock);
   return { cr, adrId, target, draft: toPosix(path.relative(root, dest)) };
+}
+
+/** Globs a change request authorizes for implementation (front matter "scope"). */
+export function changeScope(meta) {
+  return [meta?.scope ?? []].flat().filter(Boolean).map(String);
+}
+
+/** Feature and structural change requests state what they authorize before a human accepts them. */
+function requireScope(gov, cr, action) {
+  if (gov.change_control?.require_scope === false || cr.meta.type === "patch" || changeScope(cr.meta).length) return;
+  throw new AgdError(
+    `Cannot ${action} ${cr.id}: a ${cr.meta.type ?? "feature"} change request must list the paths it authorizes. Add e.g. scope: ["src/billing/**", "tests/billing/**"] to the front matter of ${cr.relDir}/change.md (agd change new --scope sets it).`,
+    { code: "CR_SCOPE_MISSING" },
+  );
 }
 
 function move(cr, root, gov, state, fields) {
@@ -344,6 +359,7 @@ export function approveChange(root, gov, id, { by, note, validate }) {
   if (!by) throw new AgdError("Approval requires --by <name> (a human approver)");
   const cr = findChange(root, gov, id);
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}, only proposed changes can be approved`);
+  requireScope(gov, cr, "approve");
   const baseline = loadBaseline(root);
   const stale = [];
   for (const [target, entry] of Object.entries(cr.lock)) {
@@ -459,6 +475,7 @@ export function promoteChange(root, gov, id, { by, validate }) {
   const cr = findChange(root, gov, id);
   if (cr.state !== "approved") throw new AgdError(`${id} is ${cr.state}; only approved changes can be promoted`);
   if (cr.meta.promoted_at) throw new AgdError(`${id} was already promoted at ${cr.meta.promoted_at}`);
+  requireScope(gov, cr, "promote");
   const targets = cr.drafts.filter((d) => d !== ".gitkeep");
   const conflicts = [];
   for (const target of targets) {

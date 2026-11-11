@@ -1,7 +1,7 @@
 // Loading and defaulting of the project's .engineering/* configuration.
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { AgdError, readJsonc } from "./util.mjs";
+import { AgdError, parseJsonc, readJsonc } from "./util.mjs";
 import { resolveProfile } from "./profiles.mjs";
 
 export const PATHS = {
@@ -78,6 +78,10 @@ export const DEFAULT_GOVERNANCE = {
     require_prior_approval: false,
     // When a change request carries drafts/, the promoted files must equal them byte-for-byte.
     normative_changes_must_match_drafts: true,
+    // A feature or structural change request must list the paths it authorizes ("scope") to be approved.
+    require_scope: true,
+    // Never counted as governed implementation: tooling and vendored locations, not the product.
+    exempt_paths: [".opencode/**", ".claude/**", ".github/**", ".agents/**", ".atl/**", "_bmad/**", "_bmad-output/**", "node_modules/**"],
     cr_trailer: "Change-Request",
     branch_pattern: "(?:^|/)(CR-\\d{4})(?:\\b|-)",
   },
@@ -126,12 +130,21 @@ function merge(base, override) {
   return out;
 }
 
+function withDefaults(data, source) {
+  const gov = merge(DEFAULT_GOVERNANCE, data);
+  if (gov.schema_version !== 1) throw new AgdError(`${source}: unsupported schema_version ${gov.schema_version}`);
+  return gov;
+}
+
 export function loadGovernance(root) {
   const file = path.join(root, PATHS.governance);
   if (!existsSync(file)) throw new AgdError(`Missing ${PATHS.governance}`, { code: "NO_GOVERNANCE" });
-  const gov = merge(DEFAULT_GOVERNANCE, readJsonc(file));
-  if (gov.schema_version !== 1) throw new AgdError(`${PATHS.governance}: unsupported schema_version ${gov.schema_version}`);
-  return gov;
+  return withDefaults(readJsonc(file), PATHS.governance);
+}
+
+/** Governance from the text of a governance.json (e.g. read at a git ref), with the same defaults as loadGovernance. */
+export function parseGovernance(text, source = PATHS.governance) {
+  return withDefaults(parseJsonc(text, source), source);
 }
 
 /** The model policy. With profiles, the active profile is resolved into roles[role].models fallback chains. */

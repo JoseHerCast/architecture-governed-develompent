@@ -20,7 +20,7 @@ export function loadCatalog(root) {
   return parseJsonc(readFileSync(file, "utf8"), file);
 }
 
-const CODE_EXT = /\.(py|ts|tsx|js|jsx|mjs|cjs|go|java|kt|kts|cs|rb|php|rs|swift|scala|c|cc|cpp|h|hpp|vue|svelte|ex|exs|dart)$/i;
+export const CODE_EXT = /\.(py|ts|tsx|js|jsx|mjs|cjs|go|java|kt|kts|cs|rb|php|rs|swift|scala|c|cc|cpp|h|hpp|vue|svelte|ex|exs|dart)$/i;
 const UI_EXT = /\.(tsx|jsx|vue|svelte|html|css|scss|sass|less)$/i;
 
 // Signal → regexes over code contents. Kept deliberately conservative.
