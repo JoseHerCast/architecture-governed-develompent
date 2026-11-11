@@ -1,0 +1,2 @@
+# Managed files are compared byte for byte (hashes, tests): always LF, on every OS.
+* text=auto eol=lf
