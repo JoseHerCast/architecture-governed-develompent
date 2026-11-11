@@ -60,8 +60,12 @@ flowchart LR
    con estados (`superseded` redirige al sucesor) y un registro de IDs en `baseline.json` que impide reutilizarlos o
    borrarlos al aprobar. `odd/`, Engram (memoria operativa) y lo archivado son historial, nunca autoridad. Los agentes
    consultan solo lo relevante (`agd context FR-12`). Tres barreras: instrucciones y skills; permisos en tiempo de ejecución
-   (OpenCode + guard); y CI (código no trivial sin un CR aprobado o comprometido antes del commit de aprobación, o `docs/`
-   modificado sin aprobación o después de ella, no se integra).
+   (OpenCode + guard); y CI (código no trivial sin un CR aprobado, fuera del alcance que ese CR autoriza, amparado en
+   un CR ya cerrado o comprometido antes del commit de aprobación, o `docs/` modificado sin aprobación o después de
+   ella, no se integra). El CI juzga cada PR con el `governance.json` de la rama base: un PR no relaja su propio gate.
+   Cada CR declara su alcance y sus criterios de aceptación; la aprobación muestra un digest de lo que cambia y exige
+   `--ack` para reescribir un ítem aceptado o debilitar una regla; el implementador recibe la orden de trabajo
+   (`agd plan`) generada del CR, no un resumen.
 6. **Diseño con BMAD, ejecución con Gentle AI.** BMAD queda configurado para escribir en `docs/design/` con rutas fijas y las
    reglas del baseline inyectadas; agd elimina sus 11 skills de ejecución, que competirían con ODD. → [docs/bmad.md](docs/bmad.md)
 7. **Replicable y actualizable en cualquier máquina.** Un solo instalador (Node) para Linux, macOS y Windows con
@@ -171,7 +175,7 @@ No necesitas la terminal para el día a día. Dentro de OpenCode:
 - **Conversación normal** con `agd`, el agente por defecto: consulta, diseña cuando abres la ventana e implementa tras
   tu aprobación. **Tab** sigue cambiando a `agd-analyst`, `agd-architect` o el orquestador de Gentle AI.
 - **Modo shell `!`** para lo que solo tú decides: `!agd change design CR-0007`, `!agd change approve CR-0007`,
-  `!agd status`, `!agd routing report`.
+  `!agd change close CR-0007 --met all`, `!agd status`, `!agd routing report`.
 
 Los agentes ejecutan por sí mismos las consultas (`agd preflight`, `agd context`, `agd verify`). Detalle y un día de
 ejemplo: [docs/opencode.md](docs/opencode.md).
@@ -197,9 +201,12 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 |---|---|---|
 | `agd preflight "<petición>" --paths src/x.py` | agente / humano | Qué dice el baseline sobre la petición, conflictos, CRs abiertos |
 | `agd context FR-012 ADR-0003` · `--search` · `--paths` | agente | Texto normativo exacto, solo lo relevante, redirige lo *superseded* |
-| `agd change new "<título>" --type feature --affects FR-12` | agente | Abrir un change request (diseño o rediseño) |
+| `agd change new "<título>" --type feature --affects FR-12 --scope "src/x/**,tests/x/**"` | agente | Abrir un change request (diseño o rediseño) con las rutas de código que autoriza |
 | `agd change design CR-0007` · `--close` | **humano** | Abrir la ventana de diseño de un CR (permite editar `docs/` y registra los archivos) · cerrarla sin aprobar |
-| `agd change approve CR-0007` · `close` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs) · cerrar |
+| `agd change digest CR-0007` | agente / humano | Qué aceptaría la aprobación: IDs añadidos, cambiados y reescritos, cambios de reglas y `except`, archivos |
+| `agd change approve CR-0007 [--ack]` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs); `--ack` acepta los puntos de atención del digest |
+| `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, cada criterio con sus IDs y rutas, reglas, verificaciones |
+| `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2` | **humano** | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado |
 | `agd verify` · `agd verify --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR |
 | `agd arch check [archivos]` | agente / humano / CI | Reglas de arquitectura ejecutables (`docs/architecture/rules.json`) |
 | `agd docs [--expect has_api,…]` · `agd docs new <clave>` | agente / humano | Qué documentación corresponde ahora y por qué · crearla desde su plantilla |
@@ -224,9 +231,18 @@ Verificado el 2026-11-05 en Linux con binarios reales (detalle en [docs/compatib
   (ni por edición ni por shell); el arquitecto no puede escribir código.
 - `agd update` con versiones reales: Engram, OpenCode + SDK y BMAD hacia atrás y rollback, con `gentle-ai sync`.
 
-No verificado: llamadas a los modelos comerciales reales (los IDs de la política se validan en tu máquina con
-`agd models check`), macOS y Windows en ejecución real (el CI de este repo corre las pruebas unitarias en los tres
-sistemas), y la postura de Anthropic sobre usar Claude Pro desde OpenCode.
+Verificado después en Windows:
+
+- 2026-11-10: pruebas unitarias (`npm test`, 123/123) y prueba de host contra el binario real de OpenCode 2.2.5 con
+  modelo simulado (5/5), incluida la llegada de la orden de trabajo al prompt del subagente.
+- 2026-11-06: prueba en vivo del flujo de un solo agente (`agd`) con `opencode-go/kimi-k2.7-code`: preflight, CR,
+  ventana de diseño, aprobación, commit con `Change-Request:` y `verify --diff` con diseño y código en una rama.
+
+No verificado: los modelos comerciales de la política (sus IDs se validan en tu máquina con `agd models check`); con
+un modelo real, la negación del guard, la delegación a subagentes de Gentle AI y el flujo de alcance, criterios y
+orden de trabajo (cubiertos por pruebas unitarias y por la prueba de host con modelo simulado); la instalación real
+en macOS y Windows (el CI de este repo corre las pruebas unitarias en los tres sistemas); y la postura de Anthropic
+sobre usar Claude Pro desde OpenCode.
 
 ## Estructura del repositorio
 

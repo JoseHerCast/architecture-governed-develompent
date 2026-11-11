@@ -25,8 +25,9 @@ ejemplo SOC:
 
 1. `agd init <dir>` (instala BMAD) y commit en `main`. Rama de diseño: `git checkout -b cr/CR-0001-initial-baseline`.
 2. Pídeselo a `agd`: *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
-   incidentes."* Abre `CR-0001`, explica qué va a diseñar y te pide abrir la ventana. En un código existente,
-   primero hace ingeniería inversa y marca lo inferido como supuesto.
+   incidentes."* Abre `CR-0001` (`--type structural --scope "src/**,tests/**"`), explica qué va a diseñar y te pide
+   abrir la ventana. En un código existente, primero hace ingeniería inversa y marca lo inferido como supuesto.
+   `CR-0001` también necesita alcance y al menos un criterio de aceptación para aprobarse.
 3. `!agd change design CR-0001`. En el mismo chat, `agd` usa BMAD: `bmad-product-brief` → `bmad-prd` →
    `bmad-ux` si hay UI → `bmad-architecture` (*"LangGraph, puertos y adaptadores"*) →
    `bmad-create-epics-and-stories`. Escribe en `docs/design/`, las reglas de negocio en
@@ -36,11 +37,13 @@ ejemplo SOC:
 5. Tú revisas (`/aprobar CR-0001` te prepara el resumen) y aceptas, en modo shell de OpenCode:
 
    ```text
+   !agd change digest CR-0001
    !agd change approve CR-0001
    ```
 
-   Valida que el baseline sea consistente (si no, no aprueba), lo fija en `1.0.0 accepted`, registra los archivos
-   con su huella y los IDs nuevos, y cierra la ventana. Commit, PR, revisión de CODEOWNERS, merge.
+   `digest` muestra qué se va a aceptar. `approve` valida que el baseline sea consistente (si no, no aprueba), lo
+   fija en `1.0.0 accepted`, registra los archivos con su huella y los IDs nuevos, y cierra la ventana. Commit, PR,
+   revisión de CODEOWNERS, merge.
 
 Con agentes separados (alternativa): `/bootstrap` (o Tab → `agd-analyst`) para producto e historias y
 `/arquitectura CR-0001` (`agd-architect`) para la arquitectura; luego el mismo `approve`.
@@ -52,33 +55,92 @@ Con agentes separados (alternativa): `/bootstrap` (o Tab → `agd-analyst`) para
 **Con `agd`, en un chat y una rama:**
 
 1. Rama `cr/CR-0002-enrichment`. Pídeselo a `agd`: hace el preflight, abre `CR-0002`, explica qué cambia y te pide
-   abrir la ventana.
+   abrir la ventana. El CR nace con su alcance y sus criterios:
+
+   ```text
+   agd change new "Enrich alerts with threat intel" --type feature --introduces FR-7 \
+     --scope "src/enrichment/**,tests/enrichment/**"
+   ```
+
+   ```markdown
+   ## 6. Acceptance criteria
+   - AC-1 [FR-7]: An alert is enriched with threat intel before triage.
+   - AC-2 [FR-7, BR-1]: An alert that cannot be enriched is still validated.
+   ```
+
 2. `!agd change design CR-0002`. `agd` actualiza el PRD con `bmad-prd` (modo update, IDs estables: aparece `FR-7`, que
-   lista en `introduces`), las historias y, si hace falta, el spine y un ADR sucesor. Termina con `agd verify`.
-3. `!agd change approve CR-0002` (baseline `1.1.0`, cierra la ventana). Commit de aprobación: docs + CR + `baseline.json`.
-4. `agd` implementa con Gentle AI en la misma rama; commits con `Change-Request: CR-0002`. El gate exige que el commit
-   de aprobación preceda a los de implementación (`IMPLEMENTATION_BEFORE_APPROVAL`).
-5. Un PR con todo; al terminar: `!agd change close CR-0002`.
+   lista en `introduces`), las historias y, si hace falta, el spine y un ADR sucesor. Termina con `agd verify` y
+   `agd change digest CR-0002`.
+3. Revisa lo que vas a aceptar y aprueba:
+
+   ```text
+   !agd change digest CR-0002
+   !agd change approve CR-0002
+   ```
+
+   Baseline `1.1.0`; la ventana se cierra. Si el digest lista puntos de atención (un ítem aceptado reescrito o con
+   otro título, una regla eliminada o modificada, un `except` nuevo), `approve` falla con `APPROVAL_NEEDS_ACK` y no
+   escribe nada. Si es lo que quieres aceptar: `!agd change approve CR-0002 --ack`.
+   Commit de aprobación: docs + CR + `baseline.json`.
+4. `agd` ejecuta `agd plan CR-0002` (la orden de trabajo: alcance, cada criterio `CR-0002/AC-n` con los IDs que lo
+   gobiernan, reglas y verificaciones) e implementa con Gentle AI en la misma rama; commits con
+   `Change-Request: CR-0002`. El guard añade esa orden de trabajo a cada delegación a un subagente. El gate exige que
+   el commit de aprobación preceda a los de implementación (`IMPLEMENTATION_BEFORE_APPROVAL`) y que el código quede
+   dentro del alcance del CR (`IMPLEMENTATION_OUT_OF_SCOPE`).
+5. `agd` informa del resultado por criterio. Un PR con todo; al terminar, declaras los criterios:
+
+   ```text
+   !agd change close CR-0002 --met all
+   ```
+
+   Si alguno no se entregó a sabiendas: `--met AC-1 --waived AC-2`.
 
 **Con agentes de diseño separados (alternativa):**
 
-1. Rama `cr/CR-0002-enrichment`. `/disenar enriquecer alertas con threat intel`: abre `CR-0002`, actualiza el PRD con `bmad-prd` (modo update,
-   IDs estables: aparece `FR-7`), agrega historias.
+1. Rama `cr/CR-0002-enrichment`. `/disenar enriquecer alertas con threat intel`: abre `CR-0002` con su alcance y sus
+   criterios, actualiza el PRD con `bmad-prd` (modo update, IDs estables: aparece `FR-7`), agrega historias.
 2. Si afecta la arquitectura, `/arquitectura CR-0002`: actualiza el spine y, si cambia una decisión, escribe un ADR sucesor.
-3. `!agd change approve CR-0002` (baseline `1.1.0`), PR de diseño, merge.
-4. Rama `cr/CR-0002-impl`: `/implementar CR-0002`. Gentle AI ejecuta la revisión previa (sin ella no puede editar),
-   lee solo FR-7, sus historias, los ADR y las reglas del componente, y delega a sus subagentes.
-5. PR con `Change-Request: CR-0002`; el gate verifica que CR-0002 ya estaba aprobado en `main`.
-6. Al terminar: `!agd change close CR-0002`.
+3. `!agd change digest CR-0002` y `!agd change approve CR-0002` (baseline `1.1.0`; `--ack` si hay puntos de
+   atención), PR de diseño, merge.
+4. Rama `cr/CR-0002-impl`: `/implementar CR-0002`. Gentle AI ejecuta la revisión previa (sin ella no puede editar) y
+   `agd plan CR-0002`, lee solo FR-7, sus historias, los ADR y las reglas del componente, y delega a sus subagentes.
+5. PR con `Change-Request: CR-0002`; el gate verifica que CR-0002 ya estaba aprobado en `main` y que el código está
+   dentro de su alcance.
+6. Al terminar: `!agd change close CR-0002 --met all`. Ciérralo en el PR de implementación o después: un CR ya
+   archivado en `main` no autoriza código nuevo (`CR_CLOSED`).
 
 Con `change_control.require_prior_approval: true` (modo estricto) solo vale este segundo esquema: PR de diseño
 integrado antes que el código.
 
 ## 3. Un *patch*
 
-*"El triage crea incidentes sin validar."* Contradice BR-1 aceptada: es un defecto. `agd` lo corrige con Gentle AI
-citando BR-1.
-Hasta 40 líneas no necesita CR; si crece, el gate lo exige.
+*"El triage crea incidentes sin validar."* Contradice BR-1 aceptada: es un defecto, no un cambio de diseño.
+
+| Tamaño de la corrección | Qué hace falta |
+|---|---|
+| Hasta 40 líneas de código (`change_control.trivial_max_changed_lines`) | Nada más: `agd` lo corrige con Gentle AI citando BR-1 |
+| Más de 40 líneas | Un CR `--type patch` con alcance, aprobado por ti. No cambia el baseline ni abre ventana de diseño |
+
+**Corrección por encima del umbral:**
+
+1. `agd` abre el CR:
+
+   ```text
+   agd change new "Validate alerts before opening incidents" --type patch --affects BR-1 --scope "src/triage/**,tests/triage/**"
+   ```
+
+   En un `patch` los criterios de aceptación son opcionales; si los escribes, usan el mismo formato.
+2. Tú lo apruebas. No hay nada que diseñar, así que no se abre la ventana:
+
+   ```text
+   !agd change approve CR-0004
+   ```
+
+   El baseline no cambia de versión (`no baseline change, baseline stays v1.1.0`). Commit del CR aprobado.
+3. `agd` implementa con `Change-Request: CR-0004`; el gate comprueba el alcance igual que en un *feature*.
+4. `!agd change close CR-0004` (con `--met all` si el CR tiene criterios).
+
+Si la corrección exige cambiar un requisito, una regla o un ADR, deja de ser un *patch*: es la sección 2.
 
 ## 4. Implementación que choca con la arquitectura
 
@@ -106,7 +168,8 @@ qué modelo resuelve OpenCode para cada agente.
 
 ## 6. Rendir las cuotas
 
-- Pasa contratos, no conversaciones: el *Preflight report* y el CR son el contexto de los subagentes.
+- Pasa contratos, no conversaciones: el *Preflight report* y la orden de trabajo del CR (`agd plan CR-XXXX`) son el
+  contexto de los subagentes.
 - `agd context` con IDs o `--paths`; evita que los agentes lean `docs/` completo.
 - Opus solo en sesiones de arquitectura; los títulos de sesión corren en GLM.
 - Escala de modelo por evidencia (tests que fallan dos veces, revisión con defectos), no por defecto.

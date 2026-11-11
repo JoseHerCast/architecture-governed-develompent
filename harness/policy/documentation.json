@@ -37,7 +37,7 @@
       "title": "Decisiones de arquitectura (ADR)",
       "purpose": "Por qué se eligió cada cosa importante; evita rediscutir y deshacer decisiones.",
       "present": { "ids": { "prefix": "ADR", "min": 2 } },
-      "create": { "agd": "agd change adr <CR> \"<decisión>\"" }
+      "create": { "agd": "agd change design <CR> (lo ejecuta un humano); el ADR se escribe en docs/architecture/adr/ dentro de la ventana de diseño" }
     },
     {
       "key": "components", "level": 1, "owner": "agd-architect", "requires_signal": "has_code",

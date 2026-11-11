@@ -96,6 +96,76 @@ cuando la política nombra agentes que OpenCode ya no carga.
    instalar): diseño y código en PRs separados. Cámbialo a `false` si quieres el flujo en una sola rama.
 4. El registro de IDs de `baseline.json` se crea solo en la siguiente aprobación ([governance.md](governance.md#registro-de-ids)).
 
+## Proyectos instalados antes del alcance, los criterios y la orden de trabajo
+
+Después de `agd upgrade`, el CLI vendorizado, el guard y las skills aplican reglas nuevas aunque tu
+`.engineering/governance.json` no las mencione: `agd upgrade` no modifica ese archivo y las claves que faltan toman
+su valor por defecto. Qué significa cada regla: [governance.md](governance.md).
+
+**Valores por defecto nuevos**
+
+| Clave | Valor | Efecto |
+|---|---|---|
+| `change_control.require_scope` | `true` | Ningún CR se aprueba sin `scope` (rutas de código que autoriza) |
+| `change_control.require_acceptance` | `true` | Un CR `feature` o `structural` no se aprueba sin criterios de aceptación |
+| `change_control.exempt_paths` | `.opencode/**`, `.claude/**`, `.github/**`, `.agents/**`, `.atl/**`, `_bmad/**`, `_bmad-output/**`, `node_modules/**` | Rutas que nunca cuentan como código gobernado |
+| `runtime.inject_work_order` | `true` | El guard añade la orden de trabajo (`agd plan`) a cada delegación a un subagente |
+| `runtime.work_order_max_chars` | `8000` | Tamaño máximo de ese bloque |
+
+**Qué empieza a fallar**
+
+| Situación | Resultado | Qué hacer |
+|---|---|---|
+| Aprobar (o promover) un CR sin `scope`, incluidos los que ya estaban en `proposed` | `CR_SCOPE_MISSING` | Añadir `scope: ["src/x/**", "tests/x/**"]` al *front matter* de `change.md` |
+| Aprobar un CR `feature` o `structural` sin criterios | `CR_ACCEPTANCE_MISSING` | Añadir líneas `- AC-1 [FR-3]: …` en su sección "Acceptance criteria" |
+| Aprobar un CR cuya sección "Acceptance criteria" tiene texto libre | `CR_ACCEPTANCE_MALFORMED` | Dejar en la sección solo líneas de criterio |
+| PR con más de 40 líneas de código fuera de `implementation_paths` (por ejemplo `scripts/`, `tools/` o tests en otra carpeta) | `IMPLEMENTATION_WITHOUT_CR`: ese código ahora está gobernado | Citar un CR aprobado, o añadir la ruta a `exempt_paths` |
+| PR con código fuera del `scope` del CR citado | `IMPLEMENTATION_OUT_OF_SCOPE` | Citar el CR que lo autoriza o abrir uno nuevo |
+| PR que cita un CR ya archivado en la rama base | `CR_CLOSED` | Abrir un CR nuevo (para una corrección, `--type patch`) |
+| Aprobar un cambio que reescribe un ítem aceptado, o que elimina, modifica o exceptúa una regla | `APPROVAL_NEEDS_ACK` | Revisar el digest y repetir con `--ack` |
+| Reescribir el texto de un ítem aceptado sin listarlo en `affects` | `ID_REWRITTEN_WITHOUT_AFFECTS` | Listarlo en `affects` |
+| `agd change draft` o `agd change adr` con una ventana de diseño abierta | `DESIGN_WINDOW_OPEN_USE_DOCS` | Editar `docs/` dentro de la ventana |
+| Cerrar como `implemented` un CR con criterios | `CR_CRITERIA_UNSTATED` | `agd change close CR-XXXX --met all` (o `--met`/`--waived` por criterio) |
+
+**Qué solo avisa**
+
+- Un CR aprobado antes de este cambio, sin `scope`, sigue autorizando cualquier ruta: el gate avisa `CR_WITHOUT_SCOPE`
+  y no falla. Sin criterios con el formato nuevo, se cierra como antes, sin `--met`.
+- `HUMAN_ONLY_CHANGED` y `GOVERNANCE_CHANGED` son avisos del gate, no errores.
+
+**Qué se siembra solo, en la siguiente aprobación**
+
+- Huellas de texto por ID (`body_sha256`): se registran sin comparar. La comprobación de texto reescrito empieza con
+  la aprobación siguiente.
+- Registro de reglas (`rules` en `baseline.json`): si esa aprobación no toca `docs/architecture/rules.json`, las
+  reglas actuales quedan registradas como aceptadas. Si lo toca, agd no puede saber qué cambió: la aprobación falla
+  con `APPROVAL_NEEDS_ACK` una sola vez; revisa el archivo completo y repite con `--ack`.
+
+**Cómo relajar cada regla**
+
+En `.engineering/governance.json` (ruta solo humana), añade las claves que quieras cambiar dentro de los objetos
+`change_control` y `runtime` que ya existen:
+
+```json
+{
+  "change_control": {
+    "require_scope": false,
+    "require_acceptance": false,
+    "exempt_paths": [".opencode/**", ".claude/**", ".github/**", ".agents/**", ".atl/**", "_bmad/**", "_bmad-output/**", "node_modules/**", "scripts/**"]
+  },
+  "runtime": {
+    "inject_work_order": false
+  }
+}
+```
+
+- `exempt_paths` es una lista: la tuya sustituye a la lista por defecto completa. Copia los valores por defecto y
+  añade tus rutas.
+- No hay interruptor para volver a gobernar solo `implementation_paths`: lo que no deba exigir CR se declara en
+  `exempt_paths`.
+- El gate de CI juzga cada PR con el `governance.json` de la rama base. Un cambio de estas claves aplica a partir
+  del PR siguiente a su merge; en el PR que lo introduce, el gate avisa `GOVERNANCE_CHANGED`.
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

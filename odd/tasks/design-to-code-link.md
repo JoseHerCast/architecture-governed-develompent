@@ -32,8 +32,8 @@ audit #1 blockers.
 
 ## Decisions
 
-- `scope` is a list of globs in the CR front matter, approved by the human with the CR. Feature and structural
-  CRs need it at approval; legacy approved CRs without it only warn in CI.
+- `scope` is a list of globs in the CR front matter, approved by the human with the CR. Every CR type needs it
+  at approval, patch included (decided after T1); legacy approved CRs without it only warn in CI.
 - A CR archived on the base branch no longer authorizes new code.
 - Governed code = `implementation_paths` plus any tracked file with a code extension, minus
   `change_control.exempt_paths`.
@@ -67,7 +67,7 @@ audit #1 blockers.
   - `agd.md` delegation template; policy reconciles the authority of `odd/` specs with the CR
   - `change close --status implemented` requires `--met`/`--waived` covering every criterion
   - checks: unit tests first (RED), plugin test for the hook, `npm test`; live hook behaviour stays unverified
-- [ ] T4 Docs
+- [x] T4 Docs
   - governance.md, workflow.md, getting-started.md, upgrade.md (migration), compatibility.md
   - checks: structural readback, commands and codes grepped in code
 
@@ -88,7 +88,20 @@ audit #1 blockers.
 | T1 | delegated writer (2+ non-trivial files) | done | 2f58cbb. RED: 4 new lifecycle tests failed; GREEN: npm test 102/102 (parent re-ran after LF fix). Scope is read at the base ref when the CR is approved on base, so a PR cannot widen it. `${changes_dir}/**` is always exempt. Runtime guard and `UNMAPPED_IMPLEMENTATION` still use `implementation_paths` only. RDD assess: medium, under_budget. Decision after T1: scope is required for every CR type, patch included (done in T2), to close the unscoped-patch loophole. |
 | T2 | delegated writer | done | RED: 14 tests failed (11 new, 3 adapted); GREEN: npm test 113/113 (parent re-ran). About 670 insertions: acceptance is now planned without writing, then written, and a rule registry in baseline.json records previous rules. Shapes: `ids[ID].body_sha256`; top-level `rules[AR] = {sha256, except}`; `history[].ids.rewritten`; `history[].rules`. A patch CR with no baseline change is recorded only in the CR front matter (no history entry, no version bump). Rewrite checks apply only to items in the accepted files. First approval touching rules.json on a baseline without a rule registry needs `--ack` once. Open: title changes are not attention items yet (T3); `harness/policy/documentation.json:40` still suggests `agd change adr` (T4). |
 | T3 | delegated writer | done | RED: 6 failures (new plan tests, 3 delegation tests, title ack, agents may run plan); GREEN: npm test 123/123 (parent re-ran). Criterion line: `- AC-1 [FR-3, BR-2]: text` under the acceptance section of change.md; other non-blank lines there are an error (`CR_ACCEPTANCE_MALFORMED`). New: `agd plan <CR>`, `change close --met/--waived`, `change_control.require_acceptance`, `runtime.inject_work_order`, `runtime.work_order_max_chars`. The guard appends the block to `call.input.prompt` (field taken from the host fixture). Open: no CLI flag for criteria on `change new`; with several approved CRs the guard gives a pointer even when one is the started change; `agd verify` does not warn about malformed criteria in proposed CRs. |
+| Host | inline (one mechanical test line) | done | e0911e0. The loopback host test (real OpenCode 2.2.5 binary, fake model) passes 5/5 on Windows with `AGD_HOST_TEST=1` and `AGD_OPENCODE_BIN` set to the real `opencode.exe`; it asserts that the work order reaches the subagent prompt. The test now sets `AGD_STATE_DIR` so limits stay inside the test home. |
+| T4 | delegated writer (7 docs) | done | Structural readback: every documented command, flag, code and key grepped in code; examples are real output from a scratch project. npm test 123/123 (parent re-ran). |
+
+## Follow-ups (not in this feature)
+
+- Defect: approving a patch CR on a branch that already carries an approved design change re-accepts that branch's normative files and bumps the baseline (`changedNormativeFiles` diffs against the main branch).
+- `change close --met/--waived` is silently ignored on a CR without criteria.
+- `agd change new` has no flag for acceptance criteria; `agd verify` does not warn about malformed criteria in proposed CRs.
+- With several approved CRs the guard injects a pointer even when one is the started change.
+- `verify --strict` does not promote `--diff` warnings; the CI workflow still runs the PR's own vendored CLI.
+- `docs/documentation.md:42` still lists `agd change adr` as the way to create ADRs.
+- Not exercised with a real model: the scope/criteria/plan flow and delegation to Gentle AI subagents.
+- Still open from audit #2: H4 shell guard, H5 rule types, H7 unapproved text labelled accepted, M1-M7. From audit #1: human edits in the window, hidden human-only commands, `reject` of approved CRs.
 
 ## Next step
 
-T4.
+User decides delivery: one PR for the branch or chained PRs; push and merge are the user's.

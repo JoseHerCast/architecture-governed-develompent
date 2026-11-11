@@ -18,23 +18,27 @@ Requisito previo: agd instalado en la máquina (ver [README](../README.md#instal
 
 2. Abre `opencode`. El agente por defecto es `agd`. Pídele:
    *"Haz el bootstrap del baseline. Es <qué hace el producto, para quién>."*
-3. `agd` crea `CR-0001`, explica qué va a diseñar y se detiene. Abre el modo diseño desde el modo shell de OpenCode:
+3. `agd` crea `CR-0001`, explica qué va a diseñar y se detiene. Como todo CR, `CR-0001` declara su alcance (`scope`:
+   las rutas de código que autoriza, por ejemplo `src/**` y `tests/**`) y, antes de aprobarse, al menos un criterio
+   de aceptación. Abre la ventana de diseño desde el modo shell de OpenCode:
 
    ```text
    !agd change design CR-0001
    ```
 
-4. Diseñáis en el mismo chat con BMAD. El agente pregunta de una en una y escribe:
+4. El diseño se hace en el mismo chat con BMAD. El agente pregunta de una en una y escribe:
    visión, requisitos (`FR-…`), reglas de negocio (`BR-…`), arquitectura, ADR y reglas ejecutables
-   (`docs/architecture/rules.json`). Termina con `agd verify` y te pide aprobar.
-5. Revisa `docs/` y aprueba:
+   (`docs/architecture/rules.json`). Completa los criterios de aceptación del CR (una línea cada uno:
+   `- AC-1 [FR-1, BR-1]: …`), termina con `agd verify` y te pide aprobar.
+5. Revisa `docs/` y lo que la aprobación va a aceptar, y aprueba:
 
    ```text
+   !agd change digest CR-0001
    !agd change approve CR-0001
    ```
 
-   La línea base queda en `1.0.0 accepted` y el modo diseño se cierra. Haz commit de `docs/`, `changes/` y
-   `.engineering/baseline.json`.
+   La línea base queda en `1.0.0 accepted` y la ventana de diseño se cierra. Si falta el alcance o un criterio,
+   `approve` lo indica y no escribe nada. Haz commit de `docs/`, `changes/` y `.engineering/baseline.json`.
 
 ## Repositorio existente
 
@@ -60,19 +64,29 @@ Igual en los dos casos. Le pides cosas a `agd` en lenguaje normal y él las clas
 | La petición… | `agd`… | Tú… |
 |---|---|---|
 | es una pregunta | responde citando los IDs | — |
-| corrige código que no cumple la línea base (*patch*) | lo corrige citando los IDs | revisas el PR |
-| está cubierta por un CR aprobado | implementa con `Change-Request: CR-XXXX` | revisas el PR |
-| exige cambiar el diseño | crea el CR, explica por qué y se detiene | abres `!agd change design CR-XXXX` o sigues explorando |
-| — dentro del modo diseño | diseña en el mismo chat y pide aprobar | apruebas con `!agd change approve CR-XXXX` |
-| — tras la aprobación | implementa con Gentle AI en la misma rama | revisas el PR y cierras con `!agd change close CR-XXXX` |
+| corrige código que no cumple la línea base (*patch*, hasta 40 líneas) | lo corrige citando los IDs | revisas el PR |
+| es esa misma corrección, pero más grande | crea un CR `--type patch` con alcance; no cambia la línea base | apruebas con `!agd change approve CR-XXXX` |
+| está cubierta por un CR aprobado | ejecuta `agd plan CR-XXXX` e implementa con `Change-Request: CR-XXXX` | revisas el PR |
+| exige cambiar el diseño | crea el CR con su alcance y sus criterios de aceptación, explica por qué y se detiene | abres `!agd change design CR-XXXX` o sigues explorando |
+| — dentro de la ventana de diseño | diseña en el mismo chat y pide aprobar | revisas `!agd change digest CR-XXXX` y apruebas con `!agd change approve CR-XXXX` (con `--ack` si el digest lista puntos de atención) |
+| — tras la aprobación | implementa con Gentle AI en la misma rama, dentro del alcance del CR, e informa del resultado por criterio | revisas el PR y cierras con `!agd change close CR-XXXX --met all` |
 
 Diseño y código pueden ir en la misma rama y el mismo PR, siempre que el commit de aprobación vaya antes que los
-de implementación (el CI lo comprueba).
+de implementación (el CI lo comprueba, igual que comprueba que el código está dentro del alcance del CR).
+
+| Concepto | Qué es | Dónde se escribe |
+|---|---|---|
+| Alcance (`scope`) | Rutas de código que el CR autoriza | `agd change new … --scope "src/x/**,tests/x/**"` o el *front matter* de `change.md` |
+| Criterios de aceptación | Qué significa "terminado": `- AC-1 [FR-3, BR-2]: …` | Sección "Acceptance criteria" de `change.md` |
+| Digest | Qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención | `agd change digest CR-XXXX` |
+| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`) | `agd change close CR-XXXX --met all` |
+
+Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-aceptación-del-cr).
 
 ## Comprobar que todo está bien
 
 - [ ] `agd verify` pasa.
-- [ ] `agd status` muestra la línea base `accepted` y ningún modo diseño abierto.
+- [ ] `agd status` muestra la línea base `accepted` y ninguna ventana de diseño abierta.
 - [ ] Al abrir `opencode`, el agente activo es `agd`.
 
 ## Siguiente lectura

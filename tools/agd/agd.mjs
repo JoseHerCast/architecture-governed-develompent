@@ -115,7 +115,8 @@ Change requests:
   change digest <CR>                     What approving would accept: IDs added/changed/rewritten, rule and
                                          except changes, files. Read-only; attention items need --ack
   change approve <CR> [--by NAME] [--ack]   (human only) accept the window's edits; --ack acknowledges the
-                                         attention items of the digest (rewritten items, weakened rules)
+                                         attention items of the digest (rewritten or retitled items,
+                                         removed or changed rules, added except)
   change reject  <CR> [--by NAME] [--reason TEXT]   (human only)
   change list | show <CR> | rebase <CR>
   Alternative without a design window (never mixed with one):
