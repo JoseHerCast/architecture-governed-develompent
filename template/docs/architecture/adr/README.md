@@ -14,6 +14,8 @@ superseded_by: null
 ---
 ```
 
-ADRs are created as drafts with `agd change adr <CR-ID> "<title>"` and become part of the
-baseline when a human promotes the change request. A superseded ADR stays in place for
-history; the index redirects agents to its successor.
+ADRs are written in this folder inside the design window of a change request
+(`agd change design <CR-ID>`, opened by a human) and become part of the baseline when a human
+approves it. Without a design window, `agd change adr <CR-ID> "<title>"` creates the ADR as a
+draft that a human promotes. A superseded ADR stays in place for history; the index redirects
+agents to its successor.

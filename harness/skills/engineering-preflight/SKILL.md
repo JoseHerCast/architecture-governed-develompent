@@ -38,7 +38,7 @@ anyone plans or writes code. Spend tokens on the relevant items only.
    | Class | Meaning | Next |
    |---|---|---|
    | question | No change requested | Answer with citations |
-   | patch | Code is wrong w.r.t. the accepted baseline, small and local | Implement via ODD, cite the IDs |
+   | patch | Code is wrong w.r.t. the accepted baseline, small and local (at most 40 changed implementation lines, `change_control.trivial_max_changed_lines`) | Implement via ODD, cite the IDs; a larger fix needs an approved `--type patch` CR with a scope |
    | authorized | An approved change request covers it | Implement via ODD with `Change-Request: CR-XXXX` |
    | design needed | New/changed behavior, rule, story, UX, API, data, boundary or ADR; or the work cannot be done without deviating from the architecture | `engineering-change` skill, then **stop** and ask the user to open a design window (`!agd change design CR-XXXX`) |
    | conflict | The request contradicts an accepted BR, ADR, story or contract | Report it, open a CR, **stop** |

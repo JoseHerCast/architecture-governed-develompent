@@ -4,8 +4,9 @@ description: >
   Establish (or re-establish) the engineering baseline before feature work: product brief,
   requirements (PRD), business rules, user journeys, UX, architecture, ADRs, component map,
   contracts, epics and user stories. Use for a new project, for an existing codebase without
-  trustworthy documentation, or when the baseline is not yet accepted. Run by design agents
-  (agd-analyst, agd-architect) with BMAD; ends with a change request for human approval.
+  trustworthy documentation, or when the baseline is not yet accepted. Run by the agd
+  agent inside an open design window, or by the optional design agents (agd-analyst,
+  agd-architect), with BMAD; ends with a change request for human approval.
 ---
 
 # Engineering bootstrap
@@ -17,14 +18,17 @@ source of truth by every implementation agent. Use the strongest reasoning model
 ## 0. Open the change request and size the documentation
 
 ```bash
-node .engineering/agd/agd.mjs change new "Initial engineering baseline" --type structural
+node .engineering/agd/agd.mjs change new "Initial engineering baseline" --type structural --scope "src/**,tests/**"
 node .engineering/agd/agd.mjs docs --expect <signals the product will have, e.g. has_api,has_database,has_pii>
 ```
+
+As the `agd` agent, ask the user to open the design window (`!agd change design CR-XXXX`) and wait:
+`docs/` cannot be edited before that. `--scope` lists the paths the bootstrap authorizes for implementation.
 
 The documentation report (skill `engineering-docs`) is the checklist of this bootstrap: produce exactly the
 documents it requires for the project's level and risks, no more. The sections below say how.
 
-## 1. Product and requirements (agd-analyst + BMAD)
+## 1. Product and requirements (agd in the design window, or agd-analyst; BMAD)
 
 | Step | BMAD skill | Writes |
 |---|---|---|
@@ -41,7 +45,7 @@ For an **existing codebase**: reverse-engineer facts from code, tests, schemas a
 mark inferred statements as assumptions (`[ASSUMPTION: …]` in BMAD documents, `Status: proposed`
 for rules) and list open questions. Never present inferences as decisions.
 
-## 2. Architecture (agd-architect + BMAD)
+## 2. Architecture (agd in the design window, or agd-architect; BMAD)
 
 - `bmad-architecture` → `docs/design/architecture/` (the architecture spine).
 - One ADR per significant decision in `docs/architecture/adr/ADR-NNNN-*.md` (front matter `id`,
@@ -58,7 +62,7 @@ for rules) and list open questions. Never present inferences as decisions.
   a rule in its `"except": [...]` list (explicit, reviewable debt) and record it in the change request,
   instead of weakening the rule; new code is held to the rule from day one.
 
-## 3. Stories (agd-analyst + BMAD)
+## 3. Stories (agd in the design window, or agd-analyst; BMAD)
 
 `bmad-create-epics-and-stories` → `docs/design/epics.md`. Stories reference the FRs they deliver.
 They are part of the baseline: implementation follows them, it does not rewrite them.

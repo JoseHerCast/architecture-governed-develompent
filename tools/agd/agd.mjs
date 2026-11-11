@@ -10,6 +10,7 @@ import { buildIndex } from "./lib/docs.mjs";
 import {
   activeChange,
   approveChange,
+  changeDigest,
   closeChange,
   closeDesignWindow,
   createChange,
@@ -22,6 +23,7 @@ import {
   promoteChange,
   rebaseChange,
   rejectChange,
+  renderDigest,
   startChange,
   stopChange,
 } from "./lib/changes.mjs";
@@ -45,7 +47,7 @@ import { verifyDiff, verifyProject } from "./lib/verify.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BOOLEAN_FLAGS = new Set(["in-harness", 
   "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
-  "check", "close", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
+  "check", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
 ]);
 
 export function parseArgs(argv) {
@@ -96,20 +98,24 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   preflight "<request>" [--paths p] [--ids a,b]
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
   docs [--expect has_ui,has_api,…]       Documentation happy path: level, what is missing and why
-  docs new <key>                         Create a document from its template (design agents / human)
+  docs new <key>                         Create a document from its template (inside a design window, or design agents)
   configure                              Regenerate .opencode/opencode.jsonc, .claude/settings.json, AGENTS.md block
 
 Change requests:
   change new "<title>" [--type feature|structural|patch] [--affects IDs] [--introduces IDs] [--risk]
              [--scope "src/billing/**,tests/billing/**"]   Paths the CR authorizes for implementation
-                                         (required to approve a feature or structural CR)
+                                         (required to approve a CR of any type, patch included)
+  change design <CR> | --close          (human only) open the design window: the agent edits docs/ for this CR
+  change digest <CR>                     What approving would accept: IDs added/changed/rewritten, rule and
+                                         except changes, files. Read-only; attention items need --ack
+  change approve <CR> [--by NAME] [--ack]   (human only) accept the window's edits; --ack acknowledges the
+                                         attention items of the digest (rewritten items, weakened rules)
+  change reject  <CR> [--by NAME] [--reason TEXT]   (human only)
+  change list | show <CR> | rebase <CR>
+  Alternative without a design window (never mixed with one):
   change draft <CR> <normative-file>     Copy a baseline file into the CR's drafts/ for editing
   change adr <CR> "<title>" [--supersedes ADR-0002]
-  change list | show <CR> | rebase <CR>
-  change design <CR> | --close          (human only) let the agent edit the baseline for this CR
-  change approve <CR> [--by NAME]        (human only)
-  change reject  <CR> [--by NAME] [--reason TEXT]   (human only)
-  change promote <CR> [--by NAME]        (human only) drafts → baseline, version bump
+  change promote <CR> [--by NAME] [--ack]   (human only) drafts → baseline, version bump
   change start <CR> | stop               (human only) mark the change being implemented
   change close <CR> [--status implemented|withdrawn] (human only)
 
@@ -628,7 +634,12 @@ function changeCommand(root, gov, sub, rest, flags) {
         risk: flags.risk ?? "medium",
         author: flags.author ?? "agent",
       });
-      out(`✓ ${cr.id} created at ${cr.relDir}/change.md\n  Draft normative files with: agd change draft ${cr.id} <path>\n  ADR drafts with:            agd change adr ${cr.id} "<title>"`);
+      out(`✓ ${cr.id} created at ${cr.relDir}/change.md
+  Next: fill its impact analysis, then ask the user to open the design window by typing: !agd change design ${cr.id}
+  Inside the window, edit docs/ directly; "agd change digest ${cr.id}" shows what the approval will accept.`);
+      if (!list(flags.scope).length) {
+        out(`⚠ No scope: ${cr.id} cannot be approved until its front matter lists the paths it authorizes, e.g. scope: ["src/billing/**", "tests/billing/**"] (or create it with --scope).`);
+      }
       return;
     }
     case "draft": {
@@ -673,15 +684,24 @@ function changeCommand(root, gov, sub, rest, flags) {
       if (!rest[0]) throw new AgdError("Usage: agd change design <CR-ID> | agd change design --close");
       const w = openDesignWindow(root, gov, rest[0], { by: humanName(root, flags) });
       out(`✓ design window open for ${w.cr}: any agent may now edit the baseline; each edited file is recorded for ${w.cr}.
-  Approve with "agd change approve ${w.cr}" (accepts only the recorded files) or close with "agd change design --close".`);
+  Review with "agd change digest ${w.cr}", approve with "agd change approve ${w.cr}" (accepts only the recorded files) or close with "agd change design --close".`);
+      return;
+    }
+    case "digest": {
+      if (!rest[0]) throw new AgdError("Usage: agd change digest <CR-ID>");
+      out(renderDigest(changeDigest(root, gov, rest[0])));
       return;
     }
     case "approve": {
-      const cr = approveChange(root, gov, rest[0], { by: humanName(root, flags), note: flags.note, validate });
-      if (cr.meta.baseline_after) {
-        const files = [cr.meta.accepted_files ?? []].flat();
-        out(`✓ ${cr.id} approved by ${cr.meta.approved_by}: baseline v${cr.meta.baseline_after} accepted${files.length ? `\n${files.map((f) => `  ~ ${f}`).join("\n")}` : ""}\n  Commit docs/, the change request and .engineering/baseline.json together (CODEOWNERS reviews the PR).\n  Implementation then references it: "Change-Request: ${cr.id}".`);
-      } else out(`✓ ${cr.id} approved by ${cr.meta.approved_by} → ${cr.relDir}\n  It carries drafts: apply them with "agd change promote ${cr.id}".`);
+      const cr = approveChange(root, gov, rest[0], { by: humanName(root, flags), note: flags.note, validate, ack: Boolean(flags.ack) });
+      if (cr.digest) out(renderDigest(cr.digest));
+      if (!cr.meta.baseline_after) {
+        out(`✓ ${cr.id} approved by ${cr.meta.approved_by} → ${cr.relDir}\n  It carries drafts: apply them with "agd change promote ${cr.id}"${cr.digest?.attention.length ? " --ack (the attention items above are acknowledged there)" : ""}.`);
+      } else if (cr.digest?.baseline.changed) {
+        out(`✓ ${cr.id} approved by ${cr.meta.approved_by}: baseline v${cr.meta.baseline_after} accepted\n  Commit docs/, the change request and .engineering/baseline.json together (CODEOWNERS reviews the PR).\n  Implementation then references it: "Change-Request: ${cr.id}".`);
+      } else {
+        out(`✓ ${cr.id} approved by ${cr.meta.approved_by}: no baseline change, baseline stays v${cr.meta.baseline_after}\n  Commit the change request. Implementation then references it: "Change-Request: ${cr.id}".`);
+      }
       for (const w of cr.warnings ?? []) out(`⚠ ${w.code}: ${w.message}`);
       return;
     }
@@ -691,8 +711,9 @@ function changeCommand(root, gov, sub, rest, flags) {
       return;
     }
     case "promote": {
-      const r = promoteChange(root, gov, rest[0], { by: humanName(root, flags), validate });
-      out(`✓ ${r.cr.id} promoted: baseline v${r.version}\n${r.files.map((f) => `  ~ ${f}`).join("\n") || "  (no normative files)"}\n  Commit, then implement with "Change-Request: ${r.cr.id}" in commits.`);
+      const r = promoteChange(root, gov, rest[0], { by: humanName(root, flags), validate, ack: Boolean(flags.ack) });
+      out(renderDigest(r.digest));
+      out(`✓ ${r.cr.id} promoted: baseline v${r.version}\n  Commit, then implement with "Change-Request: ${r.cr.id}" in commits.`);
       for (const w of r.warnings ?? []) out(`⚠ ${w.code}: ${w.message}`);
       return;
     }

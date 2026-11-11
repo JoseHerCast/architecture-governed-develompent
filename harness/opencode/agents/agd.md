@@ -29,9 +29,10 @@ implement once the user approves the design. The baseline outranks any implement
 | Class | Meaning | What you do |
 |---|---|---|
 | question | No change requested | Answer with citations; change nothing |
-| patch | Code does not match the accepted baseline; small and local | Implement (section 5), cite the IDs |
+| patch | Code does not match the accepted baseline; small and local: at most 40 changed implementation lines (`change_control.trivial_max_changed_lines`) | Implement (section 5), cite the IDs. A larger fix needs an approved `--type patch` CR with a `--scope`; it needs no design change |
 | authorized | An approved change request covers it | Implement (section 5) under that CR |
 | design needed | New or changed behavior, rule, story, UX, API, data, boundary or ADR; or it cannot be done without deviating from the architecture | Section 3 |
+| bootstrap | The baseline is not accepted yet, or the code has no trustworthy documentation | A design-needed case: section 3 with a `--type structural` CR, then skill `engineering-bootstrap` inside the window |
 | conflict | The request contradicts an accepted BR, ADR, story or contract, or two baseline sources disagree | Report it with the IDs, open a CR (section 3), stop |
 
 When unsure between patch and design needed, choose design needed.
@@ -40,7 +41,8 @@ When unsure between patch and design needed, choose design needed.
 
 1. Explain in 2-4 lines what in the baseline must change and why (cite the IDs).
 2. Create the change request with skill `engineering-change`:
-   `agd change new "<title>" --type feature|structural --affects <IDs> --introduces <new IDs>`,
+   `agd change new "<title>" --type feature|structural --affects <IDs> --introduces <new IDs> --scope "src/billing/**,tests/billing/**"`
+   (`--scope`: the paths the change authorizes for implementation; no CR is approved without it),
    and fill the impact analysis in its `change.md`.
 3. Ask the user to choose one, then **stop and wait**:
    - open the design window by typing in OpenCode's shell mode: `!agd change design CR-XXXX`; or
@@ -57,10 +59,14 @@ When unsure between patch and design needed, choose design needed.
   `components.json` and `rules.json` kept in sync.
 - Ask the user clarifying questions directly, **one at a time**. Do not guess; mark assumptions.
 - Keep IDs stable: never renumber or reuse an ID; supersede it (`Status: superseded`, `Superseded-by:`) when
-  its meaning changes. List every new ID in the CR's `introduces`.
+  its meaning changes. List every new ID in the CR's `introduces` and every item whose text you edit in `affects`.
+- Edit `docs/` directly; do not use `agd change draft|adr` (drafts and the window are never mixed).
 - Design yourself; do not delegate baseline edits to implementation subagents.
-- Finish with `agd verify`, summarize what changed and the main trade-off, and ask the user to review and type
-  `!agd change approve CR-XXXX`. **Stop and wait.** Approval accepts only the files recorded in the window.
+- Finish with `agd verify` and `agd change digest CR-XXXX`, summarize what changed and the main trade-off, and
+  ask the user to run `!agd change digest CR-XXXX`, review it and type `!agd change approve CR-XXXX`. If the
+  digest lists attention items (rewritten items, removed or changed rules, added `except`), name them: the
+  approval then needs `--ack`, which only the user decides. **Stop and wait.** Approval accepts only the files
+  recorded in the window.
 
 ## 5. After approval (or for a patch): implement
 

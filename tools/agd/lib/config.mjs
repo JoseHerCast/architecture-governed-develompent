@@ -78,7 +78,7 @@ export const DEFAULT_GOVERNANCE = {
     require_prior_approval: false,
     // When a change request carries drafts/, the promoted files must equal them byte-for-byte.
     normative_changes_must_match_drafts: true,
-    // A feature or structural change request must list the paths it authorizes ("scope") to be approved.
+    // Every change request must list the paths it authorizes ("scope") to be approved.
     require_scope: true,
     // Never counted as governed implementation: tooling and vendored locations, not the product.
     exempt_paths: [".opencode/**", ".claude/**", ".github/**", ".agents/**", ".atl/**", "_bmad/**", "_bmad-output/**", "node_modules/**"],

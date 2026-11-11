@@ -5,13 +5,25 @@ import path from "node:path";
 import { ID_PATTERN, INACTIVE_STATUSES, ITEM_STATUSES, loadComponents } from "./config.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { literalPrefix, matchAny, matchGlob } from "./glob.mjs";
-import { toPosix } from "./util.mjs";
+import { sha256, toPosix } from "./util.mjs";
 
 const KIND_BY_PREFIX = { FR: "requirement", BR: "business-rule", NFR: "non-functional", CT: "contract", ADR: "decision" };
 const HEADING = /^(#{1,6})\s+(?:\*\*)?((?:FR|BR|NFR|CT)-\d+)\b(?:\*\*)?\s*[:\-–—.]?\s*(.*)$/;
 // BMAD also defines items as bold bullets: "- **NFR-2**: p95 latency below 2 s".
 const BULLET = /^(\s*)[-*]\s+\*\*((?:FR|BR|NFR|CT)-\d+)\b[^*]*\*\*\s*[:\-–—.]?\s*(.*)$/;
 const META = /^\s*(?:[-*]\s*)?(?:\*\*)?(status|superseded[ -]by|supersedes|owner|since)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$/i;
+
+// Lines that carry an item's lifecycle, not its meaning: they never count as a rewrite of the body.
+const BODY_META = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:status|superseded[ _-]by|supersedes|owner|since)(?:\*\*)?\s*:/i;
+
+/**
+ * Fingerprint of an item's body: its indexed text without the heading line (the title is tracked on its
+ * own) and without lifecycle lines, with LF line endings and no trailing whitespace.
+ */
+export function bodyHash(item) {
+  const lines = String(item?.text ?? "").split(/\r?\n/).slice(1);
+  return sha256(lines.filter((l) => !BODY_META.test(l)).map((l) => l.trimEnd()).join("\n").trim());
+}
 
 function idsIn(text) {
   return [...new Set(text.match(ID_PATTERN) ?? [])];
@@ -113,8 +125,18 @@ export function parseAdr(relFile, text) {
 /**
  * Index every normative item. Returns { items: Map, errors: [], warnings: [], sources: [] }.
  * Errors are structural problems that make the baseline ambiguous; the caller decides severity.
+ * `overlay` (Map: repository-relative path -> file to read instead) indexes the baseline as it would be
+ * with those files in place, without writing anything (the drafts of a change request).
  */
-export function buildIndex(root, gov) {
+export function buildIndex(root, gov, { overlay = new Map() } = {}) {
+  const read = (rel) => readFileSync(overlay.get(rel) ?? path.join(root, rel), "utf8");
+  /** Files under a directory (on disk plus the overlay) as sorted repository-relative paths. */
+  const filesUnder = (relDir, filter) => {
+    const dir = relDir.replace(/\/$/, "");
+    const found = listFiles(path.join(root, dir), filter).map((f) => toPosix(path.relative(root, f)));
+    const extra = [...overlay.keys()].filter((rel) => rel.startsWith(`${dir}/`) && filter(path.posix.basename(rel)));
+    return [...new Set([...found, ...extra])].sort();
+  };
   const items = new Map();
   const errors = [];
   const warnings = [];
@@ -144,10 +166,8 @@ export function buildIndex(root, gov) {
   for (const glob of gov.normative_paths ?? []) {
     const base = literalPrefix(glob).replace(/\/$/, "");
     const dir = path.join(root, base);
-    if (!existsSync(dir)) continue;
-    const files = statSync(dir).isDirectory() ? listFiles(dir, (f) => f.endsWith(".md")) : [dir];
-    for (const file of files) {
-      const rel = toPosix(path.relative(root, file));
+    const onDisk = !existsSync(dir) ? [] : statSync(dir).isDirectory() ? listFiles(dir, (f) => f.endsWith(".md")) : [dir];
+    for (const rel of [...onDisk.map((file) => toPosix(path.relative(root, file))), ...overlay.keys()]) {
       if (!matchGlob(rel, glob) || !rel.endsWith(".md")) continue;
       if ((decisionsDir && rel.startsWith(decisionsDir)) || (contractsDir && rel.startsWith(contractsDir))) continue;
       if (matchAny(rel, n.index_exclude ?? [])) continue;
@@ -160,17 +180,16 @@ export function buildIndex(root, gov) {
   }
   for (const rel of [...mdSources].sort()) {
     sources.push(rel);
-    for (const item of parseMarkdownItems(rel, readFileSync(path.join(root, rel), "utf8"))) add(item);
+    for (const item of parseMarkdownItems(rel, read(rel))) add(item);
   }
 
   if (n.decisions_dir) {
     const dir = path.join(root, n.decisions_dir);
     if (!existsSync(dir)) warnings.push({ code: "MISSING_SOURCE", message: `Decisions directory ${n.decisions_dir} does not exist` });
-    for (const file of listFiles(dir, (f) => f.endsWith(".md") && !isTemplate(f))) {
-      const rel = toPosix(path.relative(root, file));
+    for (const rel of filesUnder(n.decisions_dir, (f) => f.endsWith(".md") && !isTemplate(f))) {
       sources.push(rel);
       try {
-        const adr = parseAdr(rel, readFileSync(file, "utf8"));
+        const adr = parseAdr(rel, read(rel));
         if (!adr) errors.push({ code: "ADR_NO_FRONTMATTER", file: rel, message: `${rel}: ADR without front matter` });
         else add(adr);
       } catch (error) {
@@ -180,11 +199,10 @@ export function buildIndex(root, gov) {
   }
 
   if (n.contracts_dir) {
-    for (const file of listFiles(path.join(root, n.contracts_dir), (f) => !isTemplate(f))) {
-      const rel = toPosix(path.relative(root, file));
+    for (const rel of filesUnder(n.contracts_dir, (f) => !isTemplate(f))) {
       sources.push(rel);
       if (!rel.endsWith(".md")) continue;
-      const text = readFileSync(file, "utf8");
+      const text = read(rel);
       let fm = null;
       try {
         fm = parseFrontmatter(text, rel).data;

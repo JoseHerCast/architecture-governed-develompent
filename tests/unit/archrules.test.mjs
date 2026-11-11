@@ -67,3 +67,14 @@ test("verify validates the rules and reports violations in the repository", () =
   const { report } = verifyProject(root, gov);
   assert.ok(report.errors.some((e) => e.code === "ARCHITECTURE_VIOLATION" && /ADR-0001/.test(e.message)));
 });
+
+test("validateRules: an except that covers every from pattern is an error (the rule can never fire)", () => {
+  const index = { items: new Map() };
+  const base = { from: ["src/core/**", "web/core/**"], forbid_paths: ["src/adapters/**"] };
+  const problems = (rules) => validateRules({ file: "docs/architecture/rules.json", rules }, index);
+  assert.ok(problems([{ id: "AR-1", ...base, except: ["web/core/**", "src/core/**"] }]).some((p) => /AR-1.*can never fire/.test(p)), "identical patterns");
+  assert.ok(problems([{ id: "AR-2", ...base, except: ["**"] }]).some((p) => /AR-2.*can never fire/.test(p)), "catch-all");
+  assert.ok(problems([{ id: "AR-3", ...base, except: ["src/**", "web/**"] }]).some((p) => /AR-3.*can never fire/.test(p)), "a wider prefix");
+  assert.deepEqual(problems([{ id: "AR-4", ...base, except: ["src/core/**", "src/core/legacy.py"] }]), [], "a partial exception is fine");
+  assert.deepEqual(problems([{ id: "AR-5", ...base }]), []);
+});

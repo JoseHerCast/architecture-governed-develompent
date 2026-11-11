@@ -44,14 +44,14 @@ audit #1 blockers.
 
 ## Tasks
 
-- [ ] T1 CI gate checks what the CR authorizes
+- [x] T1 CI gate checks what the CR authorizes
   - `scope` in CR front matter (`change new --scope`); approval of feature/structural CRs requires it
   - `verifyDiff`: implementation files outside the cited CRs' scope fail (`IMPLEMENTATION_OUT_OF_SCOPE`);
     a CR archived on base does not authorize; legacy CR without scope warns
   - governed code = implementation paths + code extensions − exempt paths
   - `verifyDiff` loads governance from the base ref; `HUMAN_ONLY_CHANGED` becomes a warning
   - checks: lifecycle/verify unit tests first (RED), `npm test`
-- [ ] T2 One design path and an informed approval
+- [x] T2 One design path and an informed approval
   - refuse `change draft|adr` while a window is open; refuse approving a CR with both drafts and window files;
     lead `change new` output, the CR template and the skill with the window
   - ledger stores a body hash per ID; a body change outside `affects` fails, inside `affects` is reported
@@ -84,7 +84,10 @@ audit #1 blockers.
 
 | Task | Route | Status | Evidence |
 |---|---|---|---|
+| T0 | inline (one mechanical file) | done | b8a70ad `.gitattributes` (`* text=auto eol=lf`): the checkout had CRLF working files (autocrlf, audit #1 blocker 3), which failed scaffold.test.mjs:84 and blocked verification. Tree renormalized. |
+| T1 | delegated writer (2+ non-trivial files) | done | 2f58cbb. RED: 4 new lifecycle tests failed; GREEN: npm test 102/102 (parent re-ran after LF fix). Scope is read at the base ref when the CR is approved on base, so a PR cannot widen it. `${changes_dir}/**` is always exempt. Runtime guard and `UNMAPPED_IMPLEMENTATION` still use `implementation_paths` only. RDD assess: medium, under_budget. Decision after T1: scope is required for every CR type, patch included (done in T2), to close the unscoped-patch loophole. |
+| T2 | delegated writer | done | RED: 14 tests failed (11 new, 3 adapted); GREEN: npm test 113/113 (parent re-ran). About 670 insertions: acceptance is now planned without writing, then written, and a rule registry in baseline.json records previous rules. Shapes: `ids[ID].body_sha256`; top-level `rules[AR] = {sha256, except}`; `history[].ids.rewritten`; `history[].rules`. A patch CR with no baseline change is recorded only in the CR front matter (no history entry, no version bump). Rewrite checks apply only to items in the accepted files. First approval touching rules.json on a baseline without a rule registry needs `--ack` once. Open: title changes are not attention items yet (T3); `harness/policy/documentation.json:40` still suggests `agd change adr` (T4). |
 
 ## Next step
 
-T1.
+T3.

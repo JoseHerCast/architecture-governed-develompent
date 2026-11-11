@@ -359,7 +359,7 @@ export default {
         throw new Error(
           `AGD_ARCHITECTURE_VIOLATION: this edit breaks the approved architecture:\n` +
             violations.map((v) => `- ${formatViolation(v)}`).join("\n") +
-            `\nRespect the architecture (use the port/interface it defines). If the design itself must change, stop and open a change request for a design agent.`,
+            `\nRespect the architecture (use the port/interface it defines). If the design itself must change, stop, create the change request ("agd change new …") and ask the user to type "!agd change design CR-XXXX".`,
         );
       }),
     );

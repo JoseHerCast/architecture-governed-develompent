@@ -2,19 +2,20 @@
 //
 // changes/
 //   proposed/CR-0007-slug/change.md        <- agents may write here
-//   proposed/CR-0007-slug/drafts/<path>    <- proposed new content of normative files
-//   proposed/CR-0007-slug/drafts.lock.json <- hash of each target when it was drafted
+//   proposed/CR-0007-slug/drafts/<path>    <- optional: proposed new content of normative files, when the
+//   proposed/CR-0007-slug/drafts.lock.json    baseline is not edited in a design window (never both)
 //   approved/...                           <- human-only (moved by `agd change approve`)
 //   archived/...                           <- implemented / rejected / withdrawn
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline, loadGovernance } from "./config.mjs";
-import { buildIndex } from "./docs.mjs";
+import { diffRules, ruleRegistry } from "./archrules.mjs";
+import { bodyHash, buildIndex } from "./docs.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
 import { git } from "./git.mjs";
-import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, readJsonc, slugify, today, toPosix, writeJson } from "./util.mjs";
+import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, parseJsonc, readJsonc, slugify, today, toPosix, writeJson } from "./util.mjs";
 
 export const CHANGE_TYPES = ["patch", "feature", "structural"];
 const CR_DIR = /^(CR-\d{4})(?:-.*)?$/;
@@ -97,7 +98,8 @@ const CHANGE_BODY = `
 <!-- Business rules, ADRs or contracts this request contradicts. "None" only after checking. -->
 
 ## 4. Proposal
-<!-- The change to requirements / rules / architecture / contracts. Normative text goes in drafts/. -->
+<!-- The change to requirements / rules / architecture / contracts. The normative text itself is edited in
+     docs/ once the user opens the design window (agd change design <CR>), not here. -->
 
 ## 5. Alternatives considered
 
@@ -142,8 +144,19 @@ export function createChange(root, gov, { title, type = "feature", affects = [],
   return readChange(dir, "proposed", root);
 }
 
+/** Drafts and the design window are two ways to change the baseline; one change never mixes them. */
+function refuseDraftsInWindow(root) {
+  const window = designWindow(root);
+  if (!window) return;
+  throw new AgdError(
+    `A design window is open for ${window.cr}: edit docs/ directly inside the window instead of drafting (each edited file is recorded for ${window.cr}). Drafts are only for changes made without a window.`,
+    { code: "DESIGN_WINDOW_OPEN_USE_DOCS" },
+  );
+}
+
 /** Copy a normative file into the CR's drafts/ tree (or start a new one) so it can be edited safely. */
 export function draftFile(root, gov, id, target) {
+  refuseDraftsInWindow(root);
   const cr = findChange(root, gov, id);
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}; drafts can only change while proposed`);
   const rel = toPosix(path.normalize(target)).replace(/^\.\//, "");
@@ -183,6 +196,7 @@ export function nextAdrId(root, gov) {
 
 export function draftAdr(root, gov, id, { title, supersedes = [] }) {
   if (!title) throw new AgdError("An ADR needs a title");
+  refuseDraftsInWindow(root);
   const cr = findChange(root, gov, id);
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}; drafts can only change while proposed`);
   const adrId = nextAdrId(root, gov);
@@ -208,11 +222,11 @@ export function changeScope(meta) {
   return [meta?.scope ?? []].flat().filter(Boolean).map(String);
 }
 
-/** Feature and structural change requests state what they authorize before a human accepts them. */
+/** Every change request, patches included, states what it authorizes before a human accepts it. */
 function requireScope(gov, cr, action) {
-  if (gov.change_control?.require_scope === false || cr.meta.type === "patch" || changeScope(cr.meta).length) return;
+  if (gov.change_control?.require_scope === false || changeScope(cr.meta).length) return;
   throw new AgdError(
-    `Cannot ${action} ${cr.id}: a ${cr.meta.type ?? "feature"} change request must list the paths it authorizes. Add e.g. scope: ["src/billing/**", "tests/billing/**"] to the front matter of ${cr.relDir}/change.md (agd change new --scope sets it).`,
+    `Cannot ${action} ${cr.id}: a change request must list the paths it authorizes. Add e.g. scope: ["src/billing/**", "tests/billing/**"] to the front matter of ${cr.relDir}/change.md (agd change new --scope sets it).`,
     { code: "CR_SCOPE_MISSING" },
   );
 }
@@ -270,10 +284,61 @@ function hashes(root, files) {
 
 const sorted = (xs) => [...xs].sort();
 
+/** Architecture rules as they are on disk, or as the overlay (drafts) would leave them. */
+function rulesDocument(root, gov, overlay) {
+  const rel = gov.normative?.architecture_rules;
+  const file = rel ? (overlay?.get(rel) ?? path.join(root, rel)) : null;
+  return file && existsSync(file) ? parseJsonc(readFileSync(file, "utf8"), rel) : { rules: [] };
+}
+
+/**
+ * Rule registry (`rules` in baseline.json) after accepting `files`, and its delta. The registry moves only
+ * when the rules file is one of the accepted files. Seeding mirrors the ID registry: a baseline that was
+ * never accepted starts empty; an accepted one without a registry (older agd) takes the current rules as
+ * accepted when this change does not touch them, and otherwise cannot tell what changed (`unknown`).
+ */
+function rulesLedger(root, gov, baseline, files, overlay) {
+  const rel = gov.normative?.architecture_rules;
+  const none = { added: [], removed: [], changed: [], except_added: [] };
+  if (!rel) return { registry: baseline.rules, delta: none, unknown: false };
+  const touched = files.includes(rel);
+  if (!touched && baseline.rules) return { registry: baseline.rules, delta: none, unknown: false };
+  const current = ruleRegistry(rulesDocument(root, gov, overlay));
+  if (!touched) return { registry: current, delta: none, unknown: false };
+  const unknown = !baseline.rules && baseline.status === "accepted";
+  return { registry: current, delta: unknown ? none : diffRules(baseline.rules ?? {}, current), unknown };
+}
+
+/** What a human must look at before accepting: weakened or rewritten design, never routine additions. */
+function attentionItems(ids, rules) {
+  const out = ids.rewritten.map((id) => `${id}: the body of an accepted item was rewritten`);
+  for (const id of rules.removed) out.push(`${id}: architecture rule removed`);
+  for (const id of rules.changed) out.push(`${id}: architecture rule changed`);
+  for (const e of rules.except_added) out.push(`${e.rule}: except added for ${e.pattern} (the rule no longer applies there)`);
+  if (rules.unknown) out.push(`${rules.file}: changed, and this baseline has no rule registry yet (older agd), so the previous rules are unknown; review the whole file`);
+  return out;
+}
+
+/** Deterministic, human-readable digest of an acceptance (same input, same text). */
+export function renderDigest(d) {
+  const row = (label, values) => `  ${label}: ${values.length ? values.join(", ") : "none"}`;
+  const lines = [`Digest of ${d.cr} (${d.type}): baseline v${d.baseline.from}${d.baseline.changed ? ` -> v${d.baseline.to}` : " (unchanged)"}`, `IDs`];
+  lines.push(row("added", d.ids.added));
+  lines.push(row("changed", d.ids.changed.map((c) => `${c.id} (${[c.title && `title "${c.title[0]}" -> "${c.title[1]}"`, c.status && `status ${c.status[0]} -> ${c.status[1]}`].filter(Boolean).join("; ")})`)));
+  lines.push(row("rewritten", d.ids.rewritten));
+  lines.push(`Architecture rules${d.rules.file ? ` (${d.rules.file})` : ""}`);
+  lines.push(row("rules added", d.rules.added), row("rules removed", d.rules.removed), row("rules changed", d.rules.changed));
+  lines.push(row("except added", d.rules.except_added.map((e) => `${e.rule} ${e.pattern}`)));
+  lines.push(`Normative files accepted (${d.files.length})`, ...(d.files.length ? d.files.map((f) => `  ~ ${f}`) : ["  none"]));
+  if (d.attention.length) lines.push(`Attention (${d.attention.length}): review these; accepting them needs --ack on approve/promote`, ...d.attention.map((a) => `  ! ${a}`));
+  return lines.join("\n");
+}
+
 /**
  * Diff the docs index against the ID registry (`ids` in baseline.json) for the acceptance of `cr`, enforce
- * the integrity rules of an approval, and return { ids, entry, warnings }: the next registry and the
- * `ids` field of the new history entry. Throws (nothing written) when the approval is not sound.
+ * the integrity rules of an approval, and return the plan of that acceptance: the next registries (`ids`,
+ * `rules`), the `ids`/`rules` fields of the new history entry, the digest, and `empty` when nothing
+ * normative changes. Pure: reads only (drafts are read through `overlay`). Throws when the approval is not sound.
  *
  * Seeding: a baseline that was never accepted has an empty registry, so its first acceptance defines every
  * ID. An accepted baseline without `ids` (written by an older agd) is seeded lazily at its next acceptance:
@@ -281,24 +346,36 @@ const sorted = (xs) => [...xs].sort();
  * to pre-exist (they still count for ID_REUSED). Only the IDs the CR lists in `introduces` are attributed to
  * it; every other ID is registered with `cr: null` (defined before the registry existed), and the
  * removed/changed checks start with the next acceptance. The history entry is marked `seeded: true`.
+ * Body hashes are seeded the same way: a registered ID without `body_sha256` gets one now, the rewrite
+ * check starts with the next acceptance, and the history entry is marked `hashes_seeded: true`.
+ * A body is compared, and its hash moves, only for items in the files this acceptance takes: an edit in
+ * any other file is not being accepted, so it neither blocks this change request nor becomes the reference.
  */
-function ledgerFor(root, gov, baseline, cr, files, version) {
-  const current = new Map([...buildIndex(root, gov).items.values()].map((i) => [i.id, i]));
+function ledgerFor(root, gov, baseline, cr, files, version, overlay) {
+  const current = new Map([...buildIndex(root, gov, { overlay }).items.values()].map((i) => [i.id, i]));
+  const hash = new Map([...current.values()].map((i) => [i.id, bodyHash(i)]));
   const introduces = [cr.meta.introduces ?? []].flat();
   const affects = new Set([cr.meta.affects ?? []].flat());
   const seeded = !baseline.ids && baseline.status === "accepted";
   const changedFiles = new Set(files);
   const registry = seeded
-    ? Object.fromEntries([...current.values()].filter((i) => !changedFiles.has(i.file)).map((i) => [i.id, { title: i.title, status: i.status, cr: null, version: baseline.version }]))
+    ? Object.fromEntries([...current.values()].filter((i) => !changedFiles.has(i.file)).map((i) => [i.id, { title: i.title, status: i.status, cr: null, version: baseline.version, body_sha256: hash.get(i.id) }]))
     : (baseline.ids ?? {});
+  const known = Object.keys(registry).filter((id) => current.has(id));
 
   const added = seeded ? introduces.filter((id) => current.has(id) && !registry[id]) : [...current.keys()].filter((id) => !registry[id]);
   const removed = seeded ? [] : Object.keys(registry).filter((id) => !current.has(id));
-  const changed = Object.keys(registry).filter((id) => current.has(id) && (current.get(id).title !== registry[id].title || current.get(id).status !== registry[id].status));
+  const changed = known.filter((id) => current.get(id).title !== registry[id].title || current.get(id).status !== registry[id].status);
+  const accepting = (id) => changedFiles.has(current.get(id).file);
+  const rewritten = known.filter((id) => accepting(id) && registry[id].body_sha256 && registry[id].body_sha256 !== hash.get(id));
+  const hashesSeeded = !seeded && known.some((id) => !registry[id].body_sha256);
+  const rules = rulesLedger(root, gov, baseline, files, overlay);
 
+  const empty = !files.length && !added.length && !changed.length && !removed.length && !rewritten.length;
   const problems = [];
-  if (!files.length && !added.length && !changed.length && !removed.length) {
-    problems.push(["CR_EMPTY", `${cr.id} changes no baseline file and no ID; a change request must carry a design change`]);
+  // A patch may authorize code that makes the implementation match the accepted baseline: no design change.
+  if (empty && cr.meta.type !== "patch") {
+    problems.push(["CR_EMPTY", `${cr.id} changes no baseline file and no ID; a ${cr.meta.type ?? "feature"} change request must carry a design change (a defect fix that changes no design is --type patch)`]);
   }
   for (const id of introduces.filter((x) => !current.has(x))) problems.push(["INTRODUCED_MISSING", `${id} is listed in "introduces" but is not defined in the baseline`]);
   for (const id of introduces.filter((x) => registry[x])) {
@@ -308,6 +385,9 @@ function ledgerFor(root, gov, baseline, cr, files, version) {
   for (const id of changed.filter((x) => current.get(x).title !== registry[x].title && !affects.has(x))) {
     problems.push(["ID_CHANGED_WITHOUT_AFFECTS", `${id} changed title ("${registry[id].title}" -> "${current.get(id).title}") but ${cr.id} does not list it in "affects"`]);
   }
+  for (const id of rewritten.filter((x) => !affects.has(x))) {
+    problems.push(["ID_REWRITTEN_WITHOUT_AFFECTS", `the body of ${id} (${current.get(id).file}) changed but ${cr.id} does not list it in "affects"; list it, or restore the accepted text and supersede the item with a new ID`]);
+  }
   if (problems.length) {
     throw new AgdError(`Cannot accept ${cr.id}:\n  - ${problems.map(([code, msg]) => `${code}: ${msg}`).join("\n  - ")}`, { code: problems[0][0] });
   }
@@ -316,21 +396,57 @@ function ledgerFor(root, gov, baseline, cr, files, version) {
   const ids = {};
   for (const id of sorted(current.keys())) {
     const prev = registry[id] ?? (seeded && !added.includes(id) ? { cr: null, version: baseline.version } : { cr: cr.id, version });
-    ids[id] = { title: current.get(id).title, status: current.get(id).status, cr: prev.cr, version: prev.version };
+    const body = accepting(id) || !prev.body_sha256 ? hash.get(id) : prev.body_sha256;
+    ids[id] = { title: current.get(id).title, status: current.get(id).status, cr: prev.cr, version: prev.version, body_sha256: body };
   }
-  const entry = { added: sorted(added), changed: sorted(changed), removed: sorted(removed), ...(seeded ? { seeded: true } : {}) };
-  return { ids, entry, warnings };
+  const entry = { added: sorted(added), changed: sorted(changed), removed: sorted(removed), rewritten: sorted(rewritten), ...(seeded ? { seeded: true } : {}), ...(hashesSeeded ? { hashes_seeded: true } : {}) };
+  const pair = (from, to) => (from === to ? null : [from, to]);
+  const digestIds = {
+    added: entry.added,
+    changed: entry.changed.map((id) => ({ id, title: pair(registry[id].title, current.get(id).title), status: pair(registry[id].status, current.get(id).status) })),
+    rewritten: entry.rewritten,
+  };
+  const digestRules = { file: gov.normative?.architecture_rules ?? null, ...rules.delta, unknown: rules.unknown };
+  const digest = {
+    cr: cr.id,
+    type: cr.meta.type ?? "feature",
+    baseline: { from: baseline.version, to: empty ? baseline.version : version, changed: !empty },
+    ids: digestIds,
+    rules: digestRules,
+    files: sorted(files),
+    attention: attentionItems(digestIds, digestRules),
+  };
+  const rulesTouched = rules.unknown || Object.values(rules.delta).some((v) => v.length);
+  return { ids, rules: rules.registry, entry, rulesEntry: rulesTouched ? { ...rules.delta, ...(rules.unknown ? { seeded: true } : {}) } : null, warnings, digest, empty };
 }
 
-/** Record a new accepted baseline version for a change request. Returns { version, previous, warnings } for rollback. */
-function acceptBaseline(root, gov, cr, by, files) {
-  const baselineFile = path.join(root, PATHS.baseline);
-  const previous = existsSync(baselineFile) ? readFileSync(baselineFile) : null;
+/**
+ * Plan the acceptance of `files` for a change request without writing anything: the next version, the
+ * registries and the digest. `overlay` maps normative paths to the drafts that would replace them.
+ */
+function planAcceptance(root, gov, cr, files, overlay) {
   const baseline = loadBaseline(root);
   const level = BUMP_BY_TYPE[cr.meta.type] ?? "minor";
   const first = baseline.status !== "accepted";
   const version = first && baseline.version === "0.0.0" ? "1.0.0" : first ? baseline.version : bumpSemver(baseline.version, level);
-  const ledger = ledgerFor(root, gov, baseline, cr, files, version);
+  const ledger = ledgerFor(root, gov, baseline, cr, files, version, overlay);
+  return { ...ledger, baseline, version: ledger.empty ? baseline.version : version };
+}
+
+/** Attention items block the acceptance until the human repeats the command with --ack (approve cannot prompt). */
+function requireAck(cr, digest, ack, action) {
+  if (ack || !digest.attention.length) return;
+  throw new AgdError(
+    `${cr.id} needs an explicit acknowledgement before "agd change ${action}" accepts it (APPROVAL_NEEDS_ACK).\n${renderDigest(digest)}\nNothing was written. If this is what you intend to accept, run: agd change ${action} ${cr.id} --ack`,
+    { code: "APPROVAL_NEEDS_ACK" },
+  );
+}
+
+/** Record a planned acceptance as a new baseline version. Returns { version, previous, warnings } for rollback. */
+function acceptBaseline(root, cr, by, files, plan) {
+  const baselineFile = path.join(root, PATHS.baseline);
+  const previous = existsSync(baselineFile) ? readFileSync(baselineFile) : null;
+  const { baseline, version } = plan;
   const at = nowIso();
   let documentationLevel = baseline.documentation_level ?? null;
   try {
@@ -338,6 +454,7 @@ function acceptBaseline(root, gov, cr, by, files) {
   } catch {
     // keep the previous value
   }
+  const entry = { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files), ids: plan.entry, ...(plan.rulesEntry ? { rules: plan.rulesEntry } : {}) };
   writeJson(baselineFile, {
     ...baseline,
     schema_version: 1,
@@ -345,22 +462,59 @@ function acceptBaseline(root, gov, cr, by, files) {
     status: "accepted",
     accepted_at: at,
     documentation_level: documentationLevel,
-    ids: ledger.ids,
-    history: [...(baseline.history ?? []), { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files), ids: ledger.entry }],
+    ids: plan.ids,
+    ...(plan.rules ? { rules: plan.rules } : {}),
+    history: [...(baseline.history ?? []), entry],
   });
-  return { version, previous, baselineFile, warnings: ledger.warnings };
+  return { version, previous, baselineFile, warnings: plan.warnings };
+}
+
+const draftTargets = (cr) => cr.drafts.filter((d) => d !== ".gitkeep");
+/** Normative path -> draft file, to index the baseline as the drafts would leave it. */
+const draftOverlay = (cr) => new Map(draftTargets(cr).map((target) => [target, path.join(cr.dir, "drafts", target)]));
+
+/**
+ * Digest of what accepting a change request would do, without accepting it (read-only; agents may run it).
+ * Proposed without drafts: the files `approve` would accept. With drafts: what `promote` would apply.
+ */
+export function changeDigest(root, gov, id) {
+  const cr = findChange(root, gov, id);
+  const targets = draftTargets(cr);
+  const pending = cr.state === "proposed" || (cr.state === "approved" && targets.length && !cr.meta.promoted_at);
+  if (!pending) throw new AgdError(`${id} is ${cr.meta.status ?? cr.state} and has nothing left to accept; its accepted digest is in the history of ${PATHS.baseline}`);
+  if (targets.length) return planAcceptance(root, gov, cr, targets, draftOverlay(cr)).digest;
+  return planAcceptance(root, gov, cr, directFiles(root, gov, id, designWindow(root))).digest;
+}
+
+/** Changed normative files a direct approval of `id` accepts: the window's CR owns exactly the files recorded in it; any other CR never takes them. */
+function directFiles(root, gov, id, window) {
+  const changed = changedNormativeFiles(root, gov);
+  const recorded = new Set(window?.files ?? []);
+  return window?.cr === id ? changed.filter((f) => recorded.has(f)) : changed.filter((f) => !recorded.has(f));
 }
 
 /**
- * Approve a change request (human-only). If design agents edited docs/ directly (no drafts), approval
- * also accepts those edits into the baseline: version bump + history. With drafts, `promote` does that.
+ * Approve a change request (human-only). If the baseline was edited directly in docs/ (design window, no
+ * drafts), approval also accepts those edits into the baseline: version bump + history. With drafts,
+ * `promote` does that. A patch that changes nothing normative is approved without touching baseline.json:
+ * the change request records `baseline_after` (the unchanged version) and an empty `accepted_files`.
+ * Attention items in the digest (rewritten items, removed or changed rules, added exceptions) need `ack`.
  */
-export function approveChange(root, gov, id, { by, note, validate }) {
+export function approveChange(root, gov, id, { by, note, validate, ack = false }) {
   if (!by) throw new AgdError("Approval requires --by <name> (a human approver)");
   const cr = findChange(root, gov, id);
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}, only proposed changes can be approved`);
   requireScope(gov, cr, "approve");
   const baseline = loadBaseline(root);
+  const window = designWindow(root);
+  const direct = draftTargets(cr).length === 0;
+  if (!direct && window?.cr === id && window.files.length) {
+    throw new AgdError(
+      `${id} has both drafts (${draftTargets(cr).join(", ")}) and files edited in its design window (${window.files.join(", ")}); approving would accept one and lose the other. ` +
+        `Either remove the drafts (delete them from ${cr.relDir}/drafts/ and their entries in drafts.lock.json) and approve the window edits, or close the window ("agd change design --close"), revert its edits and promote the drafts.`,
+      { code: "CR_MIXED_DRAFTS_AND_WINDOW" },
+    );
+  }
   const stale = [];
   for (const [target, entry] of Object.entries(cr.lock)) {
     const current = existsSync(path.join(root, target)) ? fileSha256(path.join(root, target)) : null;
@@ -369,7 +523,6 @@ export function approveChange(root, gov, id, { by, note, validate }) {
   if (stale.length) {
     throw new AgdError(`${id} was drafted against an older version of: ${stale.join(", ")}. Re-draft (agd change rebase ${id}) and re-review before approving.`, { code: "STALE_DRAFTS" });
   }
-  const direct = cr.drafts.filter((d) => d !== ".gitkeep").length === 0;
   if (direct && validate) {
     const problems = validate();
     if (problems.length) throw new AgdError(`Cannot approve ${id}: the baseline in docs/ is inconsistent:\n  - ${problems.join("\n  - ")}`, { code: "BASELINE_INVALID" });
@@ -378,19 +531,25 @@ export function approveChange(root, gov, id, { by, note, validate }) {
   if (note) fields.approval_note = note;
   if (cr.meta.baseline && cr.meta.baseline !== baseline.version) fields.approved_against_baseline = baseline.version;
   let warnings = [];
-  const window = designWindow(root);
+  let digest = null;
   if (direct) {
-    // The window's CR owns exactly the files recorded in it; any other CR never takes them.
-    const changed = changedNormativeFiles(root, gov);
-    const recorded = new Set(window?.files ?? []);
-    const files = window?.cr === id ? changed.filter((f) => recorded.has(f)) : changed.filter((f) => !recorded.has(f));
-    const accepted = acceptBaseline(root, gov, cr, by, files);
-    warnings = accepted.warnings;
-    Object.assign(fields, { baseline_after: accepted.version, accepted_files: files });
+    const files = directFiles(root, gov, id, window);
+    const plan = planAcceptance(root, gov, cr, files);
+    digest = plan.digest;
+    requireAck(cr, digest, ack, "approve");
+    if (!plan.empty) warnings = acceptBaseline(root, cr, by, files, plan).warnings;
+    Object.assign(fields, { baseline_after: plan.version, accepted_files: files });
+  } else {
+    // Drafts are accepted (and checked, and acknowledged) by `promote`; here the digest only informs.
+    try {
+      digest = planAcceptance(root, gov, cr, draftTargets(cr), draftOverlay(cr)).digest;
+    } catch {
+      digest = null;
+    }
   }
   const approved = move(cr, root, gov, "approved", fields);
   if (window?.cr === id) closeDesignWindow(root);
-  return Object.assign(approved, { warnings });
+  return Object.assign(approved, { warnings, digest });
 }
 
 export function rejectChange(root, gov, id, { by, reason }) {
@@ -470,13 +629,13 @@ const BUMP_BY_TYPE = { structural: "major", feature: "minor", patch: "patch" };
  * Apply the approved drafts to the normative baseline (human-only).
  * Fails without touching anything when a target changed after the draft was made.
  */
-export function promoteChange(root, gov, id, { by, validate }) {
+export function promoteChange(root, gov, id, { by, validate, ack = false }) {
   if (!by) throw new AgdError("Promotion requires --by <name>");
   const cr = findChange(root, gov, id);
   if (cr.state !== "approved") throw new AgdError(`${id} is ${cr.state}; only approved changes can be promoted`);
   if (cr.meta.promoted_at) throw new AgdError(`${id} was already promoted at ${cr.meta.promoted_at}`);
   requireScope(gov, cr, "promote");
-  const targets = cr.drafts.filter((d) => d !== ".gitkeep");
+  const targets = draftTargets(cr);
   const conflicts = [];
   for (const target of targets) {
     if (!matchAny(target, gov.normative_paths)) conflicts.push(`${target} (not a normative path)`);
@@ -487,6 +646,11 @@ export function promoteChange(root, gov, id, { by, validate }) {
     else if (current !== base) conflicts.push(`${target} (changed since it was drafted)`);
   }
   if (conflicts.length) throw new AgdError(`Cannot promote ${id}:\n  - ${conflicts.join("\n  - ")}`, { code: "PROMOTE_CONFLICT" });
+
+  // Planned from the drafts before any file is touched: integrity errors and the acknowledgement come first.
+  const plan = planAcceptance(root, gov, cr, targets, draftOverlay(cr));
+  if (plan.empty) throw new AgdError(`${id} carries no drafts and changes no ID; there is nothing to promote`, { code: "CR_EMPTY" });
+  requireAck(cr, plan.digest, ack, "promote");
 
   const backups = new Map();
   for (const target of targets) {
@@ -503,7 +667,7 @@ export function promoteChange(root, gov, id, { by, validate }) {
   };
   let accepted;
   try {
-    accepted = acceptBaseline(root, gov, cr, by, targets);
+    accepted = acceptBaseline(root, cr, by, targets, plan);
   } catch (error) {
     restoreDocs();
     throw error;
@@ -523,7 +687,7 @@ export function promoteChange(root, gov, id, { by, validate }) {
     }
   }
   writeFileSync(cr.file, setFrontmatterFields(readFileSync(cr.file, "utf8"), { promoted_at: at, promoted_by: by, baseline_after: version }));
-  return { cr: readChange(cr.dir, cr.state, root), version, files: targets, warnings };
+  return { cr: readChange(cr.dir, cr.state, root), version, files: targets, warnings, digest: plan.digest };
 }
 
 export function closeChange(root, gov, id, { by, status = "implemented", note }) {
@@ -531,7 +695,7 @@ export function closeChange(root, gov, id, { by, status = "implemented", note })
   if (!CHANGE_STATES.archived.includes(status)) throw new AgdError(`Unknown close status "${status}"`);
   const cr = findChange(root, gov, id);
   if (cr.state !== "approved") throw new AgdError(`${id} is ${cr.state}; only approved changes can be closed as ${status}`);
-  const pending = cr.drafts.filter((d) => d !== ".gitkeep").length > 0 && !cr.meta.promoted_at;
+  const pending = draftTargets(cr).length > 0 && !cr.meta.promoted_at;
   if (status === "implemented" && pending) throw new AgdError(`${id} has drafts that were never promoted. Run "agd change promote ${id}" first.`);
   return move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null });
 }

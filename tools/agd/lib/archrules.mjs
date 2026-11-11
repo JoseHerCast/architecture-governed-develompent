@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { lsFiles } from "./git.mjs";
 import { matchAny, matchGlob } from "./glob.mjs";
-import { parseJsonc, toPosix } from "./util.mjs";
+import { parseJsonc, sha256, toPosix } from "./util.mjs";
 
 const LANG_BY_EXT = {
   ".py": "python",
@@ -205,6 +205,7 @@ export function validateRules(doc, index) {
     seen.add(r.id);
     if (![r.from ?? []].flat().length) problems.push(`${r.id}: "from" is empty`);
     if (![r.forbid_paths ?? []].flat().length && ![r.forbid_modules ?? []].flat().length) problems.push(`${r.id}: forbids nothing`);
+    if (exceptCoversFrom(r)) problems.push(`${r.id}: "except" covers every "from" pattern, so the rule can never fire; narrow the exception or remove the rule in a change request`);
     if (r.adr) {
       const adr = index.items.get(r.adr);
       if (!adr) problems.push(`${r.id} references unknown ${r.adr}`);
@@ -212,4 +213,56 @@ export function validateRules(doc, index) {
     }
   }
   return problems;
+}
+
+const CATCH_ALL = new Set(["**", "**/*", "**/**"]);
+
+/** True when one except pattern matches at least everything `from` matches: identical, catch-all or a wider directory. */
+function patternCovers(except, from) {
+  if (except === from || CATCH_ALL.has(except)) return true;
+  return except.endsWith("/**") && !/[*?{[]/.test(except.slice(0, -3)) && from.startsWith(except.slice(0, -2));
+}
+
+/** A rule whose exceptions cover all of its `from` patterns applies to no file at all. */
+function exceptCoversFrom(rule) {
+  const from = [rule.from ?? []].flat();
+  const except = [rule.except ?? []].flat();
+  return from.length > 0 && from.every((f) => except.some((e) => patternCovers(String(e), String(f))));
+}
+
+/** JSON with sorted keys: the same rule always serializes to the same text. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * Registry of the accepted rules, as stored in baseline.json: { "AR-1": { sha256, except } }.
+ * `sha256` fingerprints the rule without its exceptions; `except` is tracked on its own because every
+ * added exception is a hole in the rule.
+ */
+export function ruleRegistry(doc) {
+  const out = {};
+  for (const rule of [...(doc?.rules ?? [])].filter((r) => r?.id).sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
+    const { except, ...rest } = rule;
+    if (!(rule.id in out)) out[rule.id] = { sha256: sha256(canonical(rest)), except: [except ?? []].flat().map(String).sort() };
+  }
+  return out;
+}
+
+/** Delta between two rule registries: { added, removed, changed, except_added: [{ rule, pattern }] }. */
+export function diffRules(before, after) {
+  const ids = (reg) => Object.keys(reg).sort();
+  const exceptAdded = [];
+  for (const id of ids(after)) {
+    const known = new Set(before[id]?.except ?? []);
+    for (const pattern of after[id].except) if (!known.has(pattern)) exceptAdded.push({ rule: id, pattern });
+  }
+  return {
+    added: ids(after).filter((id) => !before[id]),
+    removed: ids(before).filter((id) => !after[id]),
+    changed: ids(after).filter((id) => before[id] && before[id].sha256 !== after[id].sha256),
+    except_added: exceptAdded,
+  };
 }

@@ -247,7 +247,7 @@ function governanceAtBase(root, working, base, head, r) {
 
 /**
  * Every governed implementation file must match the scope of at least one authorizing change request.
- * A change request without a scope (approved before scopes existed, or a patch) authorizes everything.
+ * A change request without a scope (approved before scopes were required) authorizes everything.
  */
 function checkScope(r, impl, authorizing) {
   const unscoped = authorizing.filter((a) => !a.scope.length);
@@ -352,7 +352,7 @@ export function verifyDiff(root, working, options = {}) {
     const known = new Set((baseBaseline.history ?? []).map((h) => `${h.version}|${h.change}`));
     const promoted = (headBaseline.history ?? []).filter((h) => !known.has(`${h.version}|${h.change}`));
     if (!promoted.length) {
-      r.error("NORMATIVE_WITHOUT_PROMOTION", `Baseline files changed without an approved change request: ${normative.map((f) => f.path).join(", ")}. Design changes are made by design agents inside a change request and accepted by a human with "agd change approve".`);
+      r.error("NORMATIVE_WITHOUT_PROMOTION", `Baseline files changed without an approved change request: ${normative.map((f) => f.path).join(", ")}. Design changes are made inside a change request's design window ("agd change design <CR>") and accepted by a human with "agd change approve".`);
     }
     if (cc.normative_changes_must_match_drafts) {
       for (const f of normative) {

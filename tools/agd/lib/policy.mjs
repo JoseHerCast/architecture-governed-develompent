@@ -124,8 +124,8 @@ export function evaluateEdit(gov, rel, ctx = {}) {
       "AGD_NORMATIVE",
       `AGD: "${path_}" is part of the approved engineering baseline (design, architecture, business rules, stories). ` +
         `Implementation must respect it, not change it. If this work needs a different design, stop and open a change request ` +
-        `("node ${PATHS.vendoredCli} change new …" with the impact analysis) and ask the user to open its design window ` +
-        `("!agd change design <CR-ID>") or hand over to a design agent (${(gov.design_agents ?? []).join(", ")}); a human approves the result.`,
+        `("node ${PATHS.vendoredCli} change new …" with the impact analysis), then ask the user to type "!agd change design CR-XXXX" ` +
+        `to open its design window, and wait; a human approves the result.`,
     );
   }
   if (gov.runtime?.implementation_edits === "require-active-change" && matchAny(path_, gov.implementation_paths)) {
@@ -159,11 +159,12 @@ const GIT_READ = new Set([
 const GIT_READ_ACTIONS = { stash: new Set(["list", "show"]), worktree: new Set(["list"]) };
 const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
 const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "--help", "version", "list", "arch"]);
-const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase"]);
+const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase", "digest"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 
 function agentMayRun(args, design = false) {
-  // `agd docs new` writes into the baseline: design agents only. `agd docs` / `agd docs assess` are read-only.
+  // `agd docs new` writes into the baseline: only with an open design window or as a design agent.
+  // `agd docs` / `agd docs assess` are read-only.
   if (args[0] === "docs") return args[1] === "new" ? design : true;
   // Switching the profile or seeding profiles edits models.json (human-only); listing them is a read.
   if (args[0] === "models" && ((args[1] === "profile" && args[2]) || args[1] === "profiles")) return false;

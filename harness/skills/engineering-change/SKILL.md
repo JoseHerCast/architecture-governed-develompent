@@ -11,23 +11,29 @@ description: >
 
 # Engineering change request
 
-The baseline changes only through a change request that a human approves. Whether a design
-window is open for it (`agd change design CR-XXXX`, typed by the user) decides what you do.
+The baseline changes only through a change request that a human approves, and the way to change it
+is the design window: the user types `agd change design CR-XXXX`, you edit `docs/` directly, the
+user reviews the digest and approves. Whether that window is open decides what you do.
 
 ## 1. Create the change request (everyone)
 
 ```bash
 node .engineering/agd/agd.mjs change new "<short title>" --type feature|structural|patch \
-  --affects FR-12,BR-4,ADR-0003 --introduces FR-20 --risk low|medium|high
+  --affects FR-12,BR-4,ADR-0003 --introduces FR-20 --risk low|medium|high \
+  --scope "src/billing/**,tests/billing/**"
 ```
+
+`--scope` lists the paths the change authorizes for implementation. Every change request needs it
+to be approved (`CR_SCOPE_MISSING`), and CI rejects implementation outside it.
 
 Fill `changes/proposed/CR-XXXX-*/change.md`: the request (quoted), the preflight table of affected
 IDs with their status, conflicts with the accepted baseline, the proposal, alternatives with
 trade-offs, testable acceptance criteria, the verification plan and implementation notes for ODD
 (components, sequencing, what NOT to touch).
 
-`--type`: `patch` (clarification, no behavior change), `feature` (new/changed behavior, rules,
-stories), `structural` (architecture, boundaries, ADRs, data ownership, contracts).
+`--type`: `patch` (defect fix or clarification, no behavior change in the design; the only type that
+can be approved without a baseline change), `feature` (new/changed behavior, rules, stories),
+`structural` (architecture, boundaries, ADRs, data ownership, contracts).
 
 ## 2a. No design window open (any agent except agd-analyst / agd-architect)
 
@@ -40,8 +46,8 @@ You cannot change `docs/` yet, and you must not work around the design. After wr
   `!agd change design CR-XXXX`, or keep exploring the idea first. Then **stop and wait**; never
   open the window yourself. (Selecting `agd-architect` or `agd-analyst` remains an alternative.)
 - If you are a Gentle AI subagent, return this to the agent that delegated to you instead.
-- Optionally propose exact wording as drafts so the design can start from it:
-  `node .engineering/agd/agd.mjs change draft CR-XXXX docs/design/prd/prd.md`.
+- Put proposed wording in the "Proposal" section of `change.md`. Do not create drafts: they belong
+  to the alternative flow below and are never mixed with a window.
 
 ## 2b. Design window open for this CR (or you are agd-analyst / agd-architect)
 
@@ -56,20 +62,36 @@ Edit the baseline directly, inside this change request; ask the user clarifying 
 - Keep IDs stable: never renumber or reuse. To change an item's meaning, mark the old one
   `Status: superseded` with `Superseded-by:` and add a new one. List every new ID in the CR's
   `introduces`.
+- Editing the text of an accepted item requires its ID in the CR's `affects`
+  (`ID_REWRITTEN_WITHOUT_AFFECTS` otherwise), and the approval will ask the human to acknowledge it.
+- Edit `docs/` directly. `agd change draft|adr` fail while a window is open (`DESIGN_WINDOW_OPEN_USE_DOCS`).
 
 Then:
 
 ```bash
 node .engineering/agd/agd.mjs verify
+node .engineering/agd/agd.mjs change digest CR-XXXX
 ```
 
-and hand over to the human with the CR id, what changed, the main trade-off and the command that
-accepts it, typed by the user in OpenCode's shell mode: `!agd change approve CR-XXXX` (human only; it bumps
-the baseline version and closes the window; it accepts only the files recorded in the window). Then
-stop and wait. Implementation starts only after the approval: design and code may share one branch
+The digest is what the human approves: IDs added, changed and rewritten, architecture rules added,
+removed or changed, `except` entries added, and the files accepted. Hand over with the CR id, what
+changed, the main trade-off and every attention item the digest lists, and ask the user to run
+`!agd change digest CR-XXXX` and then accept by typing in OpenCode's shell mode
+`!agd change approve CR-XXXX` (human only; it bumps the baseline version and closes the window; it
+accepts only the files recorded in the window). With attention items (rewritten items, removed or
+changed rules, added `except`) the approval fails with `APPROVAL_NEEDS_ACK` until the user repeats
+it with `--ack`; that decision is the user's, never suggest it as a formality. Then stop and wait. Implementation starts only after the approval: design and code may share one branch
 and PR as long as the approval commit (docs + change request + baseline.json) comes before every
 implementation commit; CI refuses implementation committed before it (`IMPLEMENTATION_BEFORE_APPROVAL`).
 Projects with `change_control.require_prior_approval: true` instead require the design PR to be merged first.
+
+## Alternative without a design window: drafts
+
+Only when no window is used for this change request (for example the human edits offline):
+`agd change draft CR-XXXX <normative-file>` and `agd change adr CR-XXXX "<title>"` copy the proposed
+text into the CR's `drafts/`; the human runs `agd change approve` and then `agd change promote`
+(same digest, same `--ack`). One change request uses the window or drafts, never both
+(`CR_MIXED_DRAFTS_AND_WINDOW`).
 
 ## Quality bar
 

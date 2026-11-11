@@ -84,6 +84,7 @@ test("shell governance", () => {
   allow("node .engineering/agd/agd.mjs context FR-001 && npm test");
   allow("node .engineering/agd/agd.mjs change new 'Add enrichment' --type feature");
   allow("node .engineering/agd/agd.mjs change draft CR-0002 docs/product/requirements.md");
+  allow("node .engineering/agd/agd.mjs change digest CR-0002");
   allow("jq '.components[] | select(.refs | length > 1)' docs/architecture/components.json");
   allow("cat docs/product/requirements.md 2>&1 > /dev/null");
   deny("echo x > docs/architecture/x.md");
@@ -95,6 +96,8 @@ test("shell governance", () => {
   deny("cd docs/architecture && rm ADR-0001-x.md");
   deny("mv changes/proposed/CR-0001-x changes/approved/");
   deny("node .engineering/agd/agd.mjs change approve CR-0001 --by bot");
+  deny("node .engineering/agd/agd.mjs change approve CR-0001 --ack");
+  deny("agd change promote CR-0001 --ack");
   deny("agd change promote CR-0001");
   deny("FOO=1 node ./.engineering/agd/agd.mjs change start CR-0001");
   deny("python - <<'EOF'\nopen('docs/product/requirements.md','w').write('x')\nEOF");

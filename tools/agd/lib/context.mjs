@@ -156,7 +156,7 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
   for (const c of overlapping) lines.push(`- ${c.id} [${c.meta.status}] ${c.meta.title} — affects ${[c.meta.affects ?? []].flat().join(", ")} → coordinate or wait`);
   if (touchesNormative.length || touchesHuman.length) {
     lines.push(`\n## Protected paths in scope`);
-    for (const p of touchesNormative) lines.push(`- ${p}: normative → only via change-request drafts`);
+    for (const p of touchesNormative) lines.push(`- ${p}: normative → changes only inside a change request's design window (the user opens it)`);
     for (const p of touchesHuman) lines.push(`- ${p}: human-only`);
   }
   try {
@@ -171,6 +171,6 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
   lines.push(`\n## Next steps (agent)`);
   lines.push(`1. Read the exact text: \`node .engineering/agd/agd.mjs context ${candidateIds.slice(0, 8).join(" ") || "--search \"<terms>\""}\``);
   lines.push(`2. Classify: question | patch (fits accepted baseline, ≤ ${gov.change_control.trivial_max_changed_lines} lines) | authorized (approved CR) | design needed | conflict.`);
-  lines.push(`3. patch/authorized → implement with ODD, citing the IDs. design needed/conflict → \`agd change new\` with the impact analysis and STOP: a design agent (${(gov.design_agents ?? []).join(", ")}) redesigns, a human approves.`);
+  lines.push(`3. patch/authorized → implement with ODD, citing the IDs. design needed/conflict → create the change request (\`agd change new\` with the impact analysis), then ask the user to type \`!agd change design CR-XXXX\` and STOP: the design is edited inside that window and a human approves it.`);
   return lines.join("\n");
 }

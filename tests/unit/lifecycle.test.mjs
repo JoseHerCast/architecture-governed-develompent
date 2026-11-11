@@ -56,7 +56,7 @@ test("bootstrap: drafts → approval → promotion accepts baseline 1.0.0", () =
 test("approval refuses stale drafts; promotion refuses conflicts and rolls back invalid baselines", () => {
   const { root, gov } = project();
   bootstrap(root, gov);
-  const stale = createChange(root, gov, { title: "Rule tweak", type: "patch", affects: ["BR-001"] });
+  const stale = createChange(root, gov, { title: "Rule tweak", type: "patch", scope: ["src/**"], affects: ["BR-001"] });
   draftFile(root, gov, stale.id, "docs/product/business-rules.md");
   appendFileSync(path.join(root, "docs/product/business-rules.md"), "\n<!-- edited meanwhile -->\n");
   assert.throws(() => approveChange(root, gov, stale.id, { by: "Owner" }), /drafted against an older version/);
@@ -134,11 +134,11 @@ test("CI gate: design must be approved before code, normative text must equal ap
   // A proper promotion passes; tampering after promotion is caught.
   git(root, "checkout", "-q", "main");
   git(root, "checkout", "-qb", "cr/CR-0003-rule");
-  const rule = createChange(root, gov, { title: "Clarify BR-001", type: "patch", affects: ["BR-001"] });
+  const rule = createChange(root, gov, { title: "Clarify BR-001", type: "patch", scope: ["src/**"], affects: ["BR-001"] });
   const { draft } = draftFile(root, gov, rule.id, "docs/product/business-rules.md");
   appendFileSync(path.join(root, draft), "\nExample: a duplicate alert is never escalated.\n");
   approveChange(root, gov, rule.id, { by: "Owner" });
-  promoteChange(root, gov, rule.id, { by: "Owner", validate: validate(root, gov) });
+  promoteChange(root, gov, rule.id, { by: "Owner", validate: validate(root, gov), ack: true }); // BR-001's body is rewritten
   git(root, "add", "-A");
   git(root, "commit", "-qm", "promote");
   assert.deepEqual(codes(gate()), []);
@@ -268,10 +268,11 @@ test("untracked accepted baseline: verify warns, and approval still sees deletio
   assert.ok(warnings.includes("BASELINE_UNTRACKED"), `untracked baseline is reported (${warnings})`);
 
   // Consolidation: one accepted file is deleted, another edited, while still untracked in Git.
-  const next = createChange(root, gov, { title: "Consolidate", type: "structural", scope: ["src/**"] });
+  const next = createChange(root, gov, { title: "Consolidate", type: "structural", scope: ["src/**"], affects: ["FR-1"] });
   execFileSync(process.platform === "win32" ? "cmd" : "rm", process.platform === "win32" ? ["/c", "del", path.join(root, "docs/design/notes.md")] : [path.join(root, "docs/design/notes.md")]);
   appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\nNotes merged here.\n");
-  const approved = approveChange(root, gov, next.id, { by: "Owner", validate: validate(root, gov) });
+  // The appended text lands in FR-1's section: its body is rewritten, which the human acknowledges.
+  const approved = approveChange(root, gov, next.id, { by: "Owner", validate: validate(root, gov), ack: true });
   const files = [approved.meta.accepted_files].flat();
   assert.ok(files.includes("docs/design/notes.md"), `deletion detected without Git (${files})`);
   assert.ok(files.includes("docs/design/prd/prd.md"));
@@ -310,7 +311,7 @@ function approvedFeature(root, gov, n, scope) {
   return cr;
 }
 
-test("change new records the scope; approving a feature or structural CR requires it, a patch does not", () => {
+test("change new records the scope; approving a CR of any type requires it", () => {
   const { root, gov } = project();
   bootstrap(root, gov);
   const scoped = createChange(root, gov, { title: "Billing", type: "feature", scope: ["src/billing/**", "tests/billing/**"] });
@@ -323,15 +324,15 @@ test("change new records the scope; approving a feature or structural CR require
   assert.deepEqual(viaCli.meta.scope, ["src/invoices/**", "tests/invoices/**"]);
   rejectChange(root, gov, viaCli.id, { by: "Owner" });
 
-  for (const type of ["feature", "structural"]) {
+  for (const type of ["feature", "structural", "patch"]) {
     const cr = createChange(root, gov, { title: `Unscoped ${type}`, type });
     assert.throws(() => approveChange(root, gov, cr.id, { by: "Owner" }), { code: "CR_SCOPE_MISSING" });
     rejectChange(root, gov, cr.id, { by: "Owner" });
   }
 
-  const patch = createChange(root, gov, { title: "Clarify BR-001", type: "patch", affects: ["BR-001"] });
+  const patch = createChange(root, gov, { title: "Clarify BR-001", type: "patch", scope: ["src/**"], affects: ["BR-001"] });
   appendFileSync(path.join(root, "docs/product/business-rules.md"), "\nExample: duplicates are never escalated.\n");
-  assert.equal(approveChange(root, gov, patch.id, { by: "Owner" }).meta.status, "approved");
+  assert.equal(approveChange(root, gov, patch.id, { by: "Owner", ack: true }).meta.status, "approved");
 
   // Projects may opt out; a legacy CR approved without scope cannot be promoted while the rule is on.
   const lenient = { ...gov, change_control: { ...gov.change_control, require_scope: false } };

@@ -35,6 +35,13 @@ const writePrd = (root, text) => {
   writeFileSync(path.join(root, PRD), text);
 };
 const prd = (root) => readFileSync(path.join(root, PRD), "utf8");
+const CLI = path.resolve("tools/agd/agd.mjs");
+const RULES_FILE = "docs/architecture/rules.json";
+const BUSINESS_RULES = "docs/product/business-rules.md";
+const CORE_RULE = { id: "AR-1", description: "Core is pure", from: ["src/core/**"], forbid_paths: ["src/adapters/**"] };
+const writeRules = (root, rules) => writeFileSync(path.join(root, RULES_FILE), `${JSON.stringify({ rules }, null, 2)}\n`);
+const baselineText = (root) => readFileSync(path.join(root, PATHS.baseline), "utf8");
+const needsAck = (...patterns) => (e) => e.code === "APPROVAL_NEEDS_ACK" && [/--ack/, ...patterns].every((p) => p.test(e.message));
 
 /** Committed accepted baseline 1.0.0: FR-1 and NFR-1 in the PRD, BR-1 in the business rules (direct design flow). */
 function accepted() {
@@ -51,7 +58,9 @@ function accepted() {
 test("approval records every ID in a cumulative registry and the diff on the history entry", () => {
   const { root, gov } = accepted();
   const baseline = loadBaseline(root);
-  assert.deepEqual(baseline.ids["FR-1"], { title: "Triage alerts", status: "accepted", cr: "CR-0001", version: "1.0.0" });
+  const { body_sha256: bodyHash, ...fr1 } = baseline.ids["FR-1"];
+  assert.deepEqual(fr1, { title: "Triage alerts", status: "accepted", cr: "CR-0001", version: "1.0.0" });
+  assert.match(bodyHash, /^[0-9a-f]{64}$/, "each ID stores a hash of its body");
   assert.equal(baseline.ids["NFR-1"].cr, "CR-0001");
   assert.ok(baseline.history.at(-1).ids.added.includes("FR-1"));
 
@@ -59,8 +68,8 @@ test("approval records every ID in a cumulative registry and the diff on the his
   writePrd(root, `${prd(root)}\n#### FR-2: Enrich alerts\n\nWith threat intel.\n`);
   approveChange(root, gov, cr.id, { by: "Owner", validate: validate(root, gov) });
   const after = loadBaseline(root);
-  assert.deepEqual(after.history.at(-1).ids, { added: ["FR-2"], changed: [], removed: [] });
-  assert.deepEqual(after.ids["FR-2"], { title: "Enrich alerts", status: "accepted", cr: "CR-0002", version: "1.1.0" });
+  assert.deepEqual(after.history.at(-1).ids, { added: ["FR-2"], changed: [], removed: [], rewritten: [] });
+  assert.deepEqual({ ...after.ids["FR-2"], body_sha256: null }, { title: "Enrich alerts", status: "accepted", cr: "CR-0002", version: "1.1.0", body_sha256: null });
   assert.equal(after.ids["FR-1"].cr, "CR-0001", "the defining CR is kept");
 });
 
@@ -155,7 +164,7 @@ test("legacy baseline without a registry is seeded without attributing existing 
   assert.equal(b.ids["NFR-1"].cr, null);
   assert.equal(b.ids["BR-1"].cr, null);
   assert.equal(b.ids["FR-2"].cr, cr.id);
-  assert.deepEqual(b.history.at(-1).ids, { added: ["FR-2"], changed: [], removed: [], seeded: true });
+  assert.deepEqual(b.history.at(-1).ids, { added: ["FR-2"], changed: [], removed: [], rewritten: [], seeded: true });
 });
 
 test("CI gate: rejected, withdrawn or already closed change requests do not authorize implementation", () => {
@@ -188,4 +197,143 @@ test("CI gate: rejected, withdrawn or already closed change requests do not auth
   assert.deepEqual(codes([withdrawn.id]), ["CR_NOT_APPROVED"]);
   assert.deepEqual(codes([done.id]), ["CR_CLOSED"], "implemented and closed on the base branch: a new change request is needed");
   assert.deepEqual(codes([base.id]), []);
+});
+
+test("patch CR: approvable without a baseline change (no version bump) but never without a scope", () => {
+  const { root, gov } = accepted();
+  const before = baselineText(root);
+  const unscoped = createChange(root, gov, { title: "Fix triage defect", type: "patch" });
+  assert.throws(() => approveChange(root, gov, unscoped.id, { by: "Owner" }), { code: "CR_SCOPE_MISSING" });
+  rejectChange(root, gov, unscoped.id, { by: "Owner" });
+
+  const patch = createChange(root, gov, { title: "Fix triage defect, scoped", type: "patch", scope: ["src/triage/**"] });
+  const approved = approveChange(root, gov, patch.id, { by: "Owner" });
+  assert.equal(approved.state, "approved");
+  assert.equal(approved.meta.approved_by, "Owner");
+  assert.equal(approved.meta.baseline_after, "1.0.0", "the baseline version does not move");
+  assert.deepEqual([approved.meta.accepted_files ?? []].flat(), []);
+  assert.equal(baselineText(root), before, "baseline.json is untouched: nothing normative changed");
+});
+
+test("ID_REWRITTEN_WITHOUT_AFFECTS: an item's body cannot change outside affects; inside it is recorded and needs --ack", () => {
+  const { root, gov } = accepted();
+  const silent = createChange(root, gov, { title: "Reword", type: "feature", scope: ["src/**"] });
+  writePrd(root, prd(root).replace("Analysts triage.", "Alerts close themselves without review."));
+  assert.throws(() => approveChange(root, gov, silent.id, { by: "Owner" }), { code: "ID_REWRITTEN_WITHOUT_AFFECTS" });
+  assert.equal(loadBaseline(root).version, "1.0.0");
+  rejectChange(root, gov, silent.id, { by: "Owner" });
+
+  const declared = createChange(root, gov, { title: "Reword FR-1", type: "feature", scope: ["src/**"], affects: ["FR-1"] });
+  const before = baselineText(root);
+  assert.throws(() => approveChange(root, gov, declared.id, { by: "Owner" }), needsAck(/FR-1/));
+  assert.equal(baselineText(root), before, "nothing written without the acknowledgement");
+  assert.equal(findChange(root, gov, declared.id).state, "proposed");
+  const approved = approveChange(root, gov, declared.id, { by: "Owner", ack: true });
+  assert.deepEqual(approved.digest.ids.rewritten, ["FR-1"]);
+  const b = loadBaseline(root);
+  assert.deepEqual(b.history.at(-1).ids, { added: [], changed: [], removed: [], rewritten: ["FR-1"] });
+  assert.equal(b.ids["NFR-1"].body_sha256, JSON.parse(before).ids["NFR-1"].body_sha256, "untouched items keep their hash");
+  assert.notEqual(b.ids["FR-1"].body_sha256, JSON.parse(before).ids["FR-1"].body_sha256);
+});
+
+test("a status change alone (superseded, deprecated) is not a rewrite", () => {
+  const { root, gov } = accepted();
+  const cr = createChange(root, gov, { title: "Deprecate BR-1", type: "feature", scope: ["src/**"] });
+  const file = path.join(root, BUSINESS_RULES);
+  const text = readFileSync(file, "utf8");
+  assert.ok(text.includes("- Status: accepted"));
+  writeFileSync(file, text.replace("## BR-1: Validate before incident\n- Status: accepted", "## BR-1: Validate before incident\n- Status: deprecated"));
+  approveChange(root, gov, cr.id, { by: "Owner" });
+  assert.deepEqual(loadBaseline(root).history.at(-1).ids, { added: [], changed: ["BR-1"], removed: [], rewritten: [] });
+});
+
+test("a registry without body hashes (older agd) is seeded lazily, then enforced", () => {
+  const { root, gov } = accepted();
+  const file = path.join(root, PATHS.baseline);
+  const legacy = JSON.parse(readFileSync(file, "utf8"));
+  for (const entry of Object.values(legacy.ids)) delete entry.body_sha256;
+  writeFileSync(file, JSON.stringify(legacy, null, 2));
+  git(root, "commit", "-qam", "registry without body hashes");
+
+  const first = createChange(root, gov, { title: "Reword once", type: "feature", scope: ["src/**"] });
+  writePrd(root, prd(root).replace("Analysts triage.", "Analysts triage every alert."));
+  approveChange(root, gov, first.id, { by: "Owner" });
+  const seeded = loadBaseline(root);
+  assert.deepEqual(seeded.history.at(-1).ids, { added: [], changed: [], removed: [], rewritten: [], hashes_seeded: true });
+  for (const id of ["FR-1", "NFR-1", "BR-1"]) assert.match(seeded.ids[id].body_sha256, /^[0-9a-f]{64}$/);
+
+  const second = createChange(root, gov, { title: "Reword twice", type: "feature", scope: ["src/**"] });
+  writePrd(root, prd(root).replace("Analysts triage every alert.", "Nobody triages."));
+  assert.throws(() => approveChange(root, gov, second.id, { by: "Owner" }), { code: "ID_REWRITTEN_WITHOUT_AFFECTS" });
+});
+
+test("architecture rules: a new rule passes; an added except, a changed or a removed rule need --ack", () => {
+  const { root, gov } = accepted();
+  const add = createChange(root, gov, { title: "Core is pure", type: "structural", scope: ["src/**"] });
+  writeRules(root, [CORE_RULE]);
+  const added = approveChange(root, gov, add.id, { by: "Owner" });
+  assert.deepEqual(added.digest.rules.added, ["AR-1"]);
+  assert.deepEqual(added.digest.attention, []);
+  assert.deepEqual(loadBaseline(root).rules["AR-1"].except, []);
+
+  const hole = createChange(root, gov, { title: "Legacy importer exception", type: "feature", scope: ["src/**"] });
+  writeRules(root, [{ ...CORE_RULE, except: ["src/core/legacy.py"] }]);
+  const before = baselineText(root);
+  assert.throws(() => approveChange(root, gov, hole.id, { by: "Owner" }), needsAck(/AR-1/, /src\/core\/legacy\.py/));
+  assert.equal(baselineText(root), before);
+  approveChange(root, gov, hole.id, { by: "Owner", ack: true });
+  const b = loadBaseline(root);
+  assert.deepEqual(b.history.at(-1).rules, { added: [], removed: [], changed: [], except_added: [{ rule: "AR-1", pattern: "src/core/legacy.py" }] });
+  assert.deepEqual(b.rules["AR-1"].except, ["src/core/legacy.py"]);
+
+  const weaker = createChange(root, gov, { title: "Allow adapters", type: "structural", scope: ["src/**"] });
+  writeRules(root, [{ ...CORE_RULE, except: ["src/core/legacy.py"], forbid_paths: ["src/adapters/db/**"] }]);
+  assert.throws(() => approveChange(root, gov, weaker.id, { by: "Owner" }), needsAck(/AR-1/, /changed/));
+  rejectChange(root, gov, weaker.id, { by: "Owner" });
+
+  const drop = createChange(root, gov, { title: "Drop the rule", type: "structural", scope: ["src/**"] });
+  writeRules(root, []);
+  assert.throws(() => approveChange(root, gov, drop.id, { by: "Owner" }), needsAck(/AR-1/, /removed/));
+});
+
+test("promotion computes the same digest from the drafts and needs --ack before it writes anything", () => {
+  const { root, gov } = accepted();
+  const cr = createChange(root, gov, { title: "Reword via draft", type: "feature", scope: ["src/**"], affects: ["FR-1"] });
+  const { draft } = draftFile(root, gov, cr.id, PRD);
+  writeFileSync(path.join(root, draft), prd(root).replace("Analysts triage.", "Analysts triage within one hour."));
+  const approved = approveChange(root, gov, cr.id, { by: "Owner" });
+  assert.deepEqual(approved.digest.ids.rewritten, ["FR-1"], "the approval already shows what the drafts change");
+  const docsBefore = prd(root);
+  assert.throws(() => promoteChange(root, gov, cr.id, { by: "Owner" }), needsAck(/FR-1/));
+  assert.equal(prd(root), docsBefore, "docs untouched");
+  assert.equal(loadBaseline(root).version, "1.0.0");
+  const r = promoteChange(root, gov, cr.id, { by: "Owner", ack: true });
+  assert.equal(r.version, "1.1.0");
+  assert.deepEqual(loadBaseline(root).history.at(-1).ids.rewritten, ["FR-1"]);
+  assert.match(prd(root), /within one hour/);
+});
+
+test("CLI: change digest lists what an approval would accept without approving; approve needs --ack", () => {
+  const { root, gov } = accepted();
+  const cr = createChange(root, gov, { title: "Enrich and reword", type: "feature", scope: ["src/**"], affects: ["FR-1"], introduces: ["FR-2"] });
+  writePrd(root, `${prd(root).replace("Analysts triage.", "Analysts triage within one hour.")}\n#### FR-2: Enrich alerts\n\nWith threat intel.\n`);
+  writeRules(root, [{ ...CORE_RULE, except: ["src/core/legacy.py"] }]);
+  const before = baselineText(root);
+  const run = (...args) => execFileSync("node", [CLI, ...args], { cwd: root, encoding: "utf8", stdio: "pipe" });
+  const digest = run("change", "digest", cr.id);
+  assert.match(digest, /added: FR-2/);
+  assert.match(digest, /rewritten: FR-1/);
+  assert.match(digest, /rules added: AR-1/);
+  assert.match(digest, /except added: AR-1 src\/core\/legacy\.py/);
+  assert.ok(digest.includes(PRD) && digest.includes(RULES_FILE), "normative files are listed");
+  assert.match(digest, /Attention \(2\)[^\n]*--ack[^\n]*\n  ! FR-1[^\n]*\n  ! AR-1/);
+  assert.equal(run("change", "digest", cr.id), digest, "deterministic");
+  assert.equal(baselineText(root), before, "read-only");
+  assert.equal(findChange(root, gov, cr.id).state, "proposed");
+
+  assert.throws(() => run("change", "approve", cr.id, "--by", "Owner"), (e) => /rewritten: FR-1/.test(e.stderr) && /--ack/.test(e.stderr));
+  assert.equal(findChange(root, gov, cr.id).state, "proposed");
+  const ok = run("change", "approve", cr.id, "--by", "Owner", "--ack");
+  assert.match(ok, /rewritten: FR-1[\s\S]*approved by Owner/);
+  assert.equal(loadBaseline(root).version, "1.1.0");
 });

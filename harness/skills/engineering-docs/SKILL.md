@@ -36,23 +36,25 @@ reason for each (level or risk signal), which are missing, and what comes at the
 - Level went up (`DOC_LEVEL_UP`): *"El proyecto creció (motivo); ahora conviene definir X e Y."*
 - Never pad: do not propose documents the assessment does not require, unless the user asks.
 
-## 3. Create the missing documents (design agents only)
+## 3. Create the missing documents (agd with an open design window, or design agents)
 
-Inside a change request (`agd change new "Documentation for level N" --type patch|feature`):
+Inside a change request (`agd change new "Documentation for level N" --type patch|feature --scope <paths>`)
+whose design window the user opened (`!agd change design CR-XXXX`):
 
 - With BMAD where the report says so (`bmad-product-brief`, `bmad-prd`, `bmad-ux`, `bmad-architecture`,
   `bmad-create-epics-and-stories`).
 - Otherwise from the template: `node .engineering/agd/agd.mjs docs new <key>`, then fill it with real
   content for this project (no placeholders left; mark assumptions).
-- ADRs: `agd change adr <CR> "<decision>"`; architecture rules: `docs/architecture/rules.json`.
+- ADRs: a new `docs/architecture/adr/ADR-NNNN-<title>.md` (front matter as in that folder's README);
+  architecture rules: `docs/architecture/rules.json`.
 
 Write facts from the code and the user, not generic prose. Short and true beats long and vague.
 
 ## 4. Close
 
 Run `node .engineering/agd/agd.mjs docs` and `node .engineering/agd/agd.mjs verify`, then hand over:
-the user accepts with `!agd change approve CR-XXXX`. Approval records the documentation level in the
+the user reviews `!agd change digest CR-XXXX` and accepts with `!agd change approve CR-XXXX`. Approval records the documentation level in the
 baseline, so later growth is detected automatically.
 
-Implementation agents: you cannot create documents. If the work you are doing reveals a missing one
+Without an open design window (and not being a design agent) you cannot create documents. If the work you are doing reveals a missing one
 (for example a new database), mention it in your preflight report and suggest `/documentacion`.
