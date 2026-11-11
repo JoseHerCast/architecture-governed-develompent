@@ -85,6 +85,8 @@ test("shell governance", () => {
   allow("node .engineering/agd/agd.mjs change new 'Add enrichment' --type feature");
   allow("node .engineering/agd/agd.mjs change draft CR-0002 docs/product/requirements.md");
   allow("node .engineering/agd/agd.mjs change digest CR-0002");
+  allow("node .engineering/agd/agd.mjs plan CR-0002");
+  deny("node .engineering/agd/agd.mjs change close CR-0002 --met all");
   allow("jq '.components[] | select(.refs | length > 1)' docs/architecture/components.json");
   allow("cat docs/product/requirements.md 2>&1 > /dev/null");
   deny("echo x > docs/architecture/x.md");

@@ -26,6 +26,10 @@ redesign. Implementation never "adjusts" the design on its own, not even slightl
    files, `.atl/`, `_bmad-output/`, BMAD working notes (`review-*.md`, `*.memlog.md`), Engram memories,
    previous sessions, chat history. Evidence of what happened, never requirements. If a memory
    contradicts the baseline, the memory is stale.
+   Task documents (`odd/tasks/…`) are working plans: they quote the change request's acceptance criteria
+   verbatim with their IDs (`CR-XXXX/AC-n`, from `agd plan CR-XXXX`) and add nothing normative. On any
+   conflict between a task document and the change request or the baseline, the change request and the
+   baseline win.
 
 ## 2. Read the baseline the cheap way
 

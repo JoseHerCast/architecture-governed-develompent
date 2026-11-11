@@ -43,7 +43,8 @@ When unsure between patch and design needed, choose design needed.
 2. Create the change request with skill `engineering-change`:
    `agd change new "<title>" --type feature|structural --affects <IDs> --introduces <new IDs> --scope "src/billing/**,tests/billing/**"`
    (`--scope`: the paths the change authorizes for implementation; no CR is approved without it),
-   and fill the impact analysis in its `change.md`.
+   and fill the impact analysis in its `change.md`. Acceptance criteria are one line each, nothing else in
+   that section: `- AC-1 [FR-3, BR-2]: <one testable statement>` (a feature or structural CR needs at least one).
 3. Ask the user to choose one, then **stop and wait**:
    - open the design window by typing in OpenCode's shell mode: `!agd change design CR-XXXX`; or
    - keep exploring the idea before designing.
@@ -64,18 +65,29 @@ When unsure between patch and design needed, choose design needed.
 - Design yourself; do not delegate baseline edits to implementation subagents.
 - Finish with `agd verify` and `agd change digest CR-XXXX`, summarize what changed and the main trade-off, and
   ask the user to run `!agd change digest CR-XXXX`, review it and type `!agd change approve CR-XXXX`. If the
-  digest lists attention items (rewritten items, removed or changed rules, added `except`), name them: the
+  digest lists attention items (rewritten or retitled items, removed or changed rules, added `except`), name them: the
   approval then needs `--ack`, which only the user decides. **Stop and wait.** Approval accepts only the files
   recorded in the window.
 
 ## 5. After approval (or for a patch): implement
 
 - Confirm the CR is approved: `agd change show CR-XXXX`.
+- Run `agd plan CR-XXXX`: the work order (scope, each criterion `CR-XXXX/AC-n` with its governing IDs,
+  components and code paths, rules, checks). It is the contract; never replace it with your own summary.
 - Implement with Gentle AI ODD: delegate to its subagents (`gentle-ai-explore`, `gentle-ai-worker`,
-  `gentle-ai-verify`) when available, passing the preflight report and the CR as their contract.
+  `gentle-ai-verify`) when available. Every delegation prompt carries, in this order:
+  1. the task for that subagent;
+  2. the `agd plan` block for the criteria it covers, pasted unchanged;
+  3. `## Allowed edit surfaces`: the CR scope globs, one per line;
+  4. `## Verification`: the exact commands (`agd arch check`, `agd verify`, the test command);
+  5. "Report one line per criterion ID: met or not met, with the test or evidence."
+- An ODD task document (`odd/tasks/…`) copies the criteria verbatim with their `CR-XXXX/AC-n` IDs. If it and
+  the CR or the baseline disagree, the CR and the baseline win.
 - Respect ADRs and `docs/architecture/rules.json`; an `AGD_ARCHITECTURE_VIOLATION` means use the existing ports
   or go back to section 3, never bypass it.
 - Verify with tests and `agd verify`. Commits carry `Change-Request: CR-XXXX` (patches cite the IDs).
+- Finish with the result per criterion and the exact command for the user to type, listing what was met and
+  what was not delivered: `!agd change close CR-XXXX --met AC-1,AC-2 --waived AC-3`. Never run it yourself.
 
 ## Hard rules
 

@@ -1,7 +1,8 @@
 // AGD guard — OpenCode V2 plugin. MANAGED BY agd: changes are overwritten by "agd upgrade".
 //
 // 1. Model routing: assigns each governed agent the model of its role (.engineering/models.json),
-//    corrects `model` overrides passed to the `subagent` tool, records every model request in
+//    corrects `model` overrides passed to the `subagent` tool (and appends the work order of the approved
+//    change request to its `prompt`, see `agd plan`), records every model request in
 //    .engineering/local/routing.jsonl and, in "enforce" mode, blocks agents running on the wrong model.
 // 2. Governance: the baseline (docs/) may be edited by any agent while a human keeps a design window open
 //    (`agd change design <CR>`; each edited file is recorded for that CR), otherwise only by design agents
@@ -43,6 +44,7 @@ import {
   runsPreflight,
   shouldBlock,
 } from "../../.engineering/agd/lib/policy.mjs";
+import { WORK_ORDER_MARKER, workOrderBlock } from "../../.engineering/agd/lib/plan.mjs";
 import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
 import { cooldownUntil, parseLimitHeaders, parseRateLimitFrame, providerStatus, readLimits, recordCooldown, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
 import { chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
@@ -158,6 +160,26 @@ export default {
           model: preferred,
           session: call.sessionID,
         });
+      }),
+    );
+
+    // --- 1b'. Work order: the approved change request travels with every delegation --------------------
+    // The delegating model may paraphrase; this block is rendered by `agd plan` from the change request and
+    // the baseline. Appended once to the `prompt` of the subagent tool; a failure here never blocks the call.
+    registrations.push(
+      await ctx.tool.hook("execute.before", (call) => {
+        if (call.tool !== "subagent" || !call.input || typeof call.input !== "object") return;
+        try {
+          const g = gov();
+          if (g.runtime?.inject_work_order === false) return;
+          const prompt = call.input.prompt;
+          if (typeof prompt !== "string" || prompt.includes(WORK_ORDER_MARKER)) return;
+          const block = workOrderBlock(root, g);
+          call.input.prompt = `${prompt.trimEnd()}\n\n${block.text}\n`;
+          log(PATHS.governanceLog, { event: "work_order.injected", mode: block.mode, cr: block.cr, truncated: block.truncated, parent: call.agent ?? null, agent: call.input.agent ?? null, session: call.sessionID });
+        } catch (error) {
+          log(PATHS.governanceLog, { event: "guard.error", message: `work order not appended to the delegation: ${error?.message ?? error}` });
+        }
       }),
     );
 

@@ -158,7 +158,7 @@ const GIT_READ = new Set([
 // Subcommands that are read-only only with these actions (`git stash pop` or `git worktree add` change files).
 const GIT_READ_ACTIONS = { stash: new Set(["list", "show"]), worktree: new Set(["list"]) };
 const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
-const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "--help", "version", "list", "arch"]);
+const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "--help", "version", "list", "arch", "plan"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase", "digest"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 

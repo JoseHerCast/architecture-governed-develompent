@@ -80,6 +80,8 @@ export const DEFAULT_GOVERNANCE = {
     normative_changes_must_match_drafts: true,
     // Every change request must list the paths it authorizes ("scope") to be approved.
     require_scope: true,
+    // Feature and structural change requests need acceptance criteria ("- AC-1 [FR-3]: …") to be approved.
+    require_acceptance: true,
     // Never counted as governed implementation: tooling and vendored locations, not the product.
     exempt_paths: [".opencode/**", ".claude/**", ".github/**", ".agents/**", ".atl/**", "_bmad/**", "_bmad-output/**", "node_modules/**"],
     cr_trailer: "Change-Request",
@@ -95,6 +97,9 @@ export const DEFAULT_GOVERNANCE = {
     preflight_exempt_paths: ["changes/proposed/**", "odd/**", ".atl/**", "_bmad-output/**"],
     // Block edits that introduce imports forbidden by docs/architecture/rules.json.
     enforce_architecture_rules: true,
+    // Append the work order of the approved change request ("agd plan") to every subagent delegation.
+    inject_work_order: true,
+    work_order_max_chars: 8000,
   },
   documentation: {
     // "auto" or a fixed level 1 | 2 | 3. "high" criticality (security, finance, health…) means level 3.

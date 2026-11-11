@@ -10,7 +10,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline, loadGovernance } from "./config.mjs";
 import { diffRules, ruleRegistry } from "./archrules.mjs";
-import { bodyHash, buildIndex } from "./docs.mjs";
+import { bodyHash, buildIndex, isActive } from "./docs.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
@@ -104,7 +104,11 @@ const CHANGE_BODY = `
 ## 5. Alternatives considered
 
 ## 6. Acceptance criteria
-<!-- Testable statements. Each maps to at least one test in the verification plan. -->
+<!-- One criterion per line and nothing else in this section: a stable ID, the baseline IDs that govern it and
+     one testable statement. Each maps to at least one test in the verification plan. Example:
+     - AC-1 [FR-3, BR-2]: A duplicate alert is never escalated.
+     Feature and structural change requests need at least one to be approved; "agd plan <CR>" turns them
+     into the work order and "agd change close" asks for each one as met or waived. -->
 
 ## 7. Verification plan
 <!-- Tests, checks and evidence that must exist before the change can be closed. -->
@@ -116,7 +120,107 @@ const CHANGE_BODY = `
 <!-- Filled by the human approver (agd change approve). -->
 `;
 
-export function createChange(root, gov, { title, type = "feature", affects = [], introduces = [], scope = [], risk = "medium", author = "agent" }) {
+// ---------------------------------------------------------------------------
+// Acceptance criteria: one strictly formatted line each, in the "Acceptance criteria" section of change.md.
+// ---------------------------------------------------------------------------
+
+export const CRITERION_FORMAT = "- AC-1 [FR-3, BR-2]: <one testable statement>";
+const ACCEPTANCE_HEADING = /^(#{1,6})\s+(?:\d+[.)]\s*)?acceptance criteria\s*$/i;
+const ANY_HEADING = /^(#{1,6})\s/;
+const CRITERION = /^[-*]\s+(AC-[1-9]\d*)\s+\[([^\]]*)\]\s*:\s+(\S.*)$/;
+const GOVERNING_ID = /^(?:FR|BR|NFR|CT|ADR)-\d+$/;
+
+export const renderCriterion = (n, { ids, text }) => `- AC-${n} [${ids.join(", ")}]: ${text}`;
+
+/** Lines of `text` with HTML comments removed (comments may span lines). */
+function withoutComments(text) {
+  let open = false;
+  return text.split(/\r?\n/).map((line) => {
+    let out = "";
+    let rest = line;
+    while (rest) {
+      const at = rest.indexOf(open ? "-->" : "<!--");
+      if (at === -1) {
+        if (!open) out += rest;
+        break;
+      }
+      if (!open) out += rest.slice(0, at);
+      rest = rest.slice(at + (open ? 3 : 4));
+      open = !open;
+    }
+    return out;
+  });
+}
+
+/** One line of the acceptance section: a criterion, or the reason it is not one. */
+function parseCriterion(line, seen) {
+  const m = CRITERION.exec(line);
+  if (!m) return { problem: `"${line}" is not a criterion; expected ${CRITERION_FORMAT}` };
+  const ids = m[2].split(",").map((x) => x.trim()).filter(Boolean);
+  const bad = ids.filter((x) => !GOVERNING_ID.test(x));
+  if (!ids.length || bad.length) {
+    return { problem: `${m[1]} must cite the baseline IDs that govern it${bad.length ? ` ("${bad.join('", "')}" is not an FR/BR/NFR/CT/ADR ID)` : ""}; expected ${CRITERION_FORMAT}` };
+  }
+  if (seen.has(m[1])) return { problem: `${m[1]} is defined twice; criterion IDs are unique and stable` };
+  return { criterion: { id: m[1], ids, text: m[3] } };
+}
+
+/**
+ * Acceptance criteria of a change request: `{ criteria: [{ id, ids, text, line }], problems: [] }`.
+ * Inside the section every non-blank line outside comments must be a criterion (`CRITERION_FORMAT`); anything
+ * else is a problem with its line number, never skipped. The text is kept verbatim.
+ */
+export function parseAcceptance(text) {
+  const criteria = [];
+  const problems = [];
+  let level = 0; // heading level of the acceptance section while inside it
+  withoutComments(String(text ?? "")).forEach((raw, i) => {
+    const line = raw.trim();
+    const heading = ANY_HEADING.exec(line);
+    if (heading && ACCEPTANCE_HEADING.test(line)) level = heading[1].length;
+    else if (heading && heading[1].length <= level) level = 0;
+    else if (level && line) {
+      const { criterion, problem } = parseCriterion(line, new Set(criteria.map((c) => c.id)));
+      if (problem) problems.push(`line ${i + 1}: ${problem}`);
+      else criteria.push({ ...criterion, line: i + 1 });
+    }
+  });
+  return { criteria, problems };
+}
+
+/** Acceptance criteria of a change request as written in its change.md. */
+export function changeCriteria(cr) {
+  return parseAcceptance(readFileSync(cr.file, "utf8"));
+}
+
+/**
+ * A feature or structural change request states what "done" means before a human accepts it, and every
+ * criterion cites IDs that are valid once the change is accepted (`items`: the index after acceptance).
+ */
+function requireAcceptance(gov, cr, action, items) {
+  if (gov.change_control?.require_acceptance === false) return;
+  const where = `${cr.relDir}/change.md`;
+  const { criteria, problems } = changeCriteria(cr);
+  if (problems.length) {
+    throw new AgdError(`Cannot ${action} ${cr.id}: its acceptance criteria are malformed (CR_ACCEPTANCE_MALFORMED) in ${where}:\n  - ${problems.join("\n  - ")}`, { code: "CR_ACCEPTANCE_MALFORMED" });
+  }
+  if (!criteria.length && cr.meta.type !== "patch") {
+    throw new AgdError(
+      `Cannot ${action} ${cr.id}: a ${cr.meta.type ?? "feature"} change request needs at least one acceptance criterion (CR_ACCEPTANCE_MISSING). Under "Acceptance criteria" in ${where} add one line per criterion: ${CRITERION_FORMAT}`,
+      { code: "CR_ACCEPTANCE_MISSING" },
+    );
+  }
+  const describe = (id) => (items.has(id) ? `is ${items.get(id).status}` : "is not in the baseline");
+  const unknown = criteria.flatMap((c) => c.ids.filter((id) => !isActive(items.get(id))).map((id) => `${c.id} cites ${id}, which ${describe(id)}`));
+  if (unknown.length) {
+    throw new AgdError(
+      `Cannot ${action} ${cr.id}: acceptance criteria must cite IDs that are valid once the change is accepted (CR_ACCEPTANCE_UNKNOWN_ID):\n  - ${unknown.join("\n  - ")}`,
+      { code: "CR_ACCEPTANCE_UNKNOWN_ID" },
+    );
+  }
+}
+
+export function createChange(root, gov, { title, type = "feature", affects = [], introduces = [], scope = [], acceptance = [], risk = "medium", author = "agent" }) {
   if (!title) throw new AgdError("A change request needs a title");
   if (!CHANGE_TYPES.includes(type)) throw new AgdError(`Unknown change type "${type}" (use ${CHANGE_TYPES.join(", ")})`);
   const id = nextChangeId(root, gov);
@@ -138,7 +242,9 @@ export function createChange(root, gov, { title, type = "feature", affects = [],
     approved_by: null,
     approved_at: null,
   });
-  writeFileSync(path.join(dir, "change.md"), `${front}\n# ${id}: ${title}\n${CHANGE_BODY}`);
+  const criteria = acceptance.map((c, i) => `${renderCriterion(i + 1, c)}\n`).join("");
+  const body = criteria ? CHANGE_BODY.replace("\n## 7. Verification plan", () => `${criteria}\n## 7. Verification plan`) : CHANGE_BODY;
+  writeFileSync(path.join(dir, "change.md"), `${front}\n# ${id}: ${title}\n${body}`);
   writeFileSync(path.join(dir, "drafts", ".gitkeep"), "");
   writeJson(path.join(dir, "drafts.lock.json"), {});
   return readChange(dir, "proposed", root);
@@ -312,6 +418,8 @@ function rulesLedger(root, gov, baseline, files, overlay) {
 /** What a human must look at before accepting: weakened or rewritten design, never routine additions. */
 function attentionItems(ids, rules) {
   const out = ids.rewritten.map((id) => `${id}: the body of an accepted item was rewritten`);
+  // For bullet-style items the title is the whole statement, so a new title is a new meaning.
+  for (const c of ids.changed.filter((x) => x.title)) out.push(`${c.id}: title changed "${c.title[0]}" -> "${c.title[1]}"`);
   for (const id of rules.removed) out.push(`${id}: architecture rule removed`);
   for (const id of rules.changed) out.push(`${id}: architecture rule changed`);
   for (const e of rules.except_added) out.push(`${e.rule}: except added for ${e.pattern} (the rule no longer applies there)`);
@@ -527,6 +635,7 @@ export function approveChange(root, gov, id, { by, note, validate, ack = false }
     const problems = validate();
     if (problems.length) throw new AgdError(`Cannot approve ${id}: the baseline in docs/ is inconsistent:\n  - ${problems.join("\n  - ")}`, { code: "BASELINE_INVALID" });
   }
+  requireAcceptance(gov, cr, "approve", buildIndex(root, gov, { overlay: direct ? undefined : draftOverlay(cr) }).items);
   const fields = { status: "approved", approved_by: by, approved_at: nowIso() };
   if (note) fields.approval_note = note;
   if (cr.meta.baseline && cr.meta.baseline !== baseline.version) fields.approved_against_baseline = baseline.version;
@@ -647,6 +756,7 @@ export function promoteChange(root, gov, id, { by, validate, ack = false }) {
   }
   if (conflicts.length) throw new AgdError(`Cannot promote ${id}:\n  - ${conflicts.join("\n  - ")}`, { code: "PROMOTE_CONFLICT" });
 
+  requireAcceptance(gov, cr, "promote", buildIndex(root, gov, { overlay: draftOverlay(cr) }).items);
   // Planned from the drafts before any file is touched: integrity errors and the acknowledgement come first.
   const plan = planAcceptance(root, gov, cr, targets, draftOverlay(cr));
   if (plan.empty) throw new AgdError(`${id} carries no drafts and changes no ID; there is nothing to promote`, { code: "CR_EMPTY" });
@@ -690,14 +800,46 @@ export function promoteChange(root, gov, id, { by, validate, ack = false }) {
   return { cr: readChange(cr.dir, cr.state, root), version, files: targets, warnings, digest: plan.digest };
 }
 
-export function closeChange(root, gov, id, { by, status = "implemented", note }) {
+const criterionId = (x) => String(x).trim().toUpperCase().replace(/^CR-\d+\//, "");
+
+/**
+ * The human states every criterion of an implemented change request as met or waived, exactly once.
+ * `met` may be ["all"]: every criterion that is not waived. Returns the front-matter fields to record.
+ */
+function statedCriteria(cr, criteria, met, waived) {
+  const known = criteria.map((c) => c.id);
+  const waivedIds = waived.map(criterionId);
+  const all = met.some((x) => criterionId(x) === "ALL");
+  const metIds = all ? known.filter((x) => !waivedIds.includes(x)) : met.map(criterionId);
+  const stated = [...metIds, ...waivedIds];
+  const invalid = [
+    ...stated.filter((x) => !known.includes(x)).map((x) => `${x} is not a criterion of ${cr.id}`),
+    ...known.filter((x) => stated.filter((y) => y === x).length > 1).map((x) => `${x} is stated more than once`),
+  ];
+  if (invalid.length) {
+    throw new AgdError(`Cannot close ${cr.id} (CR_CRITERIA_INVALID): ${[...new Set(invalid)].join("; ")}. Its criteria are ${known.join(", ")}; state each one once with --met or --waived.`, { code: "CR_CRITERIA_INVALID" });
+  }
+  const missing = known.filter((x) => !stated.includes(x));
+  if (missing.length) {
+    throw new AgdError(
+      `Cannot close ${cr.id} as implemented (CR_CRITERIA_UNSTATED): state every acceptance criterion as met or waived. Not stated: ${missing.join(", ")}. ` +
+        `Run: agd change close ${cr.id} --met <ids> (or --met all), with --waived <ids> for the ones knowingly not delivered.`,
+      { code: "CR_CRITERIA_UNSTATED" },
+    );
+  }
+  return { criteria_met: known.filter((x) => metIds.includes(x)), criteria_waived: known.filter((x) => waivedIds.includes(x)) };
+}
+
+export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [] }) {
   if (!by) throw new AgdError("Closing requires --by <name>");
   if (!CHANGE_STATES.archived.includes(status)) throw new AgdError(`Unknown close status "${status}"`);
   const cr = findChange(root, gov, id);
   if (cr.state !== "approved") throw new AgdError(`${id} is ${cr.state}; only approved changes can be closed as ${status}`);
   const pending = draftTargets(cr).length > 0 && !cr.meta.promoted_at;
   if (status === "implemented" && pending) throw new AgdError(`${id} has drafts that were never promoted. Run "agd change promote ${id}" first.`);
-  return move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null });
+  const { criteria } = changeCriteria(cr);
+  const stated = status === "implemented" && criteria.length ? statedCriteria(cr, criteria, met, waived) : {};
+  return move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null, ...stated });
 }
 
 export function activeChange(root) {

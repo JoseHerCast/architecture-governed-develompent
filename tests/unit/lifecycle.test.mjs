@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadBaseline, loadGovernance } from "../../tools/agd/lib/config.mjs";
-import { approveChange, closeChange, createChange, draftAdr, draftFile, listChanges, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
+import { approveChange, closeChange, createChange as createBare, draftAdr, draftFile, listChanges, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 import { readJsonc } from "../../tools/agd/lib/util.mjs";
 import { verifyDiff, verifyProject } from "../../tools/agd/lib/verify.mjs";
@@ -25,6 +25,10 @@ function project() {
   git(root, "commit", "-qm", "init");
   return { root, gov: loadGovernance(root) };
 }
+
+/** Feature and structural change requests need an acceptance criterion to be approved; `ac` is the ID it cites. */
+const createChange = (root, gov, { ac = "FR-001", ...opts }) =>
+  createBare(root, gov, { acceptance: opts.type === "patch" ? [] : [{ ids: [ac], text: "Behaves as the baseline states." }], ...opts });
 
 const validate = (root, gov) => () => verifyProject(root, gov).report.errors.map((e) => `${e.code}: ${e.message}`);
 
@@ -221,7 +225,7 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
 
   // Design PR: BMAD/design agents write the baseline directly inside CR-0001.
   git(root, "checkout", "-qb", "cr/CR-0001-baseline");
-  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"] });
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"], ac: "FR-1" });
   mkdirSync(path.join(root, "docs/design/prd"), { recursive: true });
   writeFileSync(path.join(root, "docs/design/prd/prd.md"), "#### FR-1: Triage alerts\n\nAnalysts triage. Constrained by BR-1.\n\n- **NFR-1**: p95 under 2 s.\n");
   appendFileSync(path.join(root, "docs/product/business-rules.md"), "\n## BR-1: Validate before incident\n- Status: accepted\n");
@@ -242,7 +246,7 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
   // Approval refuses an inconsistent baseline.
   git(root, "checkout", "-q", "main");
   git(root, "merge", "-q", "--ff-only", "cr/CR-0001-baseline");
-  const bad = createChange(root, gov, { title: "Broken design", type: "feature", scope: ["src/**"] });
+  const bad = createChange(root, gov, { title: "Broken design", type: "feature", scope: ["src/**"], ac: "FR-1" });
   appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\n#### FR-3: Uses BR-99\n");
   assert.throws(() => approveChange(root, gov, bad.id, { by: "Owner", validate: validate(root, gov) }), /inconsistent.*UNKNOWN_REF/s);
   git(root, "checkout", "-q", "--", "docs");
@@ -259,7 +263,7 @@ test("direct design flow: design agents edit docs/, approval accepts it, CI sepa
 
 test("untracked accepted baseline: verify warns, and approval still sees deletions and edits (fingerprints, not Git)", () => {
   const { root, gov } = project();
-  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"] });
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"], ac: "FR-1" });
   mkdirSync(path.join(root, "docs/design/prd"), { recursive: true });
   writeFileSync(path.join(root, "docs/design/prd/prd.md"), "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
   writeFileSync(path.join(root, "docs/design/notes.md"), "# Notes\n\nContext.\n");
@@ -268,7 +272,7 @@ test("untracked accepted baseline: verify warns, and approval still sees deletio
   assert.ok(warnings.includes("BASELINE_UNTRACKED"), `untracked baseline is reported (${warnings})`);
 
   // Consolidation: one accepted file is deleted, another edited, while still untracked in Git.
-  const next = createChange(root, gov, { title: "Consolidate", type: "structural", scope: ["src/**"], affects: ["FR-1"] });
+  const next = createChange(root, gov, { title: "Consolidate", type: "structural", scope: ["src/**"], affects: ["FR-1"], ac: "FR-1" });
   execFileSync(process.platform === "win32" ? "cmd" : "rm", process.platform === "win32" ? ["/c", "del", path.join(root, "docs/design/notes.md")] : [path.join(root, "docs/design/notes.md")]);
   appendFileSync(path.join(root, "docs/design/prd/prd.md"), "\nNotes merged here.\n");
   // The appended text lands in FR-1's section: its body is rewritten, which the human acknowledges.
@@ -304,7 +308,7 @@ function commitAll(root, message) {
 
 /** A feature CR designed directly in docs/ and approved; `scope` omitted means a legacy CR approved without one. */
 function approvedFeature(root, gov, n, scope) {
-  const cr = createChange(root, gov, { title: `Feature ${n}`, type: "feature", introduces: [`FR-00${n}`], scope });
+  const cr = createChange(root, gov, { title: `Feature ${n}`, type: "feature", introduces: [`FR-00${n}`], scope, ac: `FR-00${n}` });
   appendFileSync(path.join(root, "docs/product/requirements.md"), `\n## FR-00${n}: Feature ${n}\n- Status: accepted\n`);
   const lenient = { ...gov, change_control: { ...gov.change_control, require_scope: false } };
   approveChange(root, scope ? gov : lenient, cr.id, { by: "Owner" });
@@ -351,7 +355,7 @@ test("CI gate: implementation must fall inside the scope of a cited change reque
   const scoped = approvedFeature(root, gov, 2, ["src/billing/**", "tests/billing/**"]);
   const legacy = approvedFeature(root, gov, 3);
   const closed = approvedFeature(root, gov, 4, ["src/**"]);
-  closeChange(root, gov, closed.id, { by: "Owner" });
+  closeChange(root, gov, closed.id, { by: "Owner", met: ["all"] });
   commitAll(root, "design on main");
   const gate = (crs) => verifyDiff(root, gov, { base: "main", branch: "feature", crs });
 
@@ -386,7 +390,7 @@ test("CI gate: implementation must fall inside the scope of a cited change reque
   git(root, "checkout", "-q", "main");
   git(root, "checkout", "-qb", "impl-and-close");
   writeAt(root, "src/billing/invoice.py", lines("inv"));
-  closeChange(root, gov, scoped.id, { by: "Owner" });
+  closeChange(root, gov, scoped.id, { by: "Owner", met: ["all"] });
   commitAll(root, "implement and close");
   assert.deepEqual(errorCodes(gate([scoped.id])), []);
 });

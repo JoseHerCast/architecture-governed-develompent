@@ -93,7 +93,7 @@ test("expected features plan a greenfield project; real content counts as presen
 
 test("approval records the level; growth is reported by verify", () => {
   const { root, gov, write, commit } = project();
-  const cr = createChange(root, gov(), { title: "Baseline", type: "structural", scope: ["src/**"] });
+  const cr = createChange(root, gov(), { title: "Baseline", type: "structural", scope: ["src/**"], acceptance: [{ ids: ["ADR-0001"], text: "Decisions are recorded as ADRs." }] });
   approveChange(root, gov(), cr.id, { by: "Owner" });
   assert.equal(loadBaseline(root).documentation_level, 1);
   write("src/big.py", Array.from({ length: 3200 }, (_, i) => `v${i} = ${i}`).join("\n"));

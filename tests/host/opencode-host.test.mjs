@@ -176,6 +176,7 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     // OpenCode adds its own "low" variant for titles, so match on provider/model.
     assert.match(title?.model ?? "", /^fixture\/cheap(#|$)/, "session titles use the auxiliary model, not the architect's");
     assert.ok(loop.requests.some((r) => r.model === "cheap" && JSON.stringify(r.body.messages).includes("IMPLEMENT")), "child ran on the cheap model");
+    assert.ok(loop.requests.some((r) => r.model === "cheap" && JSON.stringify(r.body.messages).includes("agd:work-order")), "the work order reached the subagent's prompt");
     const denials = readLog(".engineering/local/governance.jsonl");
     assert.ok(denials.filter((d) => d.event === "denied").every((d) => d.agent === "impl-worker"), "only the implementation agent was denied");
 

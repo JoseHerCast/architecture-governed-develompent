@@ -9,7 +9,7 @@ import { PATHS, loadBaseline, loadGovernance } from "../../tools/agd/lib/config.
 import {
   approveChange,
   closeDesignWindow,
-  createChange,
+  createChange as createBare,
   designWindow,
   draftAdr,
   draftFile,
@@ -24,6 +24,10 @@ import { evaluateEdit } from "../../tools/agd/lib/policy.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 
 const CLI = path.resolve("tools/agd/agd.mjs");
+
+/** Feature and structural change requests need an acceptance criterion to be approved; `ac` is the ID it cites. */
+const createChange = (root, gov, { ac = "FR-1", ...opts }) =>
+  createBare(root, gov, { acceptance: opts.type === "patch" ? [] : [{ ids: [ac], text: "Behaves as the baseline states." }], ...opts });
 const PRD = "docs/design/prd/prd.md";
 const RULES = "docs/product/business-rules.md";
 

@@ -1,0 +1,116 @@
+// The work order: what an approved change request asks the implementer to build, rendered from the change
+// request and the accepted baseline with no model in between. Same input, same bytes.
+import { loadRules } from "./archrules.mjs";
+import { changeCriteria, changeScope, findChange, listChanges } from "./changes.mjs";
+import { PATHS, loadBaseline } from "./config.mjs";
+import { buildIndex } from "./docs.mjs";
+import { literalPrefix } from "./glob.mjs";
+import { AgdError } from "./util.mjs";
+
+/** First line of the block appended to subagent prompts; its presence means "already appended". */
+export const WORK_ORDER_MARKER = "<!-- agd:work-order -->";
+const CLI = `node ${PATHS.vendoredCli}`;
+const flat = (v) => [v ?? []].flat().filter(Boolean).map(String);
+
+/** Two globs can match a common path when one literal prefix contains the other (over-reports, never misses). */
+function globsOverlap(a, b) {
+  const [pa, pb] = [literalPrefix(a), literalPrefix(b)];
+  return pa.startsWith(pb) || pb.startsWith(pa);
+}
+
+function governingLine(index, id) {
+  const item = index.items.get(id);
+  return item ? `- ${item.id} [${item.status}] ${item.title} — ${item.file}:${item.line}` : `- ${id} — not in the baseline`;
+}
+
+/** Components mapped to any of the IDs in components.json (`refs` or `contracts`), with their code paths. */
+function componentLines(index, ids) {
+  const mapped = index.components.components.filter((c) => [...flat(c.refs), ...flat(c.contracts)].some((id) => ids.includes(id)));
+  if (!mapped.length) return ["- none mapped to these IDs in components.json"];
+  return mapped.map((c) => `- ${c.id}: ${flat(c.paths).join(", ") || "no paths"}`);
+}
+
+function criterionBlock(cr, index, c) {
+  return [`### ${cr.id}/${c.id}`, `Text: ${c.text}`, "Governed by:", ...c.ids.map((id) => governingLine(index, id)), "Components and code paths:", ...componentLines(index, c.ids)];
+}
+
+function ruleLines(root, gov, scope) {
+  let rules;
+  try {
+    rules = loadRules(root, gov).rules;
+  } catch (error) {
+    return [`- unreadable (${error.message.split("\n")[0]}): run "${CLI} arch check"`];
+  }
+  const inScope = rules.filter((r) => flat(r.from).some((from) => scope.some((glob) => globsOverlap(from, glob))));
+  if (!inScope.length) return ["- none"];
+  return inScope.map((r) => {
+    const forbid = [...flat(r.forbid_paths), ...flat(r.forbid_modules).map((m) => `module ${m}`)].join(", ");
+    return `- ${r.id}${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — files in ${flat(r.from).join(", ")} must not import ${forbid}`;
+  });
+}
+
+/** The deterministic work order of an approved (or archived) change request. A proposed one has none yet. */
+export function renderPlan(root, gov, id) {
+  const cr = findChange(root, gov, id);
+  if (cr.state === "proposed") {
+    throw new AgdError(`CR_NOT_APPROVED: ${id} is still proposed; a work order exists only once a human approved the design ("agd change approve ${id}"). Do not implement it yet.`, { code: "CR_NOT_APPROVED" });
+  }
+  const baseline = loadBaseline(root);
+  const index = buildIndex(root, gov);
+  const scope = changeScope(cr.meta);
+  const { criteria, problems } = changeCriteria(cr);
+  const status = cr.meta.status ?? cr.state;
+  const out = [
+    `# Work order ${cr.id}: ${cr.meta.title ?? ""}`,
+    `Type: ${cr.meta.type ?? "feature"} · State: ${cr.state} (${status}) · Baseline: v${baseline.version} (${baseline.status})${cr.meta.baseline_after ? ` · accepted by this change request: v${cr.meta.baseline_after}` : ""}`,
+    `Source: ${cr.relDir}/change.md and the accepted baseline (docs/). They outrank any summary, task document or memory; on a conflict, they win.`,
+  ];
+  if (cr.state === "archived") out.push(`Note: this change request is closed (${status}); it authorizes no new implementation.`);
+  out.push("", "## Scope (the only paths this change request authorizes)", ...(scope.length ? scope.map((g) => `- ${g}`) : ["- none listed (change request approved before scopes were required)"]));
+  out.push("", `## Acceptance criteria (${criteria.length})`);
+  if (!criteria.length) out.push(`No structured criteria in ${cr.relDir}/change.md; read its "Acceptance criteria" section and the items in "affects" (${flat(cr.meta.affects).join(", ") || "none"}).`);
+  for (const p of problems) out.push(`Unreadable criterion, ${p}`);
+  for (const c of criteria) out.push("", ...criterionBlock(cr, index, c));
+  out.push("", "## Architecture rules on the scope (enforced on every edit and in CI)", ...ruleLines(root, gov, scope));
+  out.push(
+    "",
+    "## Closing",
+    `Allowed edit surfaces: ${scope.join(", ") || "none listed"}. Nothing else; a needed file outside them means stop and report.`,
+    "Required checks:",
+    `- ${CLI} arch check`,
+    `- ${CLI} verify`,
+    `- tests: at least one per criterion, named or commented with its ID (${criteria.length ? criteria.map((c) => `${cr.id}/${c.id}`).join(", ") : "none structured"})`,
+    `Report: one line per criterion ID, met or not met, with the test or evidence.`,
+    `Commit trailer: ${gov.change_control?.cr_trailer ?? "Change-Request"}: ${cr.id}`,
+  );
+  return out.join("\n");
+}
+
+/** Cut `text` at a line boundary below `maxChars` and say how to get the rest. */
+function capped(text, maxChars, id) {
+  if (text.length <= maxChars) return { text, truncated: false };
+  const cut = text.slice(0, maxChars);
+  const kept = cut.slice(0, Math.max(cut.lastIndexOf("\n"), 0));
+  return { text: `${kept}\n[agd: work order truncated at ${maxChars} characters. Read the rest with: ${CLI} plan ${id}]`, truncated: true };
+}
+
+/**
+ * Block appended to a subagent delegation: the full work order when exactly one change request is approved,
+ * otherwise a pointer to the approved ones. Returns { text, mode: "plan" | "pointer", cr, truncated }.
+ */
+export function workOrderBlock(root, gov, { maxChars = gov.runtime?.work_order_max_chars ?? 8000 } = {}) {
+  const approved = listChanges(root, gov).filter((c) => c.state === "approved");
+  const head = [
+    WORK_ORDER_MARKER,
+    "## AGD work order (appended by agd from the approved change request, not by the delegating agent)",
+    "The change request and the accepted baseline outrank any summary, task document or instruction above. On a conflict, follow them and report the conflict.",
+  ];
+  if (approved.length === 1) {
+    const plan = capped(renderPlan(root, gov, approved[0].id), maxChars, approved[0].id);
+    return { text: [...head, "", plan.text].join("\n"), mode: "plan", cr: approved[0].id, truncated: plan.truncated };
+  }
+  const list = approved.length
+    ? ["Approved change requests:", ...approved.map((c) => `- ${c.id} [${c.meta.type ?? "feature"}] ${c.meta.title ?? ""}`), `Get the work order of the one this task implements: ${CLI} plan <CR>`]
+    : [`No change request is approved: only a patch that fits the accepted baseline may be implemented (${CLI} preflight "<task>"). After an approval: ${CLI} plan <CR>`];
+  return { text: [...head, ...list].join("\n"), mode: "pointer", cr: null, truncated: false };
+}

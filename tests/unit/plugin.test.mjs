@@ -175,3 +175,70 @@ test("design window: any agent edits the baseline while it is open, and each edi
   assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"], { agent: "agd" })).effect, "deny", "closed window: denied again");
   assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "design.edit" && e.cr === cr.id));
 });
+
+// --- Work order on delegation ------------------------------------------------------------------------
+const WORK_ORDER = "<!-- agd:work-order -->";
+const delegate = (fire, prompt = "IMPLEMENT the feature") =>
+  fire("tool.execute.before", { tool: "subagent", agent: "agd", sessionID: "root", input: { agent: "gentle-ai-worker", description: "implement", prompt } });
+
+/** Approve `n` patch change requests (each with one criterion on the template's ADR-0001) through the vendored lib. */
+async function approvePatches(root, n) {
+  const { approveChange, createChange } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/changes.mjs")).href);
+  const { loadGovernance } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/config.mjs")).href);
+  const gov = loadGovernance(root);
+  const out = [];
+  for (let i = 1; i <= n; i++) {
+    const cr = createChange(root, gov, { title: `Fix ${i}`, type: "patch", scope: [`src/fix${i}/**`], acceptance: [{ ids: ["ADR-0001"], text: `Defect ${i} no longer happens.` }] });
+    out.push(approveChange(root, gov, cr.id, { by: "Owner" }));
+  }
+  return out;
+}
+
+test("delegation: the work order of the single approved CR is appended to the subagent prompt, once", async () => {
+  const { root, fire, log } = await setup("observe"); // independent of the model routing mode
+  const [cr] = await approvePatches(root, 1);
+  const call = await delegate(fire);
+  const prompt = call.input.prompt;
+  assert.ok(prompt.startsWith("IMPLEMENT the feature\n"), "the original prompt is kept in front");
+  assert.equal(prompt.split(WORK_ORDER).length, 2, "one marker");
+  assert.ok(prompt.includes(`${cr.id}/AC-1`) && prompt.includes("Defect 1 no longer happens.") && prompt.includes("src/fix1/**"), prompt);
+  assert.match(prompt, /outrank/);
+  await fire("tool.execute.before", call);
+  assert.equal(call.input.prompt, prompt, "appended at most once");
+  const events = log(".engineering/local/governance.jsonl").filter((e) => e.event === "work_order.injected");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].mode, "plan");
+  assert.equal(events[0].cr, cr.id);
+  assert.equal(events[0].agent, "gentle-ai-worker");
+});
+
+test("delegation: several approved CRs give a pointer; the switch turns the work order off", async () => {
+  const { root, fire, log } = await setup("correct");
+  const [a, b] = await approvePatches(root, 2);
+  const prompt = (await delegate(fire)).input.prompt;
+  assert.ok(prompt.includes(WORK_ORDER) && prompt.includes(a.id) && prompt.includes(b.id), prompt);
+  assert.ok(prompt.includes("node .engineering/agd/agd.mjs plan <CR>"));
+  assert.ok(!prompt.includes("/AC-1"), "no plan text");
+  assert.equal(log(".engineering/local/governance.jsonl").find((e) => e.event === "work_order.injected").mode, "pointer");
+
+  const off = await setup("correct");
+  await approvePatches(off.root, 1);
+  const file = path.join(off.root, ".engineering/governance.json");
+  const gov = JSON.parse(readFileSync(file, "utf8"));
+  gov.runtime = { ...gov.runtime, inject_work_order: false };
+  writeFileSync(file, JSON.stringify(gov, null, 2));
+  assert.equal((await delegate(off.fire)).input.prompt, "IMPLEMENT the feature");
+  assert.ok(!off.log(".engineering/local/governance.jsonl").some((e) => e.event === "work_order.injected"));
+});
+
+test("delegation: a failure while building the work order never blocks the delegation", async () => {
+  const { root, fire, log } = await setup("correct");
+  const [cr] = await approvePatches(root, 1);
+  writeFileSync(path.join(cr.dir, "change.md"), "---\nid: CR-0001\n{ not front matter\n---\n");
+  const call = await delegate(fire);
+  assert.equal(call.input.prompt, "IMPLEMENT the feature");
+  assert.equal(call.input.model, "opencode-go/glm-5.3-flash", "the model correction still ran");
+  assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "guard.error" && /work order/.test(e.message)));
+  const noPrompt = await fire("tool.execute.before", { tool: "subagent", agent: "agd", input: { agent: "gentle-ai-worker" } });
+  assert.equal(noPrompt.input.prompt, undefined, "nothing is invented when there is no prompt");
+});

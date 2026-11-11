@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { PATHS, loadBaseline, loadGovernance } from "../../tools/agd/lib/config.mjs";
-import { approveChange, closeChange, createChange, draftFile, findChange, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
+import { approveChange, closeChange, createChange as createBare, draftFile, findChange, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 import { verifyDiff, verifyProject } from "../../tools/agd/lib/verify.mjs";
 
@@ -15,6 +15,10 @@ function git(root, ...args) {
 }
 
 const PRD = "docs/design/prd/prd.md";
+
+/** Feature and structural change requests need an acceptance criterion to be approved; `ac` is the ID it cites. */
+const createChange = (root, gov, { ac = "FR-1", ...opts }) =>
+  createBare(root, gov, { acceptance: opts.type === "patch" ? [] : [{ ids: [ac], text: "Behaves as the baseline states." }], ...opts });
 
 function project({ withGit = false } = {}) {
   const root = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-ledger-")), "repo");
@@ -113,11 +117,19 @@ test("ID_CHANGED_WITHOUT_AFFECTS: retitling an ID requires listing it in affects
   assert.throws(() => approveChange(root, gov, silent.id, { by: "Owner" }), { code: "ID_CHANGED_WITHOUT_AFFECTS" });
   rejectChange(root, gov, silent.id, { by: "Owner" });
 
+  // Declared in affects, a new title is still an attention item: the human acknowledges it.
   const declared = createChange(root, gov, { title: "Retitle FR-1", type: "feature", scope: ["src/**"], affects: ["FR-1"] });
-  approveChange(root, gov, declared.id, { by: "Owner" });
+  assert.throws(() => approveChange(root, gov, declared.id, { by: "Owner" }), needsAck(/FR-1/, /title/, /Close alerts automatically/));
+  assert.equal(findChange(root, gov, declared.id).state, "proposed");
+  approveChange(root, gov, declared.id, { by: "Owner", ack: true });
   const b = loadBaseline(root);
   assert.deepEqual(b.history.at(-1).ids.changed, ["FR-1"]);
   assert.equal(b.ids["FR-1"].title, "Close alerts automatically");
+
+  // For a bullet-style item the title is the whole statement (the bullet sits in FR-1's section, so FR-1 is affected too).
+  const bullet = createChange(root, gov, { title: "Relax NFR-1", type: "feature", scope: ["src/**"], affects: ["FR-1", "NFR-1"] });
+  writePrd(root, prd(root).replace("p95 under 2 s.", "p95 under 20 s."));
+  assert.throws(() => approveChange(root, gov, bullet.id, { by: "Owner" }), needsAck(/NFR-1/, /title/, /p95 under 20 s./));
 });
 
 test("an added ID missing from introduces is only a warning", () => {
@@ -183,7 +195,7 @@ test("CI gate: rejected, withdrawn or already closed change requests do not auth
   const done = createChange(root, gov, { title: "Done", type: "feature", scope: ["src/**"], introduces: ["FR-2"] });
   writePrd(root, `${prd(root)}\n#### FR-2: Done thing\n`);
   approveChange(root, gov, done.id, { by: "Owner", validate: validate(root, gov) });
-  closeChange(root, gov, done.id, { by: "Owner" });
+  closeChange(root, gov, done.id, { by: "Owner", met: ["all"] });
   git(root, "add", "-A");
   git(root, "commit", "-qm", "design");
 

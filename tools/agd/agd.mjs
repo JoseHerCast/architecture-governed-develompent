@@ -29,6 +29,7 @@ import {
 } from "./lib/changes.mjs";
 import { bmadStatus, importBmad, installBmad, pruneBmad, bmadConfig } from "./lib/bmad.mjs";
 import { renderContext, renderPreflight } from "./lib/context.mjs";
+import { renderPlan } from "./lib/plan.mjs";
 import { checkFiles, formatViolation } from "./lib/archrules.mjs";
 import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
@@ -75,6 +76,8 @@ export function parseArgs(argv) {
   return { positionals, flags };
 }
 
+/** --met / --waived: a comma list of criterion IDs; a bare flag states nothing. */
+const stated = (v) => (v === true ? [] : list(v));
 const list = (v) => [v ?? []].flat().flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
 
 const HELP = `agd ${AGD_VERSION} — Architecture-Governed Development
@@ -96,6 +99,9 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   verify  --diff <base> [--cr CR-0001]   CI change-control gate for a branch/PR
   context <IDs...> [--search q] [--paths p] [--depth 1] [--all]
   preflight "<request>" [--paths p] [--ids a,b]
+  plan <CR>                              Work order of an approved change request: scope, each acceptance
+                                         criterion (CR-XXXX/AC-n) with its governing IDs, components and code
+                                         paths, architecture rules, required checks. Deterministic, read-only
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
   docs [--expect has_ui,has_api,…]       Documentation happy path: level, what is missing and why
   docs new <key>                         Create a document from its template (inside a design window, or design agents)
@@ -117,7 +123,8 @@ Change requests:
   change adr <CR> "<title>" [--supersedes ADR-0002]
   change promote <CR> [--by NAME] [--ack]   (human only) drafts → baseline, version bump
   change start <CR> | stop               (human only) mark the change being implemented
-  change close <CR> [--status implemented|withdrawn] (human only)
+  change close <CR> [--status implemented|withdrawn] [--met all|AC-1,AC-2] [--waived AC-3]   (human only)
+                                         implemented: every acceptance criterion stated as met or waived
 
 BMAD (discovery & design skills, implementation skills removed):
   bmad install [--force] [--dry-run]     Install/update the pinned BMAD into this project
@@ -352,6 +359,11 @@ async function main(argv) {
       const request = [sub, ...rest].filter(Boolean).join(" ");
       if (!request) throw new AgdError('Usage: agd preflight "<request>" [--paths a,b]');
       out(renderPreflight(root, gov, buildIndex(root, gov), { request, paths: list(flags.paths), ids: list(flags.ids) }));
+      return;
+    }
+    case "plan": {
+      if (!sub) throw new AgdError("Usage: agd plan <CR-ID>");
+      out(renderPlan(root, gov, sub));
       return;
     }
     case "change":
@@ -727,9 +739,11 @@ function changeCommand(root, gov, sub, rest, flags) {
       out("✓ no active change");
       return;
     case "close": {
-      const cr = closeChange(root, gov, rest[0], { by: humanName(root, flags), status: flags.status ?? "implemented", note: flags.note });
+      const cr = closeChange(root, gov, rest[0], { by: humanName(root, flags), status: flags.status ?? "implemented", note: flags.note, met: stated(flags.met), waived: stated(flags.waived) });
       if (activeChange(root)?.id === cr.id) stopChange(root);
       out(`✓ ${cr.id} closed as ${cr.meta.status} → ${cr.relDir}`);
+      const { criteria_met: met, criteria_waived: waived } = cr.meta;
+      if (met || waived) out(`  criteria met: ${[met ?? []].flat().join(", ") || "none"} · waived: ${[waived ?? []].flat().join(", ") || "none"}`);
       return;
     }
     default:

@@ -31,6 +31,23 @@ IDs with their status, conflicts with the accepted baseline, the proposal, alter
 trade-offs, testable acceptance criteria, the verification plan and implementation notes for ODD
 (components, sequencing, what NOT to touch).
 
+Acceptance criteria have a strict format, one per line and nothing else in that section:
+
+```markdown
+## 6. Acceptance criteria
+- AC-1 [FR-20, BR-4]: A duplicate alert is never escalated.
+- AC-2 [NFR-2]: Enrichment adds less than 200 ms at p95.
+```
+
+A stable ID (`AC-n`, never renumbered), the baseline IDs that govern it (existing, or introduced by this
+change request) and one testable statement. A `feature` or `structural` change request without one is
+not approved (`CR_ACCEPTANCE_MISSING`); an unknown or inactive ID fails with `CR_ACCEPTANCE_UNKNOWN_ID`,
+any other line in the section with `CR_ACCEPTANCE_MALFORMED`. After approval,
+`node .engineering/agd/agd.mjs plan CR-XXXX` prints the work order built from these lines
+(`CR-XXXX/AC-n`, governing IDs with file and line, components, scope, checks): implementers receive
+that text, not a summary. The human closes with `agd change close CR-XXXX --met … --waived …`,
+stating every criterion.
+
 `--type`: `patch` (defect fix or clarification, no behavior change in the design; the only type that
 can be approved without a baseline change), `feature` (new/changed behavior, rules, stories),
 `structural` (architecture, boundaries, ADRs, data ownership, contracts).
