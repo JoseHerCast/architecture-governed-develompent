@@ -76,6 +76,7 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
       XDG_CONFIG_HOME: path.join(home, ".config"),
       XDG_DATA_HOME: path.join(home, ".local/share"),
       XDG_STATE_HOME: path.join(home, ".local/state"),
+      AGD_STATE_DIR: path.join(home, ".local/state", "agd"), // Windows ignores XDG; keep limits out of the real user state
       XDG_CACHE_HOME: path.join(home, ".cache"),
     };
     project = path.join(tmp, "project");
