@@ -24,6 +24,8 @@ export const PATHS = {
   // What the guard took out of the tree when it restored protected files after a shell call.
   reverted: ".engineering/local/reverted",
   vendoredCli: ".engineering/agd/agd.mjs",
+  // CI outcomes imported by a human (agd ci import): repository data for agd garden and trust.
+  ciResults: ".engineering/ci-results.json",
 };
 
 // FR-1 (BMAD PRDs) and FR-001 (hand-written) are both valid; IDs are compared as written.
@@ -57,6 +59,8 @@ export const AGD_HUMAN_ONLY_PATHS = [
   ".opencode/opencode.jsonc",
   ".github/workflows/**",
   ".github/CODEOWNERS",
+  // Imported CI outcomes feed trust: an agent must not be able to erase its own failures.
+  ".engineering/ci-results.json",
 ];
 
 export const DEFAULT_GOVERNANCE = {

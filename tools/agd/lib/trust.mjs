@@ -1,8 +1,9 @@
 // Trust before parallelism: how often the implemented change requests that reached a component closed clean,
-// computed from repository data only (closed change requests, baseline history, Git history), so every clone and CI
+// computed from repository data only (closed change requests, baseline history, Git history, imported CI results), so every clone and CI
 // get the same value. The level it gives (parallel, solo, restricted) decides whether agents may delegate in parallel there.
 import { DEFAULT_GOVERNANCE, loadBaseline, loadComponents } from "./config.mjs";
 import { changeScope, findChange, listChanges } from "./changes.mjs";
+import { failedRunsByChange } from "./ci.mjs";
 import { git, isGitRepo } from "./git.mjs";
 import { literalPrefix } from "./glob.mjs";
 
@@ -76,13 +77,16 @@ export function revertCommits(root, gov, { since = 0 } = {}) {
 const flat = (v) => [v ?? []].flat().filter(Boolean).map(String);
 
 /** Why an implemented change request is not clean ([] when it is). */
-function reasonsOf(cr, { acked, reverted, requireEvidence }) {
+function reasonsOf(cr, { acked, reverted, ciFailed, requireEvidence }) {
   const m = cr.meta;
   const reasons = [];
   for (const id of flat(m.criteria_waived)) reasons.push(`waived ${id}`);
   if (acked.has(cr.id)) reasons.push("its acceptance needed --ack");
   const sha = reverted.get(cr.id);
   if (sha) reasons.push(`reverted (commit ${sha.slice(0, 7)})`);
+  // Any failed run counts, also when a later one passed: trust measures first-time-right, not eventual success.
+  const failed = ciFailed.get(cr.id) ?? 0;
+  if (failed) reasons.push(`CI failed (${failed} run${failed === 1 ? "" : "s"})`);
   if (requireEvidence) {
     // A replay entry is evidence even without its criteria_evidence line (CI replays it with the base control CLI).
     const proved = new Set([...flat(m.criteria_evidence), ...flat(m.criteria_replay)].map((e) => /^\s*(AC-\d+)\s*=/i.exec(e)?.[1]?.toUpperCase()).filter(Boolean));
@@ -104,6 +108,7 @@ export function trustReport(root, gov, { now = Date.now(), components: given } =
   const acked = new Set((loadBaseline(root).history ?? []).filter((h) => flat(h.acknowledged).length).map((h) => h.change));
   const reverted = new Map();
   for (const r of revertCommits(root, gov)) for (const id of r.crs) if (!reverted.has(id)) reverted.set(id, r.sha);
+  const ciFailed = failedRunsByChange(root);
   const requireEvidence = gov.verification?.require_evidence === true;
   const closedAt = (cr) => Date.parse(cr.meta.closed_at ?? "") || 0;
   const byComponent = new Map([...components.map((c) => c.id), UNMAPPED].map((id) => [id, []]));
@@ -117,7 +122,7 @@ export function trustReport(root, gov, { now = Date.now(), components: given } =
     // The window, reaching back to the last min_crs change requests when it holds fewer.
     const sample = inWindow.length >= settings.min_crs ? inWindow : sorted.filter((c) => closedAt(c) <= now).slice(0, settings.min_crs);
     const evidence = sample.map((cr) => {
-      const reasons = reasonsOf(cr, { acked, reverted, requireEvidence });
+      const reasons = reasonsOf(cr, { acked, reverted, ciFailed, requireEvidence });
       return { cr: cr.id, status: cr.meta.status ?? null, closed_at: cr.meta.closed_at ?? null, clean: !reasons.length, reasons };
     });
     const clean = evidence.filter((e) => e.clean).length;

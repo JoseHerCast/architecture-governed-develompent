@@ -193,7 +193,8 @@ const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase", "digest", "diff"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 // Human-only: they approve, open design windows, or write human-only files (installs, managed files, policy).
-const AGD_HUMAN_SUBCOMMANDS = new Set(["install", "init", "upgrade", "update", "projects", "configure"]);
+// `ci import` writes .engineering/ci-results.json, which feeds trust.
+const AGD_HUMAN_SUBCOMMANDS = new Set(["install", "init", "upgrade", "update", "projects", "configure", "ci"]);
 export const AGD_HUMAN_CHANGE_SUBCOMMANDS = ["approve", "reject", "promote", "close", "start", "stop", "design"];
 const AGD_HUMAN_BMAD_SUBCOMMANDS = new Set(["install", "prune"]);
 

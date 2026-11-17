@@ -123,9 +123,9 @@ const row = (report, id) => report.components.find((c) => c.component === id);
 test("garden reads every source and attributes each signal to its component, (unmapped) for the rest", () => {
   const { root, gov } = garden();
   const report = gardenReport(root, gov, {});
-  assert.deepEqual(row(report, "billing").counts, { denied: 2, restored: 0, outside: 0, routing: 1, ack: 1, waived: 1, dropped: 0, except: 1, revert: 0, suppression: 1 });
-  assert.deepEqual(row(report, "core").counts, { denied: 1, restored: 0, outside: 1, routing: 0, ack: 0, waived: 0, dropped: 1, except: 0, revert: 1, suppression: 1 });
-  assert.deepEqual(row(report, "(unmapped)").counts, { denied: 0, restored: 1, outside: 0, routing: 0, ack: 0, waived: 0, dropped: 0, except: 0, revert: 0, suppression: 0 });
+  assert.deepEqual(row(report, "billing").counts, { denied: 2, restored: 0, outside: 0, routing: 1, ack: 1, waived: 1, dropped: 0, except: 1, revert: 0, suppression: 1, ci_failed: 0 });
+  assert.deepEqual(row(report, "core").counts, { denied: 1, restored: 0, outside: 1, routing: 0, ack: 0, waived: 0, dropped: 1, except: 0, revert: 1, suppression: 1, ci_failed: 0 });
+  assert.deepEqual(row(report, "(unmapped)").counts, { denied: 0, restored: 1, outside: 0, routing: 0, ack: 0, waived: 0, dropped: 0, except: 0, revert: 0, suppression: 0, ci_failed: 0 });
   // The document mentioning a suppression is not code; the file kept because Git committed it is not a restoration.
   assert.ok(!JSON.stringify(report).includes("notes/howto.md"));
   assert.ok(!JSON.stringify(report).includes("docs/b.md"));

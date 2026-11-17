@@ -855,7 +855,7 @@ corrige el diseño dentro de la ventana.
 ## Del error a la regla
 
 agd ya registra los errores de los agentes: negaciones del guard, archivos restaurados, aprobaciones con `--ack`,
-criterios dispensados, excepciones a reglas de arquitectura, reverts. `agd garden` los junta **por componente**, los
+criterios dispensados, excepciones a reglas de arquitectura, reverts y, si los importas, los fallos del CI. `agd garden` los junta **por componente**, los
 ordena con una puntuación y, para cada componente que supera el umbral, sugiere qué corrección convertiría ese error
 repetido en una regla determinista. Es el bucle del jardinero: medir dónde fallan los agentes en lugar de suponerlo.
 
@@ -886,6 +886,7 @@ Cada señal se atribuye a un componente. Las del repositorio son iguales en todo
 | `except` | Entradas `except` de las reglas de arquitectura | `docs/architecture/rules.json`; la fecha, de `history[].rules.except_added` | repositorio | 3 |
 | `revert` | Commits de revert (`Revert "…"` o `This reverts commit …`) que tocan código gobernado | Historia de Git; el CR, del *trailer* `Change-Request:` del revert o del commit revertido | repositorio | 3 |
 | `suppression` | Supresiones de lint añadidas a código gobernado | Historia de Git (líneas añadidas) | repositorio | 2 |
+| `ci_failed` | Ejecuciones del CI con `conclusion: failure` atribuidas a un CR (no cuentan `cancelled`, `skipped` ni las que siguen en curso) | `.engineering/ci-results.json`, escrito por `agd ci import` ([Resultados del CI](#resultados-del-ci-agd-ci-import)) | repositorio | 2 |
 
 `design.edit` no es una señal: editar el baseline dentro de una ventana abierta es el trabajo esperado.
 
@@ -894,18 +895,18 @@ Cada señal se atribuye a un componente. Las del repositorio son iguales en todo
 | Caso | Componente |
 |---|---|
 | Señal con archivo (negación, restauración, revert, supresión) | El primer componente de `docs/architecture/components.json` cuyo `paths` incluye el archivo |
-| Señal ligada a un CR (`ack`, `waived`, `dropped`, `routing` con CR activo) | Cada componente que el `scope` del CR alcanza (sus globs comparten prefijo literal) |
+| Señal ligada a un CR (`ack`, `waived`, `dropped`, `routing` con CR activo, `ci_failed`) | Cada componente que el `scope` del CR alcanza (sus globs comparten prefijo literal) |
 | `except` | El componente del patrón: por archivo si es literal, por prefijo si es un glob |
 | Nada coincide (o el CR no tiene `scope`) | `(unmapped)`. Su hallazgo pide además mapear esas rutas en `components.json` |
 
 **Periodo.** `--since` acepta una duración (`12h`, `30d`, `2w`) o una fecha (`2026-10-01`). Cada señal se filtra por
-su propia fecha: `ts` de los registros, `at` de la historia del baseline, `closed_at` del CR, fecha del commit. Una
+su propia fecha: `ts` de los registros, `at` de la historia del baseline, `closed_at` del CR, fecha del commit, `at` de la ejecución del CI. Una
 entrada `except` sin fecha de aceptación conocida solo cuenta sin `--since`. Sin `--since`, todo lo registrado.
 
 ### Puntuación
 
 ```text
-score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived + 1·dropped + 3·except + 3·revert + 2·suppression
+score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived + 1·dropped + 3·except + 3·revert + 2·suppression + 2·ci_failed
 ```
 
 Pesan más los errores que ya costaron una decisión humana o un retrabajo (un criterio dispensado, un `except`, un
@@ -922,7 +923,7 @@ control determinista más estrecho.
 |---|---|---|---|
 | `architecture rule` | Los agentes chocan una y otra vez con una frontera, o la frontera ya tiene agujeros | `docs/architecture/rules.json`: `forbid_*`, `allow_only_paths`/`allow_only_modules`, menos `except` | `AGD_ARCHITECTURE_VIOLATION`, `except` |
 | `lint/static check` | El código esquiva el linter o el verificador de tipos | La configuración del linter, ejecutada por `ci.verification_command` | `suppression` |
-| `contract` | Lo entregado no era lo esperado: se dispensan criterios o se revierte | Un contrato `CT-n` en `docs/contracts/` y criterios que lo citen | `waived`, `revert` |
+| `contract` | Lo entregado no era lo esperado: se dispensan criterios, se revierte o el CI lo rechaza | Un contrato `CT-n` en `docs/contracts/` y criterios que lo citen | `waived`, `revert`, `ci_failed` |
 | `skill/prompt` | El agente no conoce la regla: se le niega, se le restaura o edita fuera de lo declarado | `.opencode/skills/**` o `.opencode/agents/**` (solo humano) | Otras negaciones, `restored`, `outside` |
 | `human review` | La decisión es humana y se repite: aprobaciones con `--ack`, CR descartados, modelos fuera de rol | `.github/CODEOWNERS` (solo humano) | `ack`, `dropped`, `routing` |
 
@@ -971,7 +972,12 @@ Cómo leerlo: en `billing` pesan más las supresiones (2 × 2 = 4) que las tres 
 revert (1 × 3), así que el peldaño es una comprobación de lint. `catalog` no llega al umbral. El archivo restaurado
 (`docs/architecture/components.json`) no pertenece a ningún componente y queda en `(unmapped)`. Desde la confianza por
 componente, la tabla trae además las columnas `trust` y `level` tras `score` (ver
-[Confianza antes que paralelismo](#confianza-antes-que-paralelismo)); este ejemplo es anterior y no las muestra.
+[Confianza antes que paralelismo](#confianza-antes-que-paralelismo)), y desde los resultados del CI la columna
+`ci_failed`; este ejemplo es anterior y no las muestra.
+
+**Por qué `ci_failed` sugiere un contrato y no una comprobación de lint.** La comprobación ya existe: el CI la ejecutó
+y falló. Lo que falta es que el agente conozca el comportamiento esperado antes de escribir, igual que con un revert:
+un contrato `CT-n` y criterios que lo citen aparecen en `agd plan`, y el agente los lee antes de implementar.
 
 ### Supresiones de lint en el CI
 
@@ -992,10 +998,71 @@ a `ci.strict_warnings`. Patrones por defecto (texto literal, distingue mayúscul
 
 | Límite | Por qué |
 |---|---|
-| Los fallos del CI | agd no guarda los resultados del CI; viven en los registros del proveedor |
+| Los fallos del CI que nadie importó | agd no consulta al proveedor del CI: solo cuenta lo que `agd ci import` dejó en `.engineering/ci-results.json` |
+| Las ejecuciones sin CR | Una ejecución sin rama `CR-XXXX` ni *trailer* en su commit queda con `cr: null` y no se atribuye a ningún componente |
 | Lo local de otras máquinas | `.engineering/local/` no se versiona; cada clon ve solo lo suyo |
 | `ack` de aprobaciones anteriores a esta versión | `history[].acknowledged` se registra desde esta versión |
 | Lo que el guard no anotó | Con `AGD_GUARD_QUIET=1` el guard no escribe sus registros |
+
+### Resultados del CI (`agd ci import`)
+
+agd no habla con GitHub: sigue sin red y sin dependencias. Los resultados del CI entran en el repositorio con un
+comando humano que lee la salida de `gh run list`. Desde ese momento son datos del repositorio: cada clon y el CI
+ven las mismas ejecuciones, y `agd garden` (`ci_failed`) y la confianza las cuentan igual en todas partes.
+
+**Ruta rápida.**
+
+1. Importa las últimas ejecuciones del workflow del gate. El mismo comando sirve en Bash y en PowerShell:
+
+   ```text
+   gh run list --workflow engineering-gates.yml --json databaseId,headBranch,headSha,conclusion,name,createdAt,event --limit 200 | node .engineering/agd/agd.mjs ci import
+   ```
+
+   Desde un archivo: `gh run list … > runs.json` y después `agd ci import --file runs.json`.
+2. Revisa el resumen: `200 run(s) imported: 12 new, 1 updated, 3 unattributed (…)`.
+3. Haz commit de `.engineering/ci-results.json` con un mensaje propio (por ejemplo `chore: import CI results`).
+
+**Cada cuánto.** Una vez por semana, o antes de mirar `agd garden` o el nivel de un componente. `--limit 200` cubre
+de sobra una semana normal; importar dos veces lo mismo no cambia el archivo.
+
+| Pieza | Regla |
+|---|---|
+| Entrada | El arreglo JSON de `gh run list --json databaseId,headBranch,headSha,conclusion,name,createdAt,event`, por la entrada estándar (por defecto, o `--file -`) o con `--file <ruta>`. Cualquier otra forma se rechaza con `CI_IMPORT_INVALID` y no se escribe nada |
+| Atribución | Primero `change_control.branch_pattern` sobre `headBranch` (`feat/CR-0007-x` → `CR-0007`). Si no coincide, el *trailer* `Change-Request:` del mensaje del commit `headSha`, cuando ese commit existe en este clon. Si nada coincide, `cr: null`: se guarda, pero no cuenta para ningún componente |
+| Duplicados | Por `id` de la ejecución. Una ejecución que ya estaba se actualiza (por ejemplo, terminó después de la importación anterior). Si este clon no puede atribuirla y antes sí se atribuyó, conserva su CR |
+| Archivo | `{ "version": 1, "runs": [{ id, cr, branch, sha, conclusion, name, at, event }] }`, ordenado por `id`, con claves en orden fijo: la misma entrada da los mismos bytes en cualquier clon |
+| Quién | Solo humano, como `change approve`: el archivo baja la confianza, así que un agente no puede escribirlo (`AGD_HUMAN_ONLY`) ni ejecutar `agd ci import` (`AGD_HUMAN_COMMAND`). `.engineering/ci-results.json` está en la lista fija de rutas humanas, también en proyectos con su propio `human_only_paths` |
+
+**Programarlo (opcional, solo documentado).** Un workflow programado puede importar y hacer commit por ti. agd no lo
+añade a las plantillas del harness:
+
+```yaml
+# .github/workflows/import-ci-results.yml (sketch, not generated by agd)
+on:
+  schedule: [{ cron: "0 6 * * 1" }]
+  workflow_dispatch: {}
+permissions:
+  contents: write   # it pushes .engineering/ci-results.json
+  actions: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }   # trailer attribution needs the head commits
+      - run: gh run list --workflow engineering-gates.yml --json databaseId,headBranch,headSha,conclusion,name,createdAt,event --limit 200 | node .engineering/agd/agd.mjs ci import
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: |
+          git config user.name "ci-results-bot"
+          git config user.email "ci-results-bot@users.noreply.github.com"
+          git add .engineering/ci-results.json
+          git diff --cached --quiet || (git commit -m "chore: import CI results" && git push)
+```
+
+Por qué el valor por defecto sigue siendo un comando humano: ese workflow necesita `contents: write`, es decir, un
+token del CI que escribe en la rama por defecto un archivo que decide la confianza. Con la rama protegida tendría que
+saltarse la protección o abrir un PR. Si lo adoptas, el workflow vive en `.github/workflows/` (ruta humana) y
+CODEOWNERS revisa sus cambios.
 
 ## Verificación contra la aplicación
 
@@ -1061,11 +1128,11 @@ trust = CR limpios / CR implementados que alcanzan el componente
 | CR que cuentan | Los archivados como `implemented` (`changes/archived/`) cuyo `scope` alcanza el componente (sus globs comparten prefijo literal con los `paths` del componente). Los `rejected` y `withdrawn` no cuentan, ni como limpios ni en el total: descartar una propuesta es una decisión de diseño, no un resultado de implementación. `agd garden` los sigue contando en su señal `dropped` |
 | Ventana | Los implementados con `closed_at` en los últimos `trust.window_days` días. Si en la ventana hay menos de `trust.min_crs`, cuentan los últimos `trust.min_crs` implementados |
 | Desconocida | Con menos de `trust.min_crs` CR implementados en total, la confianza es `unknown`: no baja |
-| CR limpio | Sin criterios dispensados (`criteria_waived`), su aprobación no necesitó `--ack` (`history[].acknowledged` de `baseline.json`) y ningún commit de revert lo cita (*trailer* `Change-Request:` del revert o del commit revertido) |
+| CR limpio | Sin criterios dispensados (`criteria_waived`), su aprobación no necesitó `--ack` (`history[].acknowledged` de `baseline.json`), ningún commit de revert lo cita (*trailer* `Change-Request:` del revert o del commit revertido) y ninguna ejecución del CI atribuida a él falló (`.engineering/ci-results.json`, ver [Resultados del CI](#resultados-del-ci-agd-ci-import)) |
 | Con `verification.require_evidence: true` | Además, cada criterio cumplido tiene evidencia (`criteria_evidence` o `criteria_replay`). Con `false`, la evidencia no cuenta |
 
 Cada CR que no es limpio lleva su motivo (`waived AC-2`, `its acceptance needed --ack`,
-`reverted (commit abc1234)`, `AC-1 met without evidence`). `agd garden --json` los da en
+`reverted (commit abc1234)`, `CI failed (2 runs)`, `AC-1 met without evidence`). `agd garden --json` los da en
 `components[].trust.evidence`. Las funciones de biblioteca son `trustReport` (todos los componentes) y `changeTrust`
 (los de un CR), en `tools/agd/lib/trust.mjs`.
 
@@ -1073,6 +1140,11 @@ Cada CR que no es limpio lleva su motivo (`waived AC-2`, `its acceptance needed 
 tiene que dar el mismo valor en cada clon y en el CI. Las señales locales de `agd garden` (negaciones del guard,
 archivos restaurados, ediciones fuera de lo declarado, modelos fuera de rol) viven en `.engineering/local/`, que no
 se versiona: cada máquina vería una confianza distinta. Siguen en la puntuación del jardinero, no en la confianza.
+Los resultados del CI sí cuentan, porque `agd ci import` los convierte en un archivo versionado.
+
+**Un CR que falló en el CI y luego pasó no es limpio.** Es deliberado: la confianza mide si el trabajo salió bien a
+la primera, no si acabó saliendo. Un agente que empuja hasta que el CI pasa gasta revisiones y ciclos de CI; eso es
+justo lo que debe pesar antes de dejarle delegar en paralelo.
 `--since` de `agd garden` tampoco la cambia: la confianza usa su propia ventana.
 
 ### Niveles y umbrales

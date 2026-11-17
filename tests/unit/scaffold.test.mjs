@@ -106,6 +106,7 @@ test("Claude Code settings deny agents the human-only design window command", ()
   initProject(root, {});
   const claude = JSON.parse(readFileSync(path.join(root, ".claude/settings.json"), "utf8"));
   assert.ok(claude.permissions.deny.includes("Bash(node .engineering/agd/agd.mjs change design:*)"));
+  assert.ok(claude.permissions.deny.includes("Bash(node .engineering/agd/agd.mjs ci:*)"));
 });
 
 test("the AGENTS.md block tells agents to ask for a design window instead of switching agents", async () => {

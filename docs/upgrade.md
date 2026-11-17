@@ -318,6 +318,25 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Si la CLI de control se lanza con un *shim* `.cmd` en Windows o necesita variables de entorno | El replay corre sin shell y con un entorno reducido: usa `node <script>` como `control_cli` y lee la configuración de archivos del proyecto ([verification.md](verification.md#cómo-se-ejecuta)) |
 | Si la CLI de control necesita la aplicación en marcha | Levántala en el workflow antes de `verify --strict --diff`, o `"replay_in_ci": false` |
 
+## Proyectos instalados antes de los resultados del CI
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Comando nuevo `agd ci import` | Solo humano. Mientras no lo uses, no hay `.engineering/ci-results.json` y nada cambia |
+| `.engineering/ci-results.json` en la lista fija de rutas solo humanas | Protegido también si tu `governance.json` lista su propio `human_only_paths` sin `.engineering/**` |
+| Señal nueva `ci_failed` en `agd garden` (peso 2) | Columna nueva; `0` sin resultados importados. La puntuación de un componente solo sube después de importar |
+| Confianza | Un CR implementado con una ejecución fallida atribuida deja de ser limpio (`CI failed (n runs)`), aunque después pasara. Tras la primera importación, la confianza de algunos componentes puede bajar y, con ella, su nivel |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Nada obligatorio | Sin importar, todo sigue igual |
+| Opcional: importar y hacer commit del archivo | Ver [governance.md](governance.md#resultados-del-ci-agd-ci-import). Antes de la primera importación, mira `agd garden` para comparar la confianza antes y después |
+| Si usas Claude Code: `agd configure` | Regenera `.claude/settings.json` con la ruta nueva y el comando `agd ci` entre los denegados |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

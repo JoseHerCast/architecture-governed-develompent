@@ -46,7 +46,7 @@ finding is checked for effect and kept honest by the past mistakes it must still
   - `agd plan` close template shows `--replay` when a control CLI exists
   - docs: verification.md (contract: exit codes, self-contained state, no shell), governance, glossary,
     error codes, README, workflow, upgrade notes, engineering-verify skill
-- [ ] T2 CI results as a signal
+- [x] T2 CI results as a signal
   - `agd ci import [--file <path>|-]` reads `gh run list --json databaseId,headBranch,headSha,conclusion,name,createdAt,event`
     output, attributes each run to a CR (branch pattern, then `Change-Request:` trailer of the head commit), and
     merges into `.engineering/ci-results.json` (human-only, deduplicated by run id)
@@ -74,11 +74,11 @@ finding is checked for effect and kept honest by the past mistakes it must still
 
 | Task | Route | Status | Evidence |
 |---|---|---|---|
-| T1 | delegated writer (2+ non-trivial files) | done | RED: replay.test.mjs failed to load, then 10/11 failed for the expected reasons, then the catalog test; GREEN: npm test 234/234 (parent re-ran) and `npm run test:host` 5/5 (writer). New lib/replay.mjs: quote-aware `splitArgs` (stored front-matter form is what runs, so close and CI replay the same args), `spawnSync` with `shell: false`, `verification.replay_timeout_seconds` (120), reduced env. Close refuses with `CR_REPLAY_FAILED`; a passing replay records `AC-n=replay: <args> (exit 0)` and satisfies `require_evidence` and trust. CI replays CRs closed by the PR with `control_cli` read directly from the base ref file (never the head); `replay_in_ci` comes from base governance. `REPLAY_FAILED` error; `REPLAY_UNAVAILABLE` warning not tolerated by default (unreproduced evidence must not pass as reproducible); notes `REPLAY_OK`, `REPLAY_SKIPPED`. Known limit: the control CLI script lives in the repo, so a PR can change it; mitigation `human_only_paths`, documented. |
-| T2 | delegated writer | pending | |
+| T1 | delegated writer (2+ non-trivial files) | done (b3dfd3f; RDD assess: under_budget) | RED: replay.test.mjs failed to load, then 10/11 failed for the expected reasons, then the catalog test; GREEN: npm test 234/234 (parent re-ran) and `npm run test:host` 5/5 (writer). New lib/replay.mjs: quote-aware `splitArgs` (stored front-matter form is what runs, so close and CI replay the same args), `spawnSync` with `shell: false`, `verification.replay_timeout_seconds` (120), reduced env. Close refuses with `CR_REPLAY_FAILED`; a passing replay records `AC-n=replay: <args> (exit 0)` and satisfies `require_evidence` and trust. CI replays CRs closed by the PR with `control_cli` read directly from the base ref file (never the head); `replay_in_ci` comes from base governance. `REPLAY_FAILED` error; `REPLAY_UNAVAILABLE` warning not tolerated by default (unreproduced evidence must not pass as reproducible); notes `REPLAY_OK`, `REPLAY_SKIPPED`. Known limit: the control CLI script lives in the repo, so a PR can change it; mitigation `human_only_paths`, documented. |
+| T2 | delegated writer, plus one inline follow-up | done | RED: ci-import.test.mjs failed to load, then 2 failures (one test bug, "Unknown command ci"), then the catalog and garden-count tests; GREEN: npm test 240/240 (parent re-ran) and `npm run test:host` 5/5 (writer). New lib/ci.mjs: `agd ci import [--file <path>|-]` validates `gh run list` JSON (`CI_IMPORT_INVALID`, hex-only sha), attributes by branch pattern then `Change-Request:` trailer, merges into `.engineering/ci-results.json` deduplicated and byte-stable. The file is in `AGD_HUMAN_ONLY_PATHS`; `ci` is a human subcommand for the guard; the parent added `Bash(node .engineering/agd/agd.mjs ci:*)` to the generated Claude Code deny list. Garden signal `ci_failed` (weight 2, rung contract); trust reason `CI failed (n runs)`, kept even if a later run passed (first-time-right). Unattributed runs stored with `cr: null`, never counted. Scheduled import documented as a sketch only (would need `contents: write`). |
 | T3 | delegated writer | pending | |
 | T4 | inline (bounded live run) | pending | |
 
 ## Next step
 
-T2 with one delegated writer.
+T3 with one delegated writer.

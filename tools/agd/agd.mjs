@@ -38,6 +38,7 @@ import { userName } from "./lib/git.mjs";
 import { BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
 import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { gardenReport, renderGarden } from "./lib/garden.mjs";
+import { importCiRuns } from "./lib/ci.mjs";
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
 import { limitRows, limitsFile, readLimits, renderLimits } from "./lib/limits.mjs";
 import { FAMILY_LABELS, activeProfileName, checkProfiles, fallbackSettings, hasProfiles, primaryFamily, seedProfiles } from "./lib/profiles.mjs";
@@ -153,11 +154,19 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
   garden  [--since 30d|2026-10-01] [--component <name>] [--json]
                                          Where agents fail, per component: guard denials, restored files,
-                                         --ack approvals, waived criteria, except entries, reverts and lint
-                                         suppressions, with a weighted score and the correction each finding
+                                         --ack approvals, waived criteria, except entries, reverts, lint
+                                         suppressions and failed CI runs (agd ci import), with a weighted score and the correction each finding
                                          suggests; trust and level per component (repository data only) and
                                          the narrowing steps for restricted ones. Read-only; local logs count
                                          only on this machine
+  ci import [--file <path>|-]           (human only) Merge the JSON of "gh run list --json databaseId,
+                                         headBranch,headSha,conclusion,name,createdAt,event" (stdin by
+                                         default) into .engineering/ci-results.json (human-only, deduplicated
+                                         by run id). Each run is attributed to a change request by its branch
+                                         (change_control.branch_pattern), then by the Change-Request trailer
+                                         of its head commit. Failed runs feed agd garden (ci_failed) and trust
+                                         (a change request with a failed run is not clean). Invalid input:
+                                         CI_IMPORT_INVALID
   docs [assess] [--expect has_ui,has_api,…] [--json]
                                          Documentation happy path: level, what is missing and why
                                          ("docs assess" is the same command)
@@ -590,6 +599,15 @@ async function main(argv) {
       const report = gardenReport(root, gov, { since: flags.since, component: typeof flags.component === "string" ? flags.component : undefined });
       if (flags.json) return out(JSON.stringify(report, null, 2));
       out(renderGarden(report));
+      return;
+    }
+    case "ci": {
+      if (sub !== "import") throw new AgdError('Usage: agd ci import [--file <path>|-] (reads "gh run list --json ..." output; stdin by default)');
+      const source = typeof flags.file === "string" ? flags.file : "-";
+      const text = source === "-" ? readFileSync(0, "utf8") : readFileSync(path.resolve(source), "utf8");
+      const r = importCiRuns(root, gov, text);
+      out(`✓ ${r.file}: ${r.imported} run(s) imported: ${r.added} new, ${r.updated} updated, ${r.unattributed} unattributed (${r.total} stored).`);
+      out(`  Commit the file: agd garden and trust read failed runs from it (agd garden --json).`);
       return;
     }
     default:

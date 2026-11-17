@@ -1,5 +1,6 @@
 // The gardener: aggregate, per component, the mistakes agd already records (guard denials, restored files,
-// acknowledged acceptances, waived criteria, exceptions to architecture rules, reverts, lint suppressions) and
+// acknowledged acceptances, waived criteria, exceptions to architecture rules, reverts, lint suppressions, failed
+// CI runs imported with agd ci import) and
 // suggest the rung of the correction ladder that would turn each recurring mistake into a rule.
 // Read-only and deterministic: same inputs, same output. It suggests; a human approves any rule it leads to.
 import { existsSync, readFileSync } from "node:fs";
@@ -7,6 +8,7 @@ import path from "node:path";
 import { loadRules } from "./archrules.mjs";
 import { DEFAULT_GOVERNANCE, PATHS, loadBaseline, loadComponents } from "./config.mjs";
 import { changeScope, listChanges } from "./changes.mjs";
+import { failedCiRuns, loadCiResults } from "./ci.mjs";
 import { isGovernedImplementation } from "./docsplan.mjs";
 import { git, isGitRepo } from "./git.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
@@ -34,6 +36,7 @@ export const SIGNALS = [
   { key: "except", weight: 3, source: "repository", label: "except entries of the architecture rules" },
   { key: "revert", weight: 3, source: "repository", label: "revert commits" },
   { key: "suppression", weight: 2, source: "repository", label: "lint suppressions added to code" },
+  { key: "ci_failed", weight: 2, source: "repository", label: "failed CI runs of a change request (ci-results.json)" },
 ];
 
 /** The correction ladder: from the narrowest deterministic check to a human. */
@@ -58,6 +61,9 @@ const RUNG_BY_SIGNAL = {
   except: "architecture",
   revert: "contract",
   suppression: "lint",
+  // CI caught a broken behaviour after the agent said it was done: pin the behaviour where the agent reads it
+  // before writing (a contract cited by acceptance criteria), like a revert. The check itself already exists.
+  ci_failed: "contract",
 };
 
 const MAX_PATHS = 5;
@@ -197,6 +203,16 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
     }
   }
 
+  // Repository: CI results imported by a human (agd ci import). Unattributed runs belong to no component.
+  for (const r of failedCiRuns(root, { since: from })) for (const id of ofChange(r.cr)) add(id, "ci_failed", { cr: r.cr, code: r.name ? `CI ${r.name}` : undefined });
+  const ciRuns = (() => {
+    try {
+      return loadCiResults(root).runs.length;
+    } catch {
+      return null;
+    }
+  })();
+
   // Repository: Git history (committer date for the period).
   const git_ = isGitRepo(root);
   if (git_) {
@@ -240,7 +256,7 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
     notes,
     weights,
     sources: {
-      repository: [`${PATHS.baseline} (history)`, `${gov.changes_dir}/archived/ (closed change requests)`, `${gov.normative?.architecture_rules ?? "rules.json"} (except)`, git_ ? "Git history (reverts, suppressions)" : "Git history (absent: not a Git repository)"],
+      repository: [`${PATHS.baseline} (history)`, `${gov.changes_dir}/archived/ (closed change requests)`, `${gov.normative?.architecture_rules ?? "rules.json"} (except)`, git_ ? "Git history (reverts, suppressions)" : "Git history (absent: not a Git repository)", ciRuns === null ? `${PATHS.ciResults} (unreadable)` : existsSync(path.join(root, PATHS.ciResults)) ? `${PATHS.ciResults} (${ciRuns} runs)` : `${PATHS.ciResults} (absent: agd ci import)`],
       local: [PATHS.governanceLog, PATHS.routingLog].map((f) => (existsSync(path.join(root, f)) ? f : `${f} (absent)`)),
     },
     trust: { settings: trust.settings, lever: trust.lever },

@@ -123,7 +123,7 @@ When unsure between patch and design needed, choose design needed.
 - Proportional and concise; one question at a time, with a recommended answer when there is one.
 - Never claim, write or imply an approval. Only the user approves.
 - Never run `agd change approve|reject|promote|close|start|stop|design`, `agd update|upgrade|install|init|configure`,
-  `agd models profile <name>` or `agd bmad install|prune`, not even wrapped in another command. When a human
+  `agd models profile <name>`, `agd bmad install|prune` or `agd ci import`, not even wrapped in another command. When a human
   step is needed, give the user the exact `!agd …` command to type.
 - Never edit human-only paths: `changes/approved/**`, `changes/archived/**`, `.engineering/**`, `.opencode/`
   agents, skills, plugins, commands and config, `.github/workflows/**`, CODEOWNERS. Shell commands that change
