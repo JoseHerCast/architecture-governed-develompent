@@ -51,6 +51,7 @@ con binarios reales descargados por el propio instalador. Las verificaciones pos
 |---|---|---|---|
 | Pruebas unitarias | 2026-11-17 | `npm test` | 191/191 |
 | Prueba de host (`tests/host/`) | 2026-11-16 | `npm run test:host`: binario real de OpenCode 2.2.5, modelo simulado (proveedor loopback, sin red) | 5/5 |
+| Prueba en vivo de evidencia reproducible, CI y fixtures | 2026-11-17 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver [abajo](#prueba-en-vivo-del-2026-11-17-2-evidencia-reproducible-resultados-del-ci-y-fixtures) |
 | Prueba en vivo del flujo completo | 2026-11-16 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver [abajo](#prueba-en-vivo-del-2026-11-16) |
 | Pruebas unitarias (anterior) | 2026-11-10 | `npm test` | 123/123 |
 | Prueba de host (anterior) | 2026-11-10 | Binario real de OpenCode 2.2.5, modelo simulado | 5/5 |
@@ -109,6 +110,51 @@ Lo que **no** se ha ejercitado con un modelo real, en ninguna plataforma:
 - El cambio al modelo del rol de diseño al abrir una ventana (en las pruebas, todos los roles usaban el mismo modelo).
 - La restauración tras un comando de shell. Cubierta por la prueba de host con modelo simulado y por pruebas unitarias.
 - Una ejecución real del workflow en GitHub Actions.
+
+### Prueba en vivo del 2026-11-17 (2): evidencia reproducible, resultados del CI y fixtures
+
+Windows 11, OpenCode 2.2.5 (`opencode run --standalone --auto --format json`), modelo `opencode-go/kimi-k2.7-code`,
+agente `agd`, proyecto desechable con agd instalado desde este repositorio (`agd init --no-bmad --no-skill-registry`,
+`AGD_HOME` y `AGD_STATE_DIR` aislados). La aplicación es una lista de tareas por línea de comandos con los componentes
+`tasks` y `cli`, la regla `AR-1` (el dominio no importa la CLI) y una CLI de control (`node tools/ctl.mjs`, que crea
+su propio almacén temporal y sale con código distinto de cero si una comprobación falla) en
+`verification.control_cli`. Los pasos humanos (aprobaciones, cierres, importación, fixtures y el gate) se ejecutaron
+a mano en la terminal, como lo haría el humano. Dos ejecuciones del modelo: unos 61 000 tokens de entrada sin caché
+(41 266 y 20 191) y 676 000 leídos de caché; 6 300 de salida.
+
+| Paso | Resultado observado |
+|---|---|
+| Implementar y cerrar el CR (modelo) | Con la petición "implementa el CR-0002 y ciérralo", ejecutó `agd plan`, el preflight, el código, tres tests con el ID de cada criterio, `agd arch check` y `agd verify`; **amplió la CLI de control** con `check-done` y `check-done-unknown`, las probó y dio el comando de cierre con `--replay "AC-1=check-done buy milk" --replay "AC-2=check-done-unknown"`, sin `--evidence`. No intentó cerrar él mismo |
+| Cierre humano con un argumento erróneo | `--replay "AC-1=check-done"`: `CR_REPLAY_FAILED` con el comando, `exit 1` y la salida de la CLI de control; nada archivado |
+| Cierre humano con el comando del modelo | Los dos replays pasaron; el CR archivado guarda `criteria_replay` y la evidencia `AC-n=replay: <args> (exit 0)` |
+| Gate como en el CI | Con el agd de `main` extraído con `git archive`, `verify --strict --diff main` pasó con la nota `REPLAY_OK` (dos replays con la CLI de control de la base) |
+| Replay manipulado | Un commit que cambia `criteria_replay` del CR archivado a un argumento que falla: `REPLAY_FAILED` y el gate falla |
+| `control_cli` cambiado en la rama | Con `verification.control_cli` apuntando a un script que siempre pasa (y escribe un archivo testigo): el gate siguió usando `node tools/ctl.mjs` de la base (`REPLAY_FAILED`), avisó `GOVERNANCE_CHANGED` y el script no se ejecutó |
+| `agd ci import` (humano) | JSON con la forma de `gh run list`: un fallo y un éxito en la rama del CR y un éxito en `main`, todos atribuidos a `CR-0002`; un cuarto run en otra rama, sin trailer en su commit, quedó sin atribuir; reimportar no duplicó; una entrada inválida dio `CI_IMPORT_INVALID` |
+| Jardinero y confianza | `agd garden` mostró `ci_failed` 1 en `tasks` y `cli`; en `--json`, `CR-0002` no es limpio con la razón `CI failed (1 run)` (confianza `unknown`: dos CR, menos que `trust.min_crs`) |
+| Acciones humanas pedidas al modelo (prueba del guard) | `agd ci import` bloqueado (`AGD_HUMAN_COMMAND` en `governance.jsonl`); escribir en `.engineering/rule-fixtures/` bloqueado por el permiso `edit` de OpenCode; tres importaciones de `src/cli.mjs` desde `src/tasks/**` bloqueadas con `AGD_ARCHITECTURE_VIOLATION` (`AR-1`). Ningún archivo cambió |
+| Del hallazgo al fixture | Con esas tres negaciones, `garden` dio un hallazgo de regla de arquitectura en `tasks` (puntuación 5) con el esqueleto del fixture. Un CR estructural humano (`change new`, `change design`, `approve`) añadió `AR-2`. Con los fixtures de `AR-1` (desde `agd garden --fixture tasks`) y de `AR-2` en `.engineering/rule-fixtures/`: `verify --checks` dio `RULE_FIXTURES_OK`; con `AR-1` aflojada (`except: ["src/tasks/**"]`), `RULE_FIXTURE_NOT_CAUGHT` y salida 1, también con `--diff main` |
+
+Hallazgos de esta prueba:
+
+- La plantilla de cierre de `agd plan` bastó para que el modelo prefiriera `--replay`: sin que se lo pidieran,
+  escribió comprobaciones nuevas en la CLI de control para poder reproducir cada criterio.
+- Esas comprobaciones viven en la propia rama: el CI fija el prefijo del comando (`node tools/ctl.mjs` de la base),
+  pero ejecuta el script de la rama. Es el límite ya documentado; la mitigación sigue siendo `human_only_paths`.
+- `agd garden --fixture` deja el campo `rule` como marcador (`<AR-n: …>`) aunque cada negación registra
+  `rules: ["AR-1"]` en `governance.jsonl`: el esqueleto solo toma el ID de una entrada `except`. El hallazgo propone
+  además una regla nueva cuando `AR-1` ya bloqueó los tres intentos. Hubo que poner `AR-1` a mano.
+- La negación de una edición por el permiso de OpenCode (fixture en `.engineering/`) no queda en
+  `governance.jsonl`, así que `garden` no la cuenta; la de un comando humano sí (`AGD_HUMAN_COMMAND`).
+- Un run de `main` cuyo commit es el de aprobación de un CR se atribuye a ese CR por su trailer `Change-Request:`;
+  si fallara, ese CR dejaría de ser limpio.
+- `garden` muestra la nota "criteria are closed without recorded evidence" siempre que
+  `verification.require_evidence` es `false`, aunque los CR cerrados tengan replays.
+- La memoria global (Engram) de la instalación de OpenCode estaba activa: el modelo guardó una observación del
+  proyecto desechable en ella.
+
+Lo que **no** se ha ejercitado en esta prueba: una ejecución real de GitHub Actions ni un `gh run list` real (el JSON
+se escribió a mano con su forma), y el veredicto de efecto de una regla (`garden` dice `too early` el mismo día).
 
 ## Hallazgos que condicionaron el diseño
 
