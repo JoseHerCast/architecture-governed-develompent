@@ -134,8 +134,11 @@ historias y `/arquitectura CR-0001` (`agd-architect`) para la arquitectura; lueg
    trabajo a cada delegación a un subagente. El gate exige que el commit de aprobación preceda a los de
    implementación (`IMPLEMENTATION_BEFORE_APPROVAL`) y que el código quede dentro del alcance del CR
    (`IMPLEMENTATION_OUT_OF_SCOPE`).
-5. `agd` informa del resultado por criterio y te da el comando de cierre. Antes de cerrar puedes ejecutar lo mismo
-   que ejecutará el CI:
+5. Si el proyecto tiene CLI de control (`verification.control_cli`), `agd` verifica además cada criterio contra la
+   aplicación en ejecución: ejecuta su `doctor` y la receta `Driving it` que la orden de trabajo trae para el
+   criterio, comprueba los efectos y dice qué no pudo verificar ([verification.md](verification.md)). Al final te
+   da el resultado por criterio y el comando de cierre con su evidencia. Antes de cerrar puedes ejecutar lo mismo que
+   ejecutará el CI:
 
    ```text
    !agd verify --strict --diff origin/main
@@ -144,13 +147,15 @@ historias y `/arquitectura CR-0001` (`agd-architect`) para la arquitectura; lueg
 
    `verify --checks` ejecuta el comando de verificación del proyecto (`ci.verification_command`, por ejemplo tus
    tests); si no has definido ninguno, lo dice y no ejecuta nada.
-6. Declaras los criterios; es el último commit de la rama:
+6. Declaras los criterios, con la evidencia que te dio `agd`; es el último commit de la rama:
 
    ```text
-   !agd change close CR-0002 --met all
+   !agd change close CR-0002 --met all --evidence "AC-1=node tools/control-app.mjs send 'open alert 42' --json: source shown" --evidence "AC-2=tests/enrichment/fallback.test.mjs: 3 passed"
    ```
 
-   Si alguno no se entregó a sabiendas: `--met AC-1 --waived AC-2`. Después, PR y merge.
+   Si alguno no se entregó a sabiendas: `--met AC-1 --waived AC-2 --reason "AC-2=<por qué>"`. La evidencia es
+   opcional salvo con `verification.require_evidence: true` (`CR_EVIDENCE_MISSING`). Después, PR y merge. Si el CR
+   cambió un journey, `/verificar` pone al día su entrada del mapa de funcionalidades.
 
 **Con agentes de diseño separados (solo si quieres un modelo por fase):**
 

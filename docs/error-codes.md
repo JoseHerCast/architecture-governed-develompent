@@ -1,6 +1,6 @@
 # Códigos de error, aviso y nota
 
-Catálogo completo de los códigos que agd puede emitir: 106 códigos distintos. Busca el código que te salió
+Catálogo completo de los códigos que agd puede emitir: 110 códigos distintos. Busca el código que te salió
 (Ctrl+F) y lee su fila: cuándo aparece y qué hacer. Una prueba (`tests/unit/error-codes.test.mjs`) extrae los
 códigos del código fuente y falla si aquí falta alguno o sobra alguno.
 
@@ -166,7 +166,19 @@ como errores y no escriben nada.
 | `PROMOTE_CONFLICT` | error | `promote`: un borrador no es ruta normativa, no está en `drafts.lock.json` o su original cambió | Corregir el borrador o `agd change rebase <CR>` |
 | `PROMOTE_INVALID` | error | `promote`: el baseline resultante no pasa `agd verify`; la promoción se deshace sola | Corregir los borradores |
 | `CR_CRITERIA_UNSTATED` | error | `close` como `implemented` sin declarar todos los criterios | `--met all`, o `--met` / `--waived` por criterio |
-| `CR_CRITERIA_INVALID` | error | `close` declara un ID que no es criterio del CR, uno repetido, o usa `--met` / `--waived` en un CR sin criterios | Declarar cada criterio una vez; sin criterios, cerrar sin esas opciones |
+| `CR_CRITERIA_INVALID` | error | `close` declara un ID que no es criterio del CR, uno repetido, o usa `--met` / `--waived` / `--evidence` en un CR sin criterios. También: un `--evidence` sin `AC-n=` delante o para un criterio no declarado como cumplido, un `--reason "AC-n=…"` para uno no renunciado, o un `--reason` sin ningún `--waived` | Declarar cada criterio una vez; sin criterios, cerrar sin esas opciones. La evidencia va con los cumplidos y la razón con los renunciados |
+| `CR_EVIDENCE_MISSING` | error | `close` como `implemented` con `verification.require_evidence: true`: falta `--evidence` de un criterio cumplido o `--reason` de uno renunciado. El mensaje da cada uno con la opción exacta | Añadir `--evidence "AC-n=<comando o archivo>: <resultado>"` por criterio cumplido y `--reason "AC-n=<por qué>"` por renunciado ([verification.md](verification.md#evidencia-al-cerrar)) |
+
+## Mapa de funcionalidades (`agd verify`)
+
+Solo aparecen en proyectos que usan la verificación: existe el directorio `verification.feature_map_dir` o hay
+`verification.control_cli`. Son consejo, no bloqueo: toleradas por defecto. Detalle en [verification.md](verification.md).
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `FEATURE_MAP_MISSING` | aviso · tolerado | Un `UJ-n` aceptado no tiene entrada en el mapa | Crear `<feature_map_dir>/UJ-<n>-<slug>.md` con la skill `engineering-verify` (`/verificar`) |
+| `FEATURE_MAP_UNKNOWN_JOURNEY` | aviso · tolerado | Una entrada no nombra ningún `UJ-n`, nombra uno que no existe, o uno sustituido, obsoleto o rechazado | Renombrarla según un journey vigente, pasar lo útil al journey que lo sustituye, o borrarla |
+| `FEATURE_MAP_INCOMPLETE` | aviso · tolerado | A una entrada le falta alguna de las secciones `## Sub-features`, `## How to get to it`, `## Driving it`, `## Gotchas` | Añadir la sección con lo que se sabe hoy |
 
 ## Gate de un PR (`agd verify --diff <base>`)
 

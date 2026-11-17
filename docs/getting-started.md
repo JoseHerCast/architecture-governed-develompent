@@ -104,11 +104,30 @@ de implementación y que el código está dentro del alcance del CR. Detalle:
 | Criterios de aceptación | Qué significa "terminado": `- AC-1 [FR-3, BR-2]: …` | `agd change new … --criteria "FR-3,BR-2: …"` o la sección "Acceptance criteria" de `change.md` |
 | Digest | Qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención | `agd change digest CR-XXXX`; su texto, con `agd change diff CR-XXXX` |
 | Verificación | Lo que ejecutará el CI: el gate y el comando de verificación del proyecto | `agd verify --strict --diff origin/main` · `agd verify --checks` |
-| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`) | `agd change close CR-XXXX --met all` |
+| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`), con su evidencia (`--evidence`) o su razón (`--reason`) | `agd change close CR-XXXX --met all --evidence "AC-1=<comando>: <resultado>"` |
 
 Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-aceptación-del-cr). Términos:
 [glossary.md](glossary.md). Si algo falla: [governance.md](governance.md#recuperación) y
 [error-codes.md](error-codes.md).
+
+## Opcional: verificar contra la aplicación
+
+Con la línea base aceptada, puedes dar a los agentes una forma de demostrar que la aplicación funciona, no solo que
+el código respeta el diseño:
+
+1. En OpenCode, `/verificar`. `agd` crea la CLI de control de tu aplicación (empieza por `doctor`) y te pide añadir
+   su comando a `.engineering/governance.json`:
+
+   ```json
+   "verification": { "control_cli": "node tools/control-app.mjs" }
+   ```
+
+2. `/verificar` otra vez: escribe una entrada del mapa de funcionalidades por cada `UJ-n` aceptado, en
+   `docs/verification/features/`. Los agentes lo mantienen sin ventana de diseño: no es parte de la línea base.
+3. Desde entonces, `agd plan` trae para cada criterio la receta para verificarlo, y el comando de cierre lleva la
+   evidencia.
+
+Guía completa: [verification.md](verification.md). Si no lo usas, agd no te avisa de nada.
 
 ## Comprobar que todo está bien
 
@@ -121,3 +140,4 @@ Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-acepta
 - [workflow.md](workflow.md): un ejemplo completo, de un *feature* a un conflicto con la arquitectura.
 - [opencode.md](opencode.md): comandos `/` y `!` dentro de OpenCode.
 - [governance.md](governance.md): reglas de la línea base, los CR y el CI.
+- [verification.md](verification.md): CLI de control, mapa de funcionalidades y evidencia al cerrar.

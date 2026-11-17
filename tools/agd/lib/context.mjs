@@ -2,7 +2,7 @@
 // and get only the relevant, currently-valid sections instead of reading every document.
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { loadBaseline } from "./config.mjs";
+import { isNormativePath, loadBaseline } from "./config.mjs";
 import { bodyHash, isActive } from "./docs.mjs";
 import { acceptedFingerprints, activeChange, designWindow, listChanges } from "./changes.mjs";
 import { fileSha256 } from "./util.mjs";
@@ -182,7 +182,7 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
   const candidateIds = [...new Set([...ids, ...comps.flatMap((c) => c.refs ?? []), ...hits.map((h) => h.item.id)])];
   const open = changes.filter((c) => c.state !== "archived");
   const overlapping = open.filter((c) => [c.meta.affects ?? []].flat().some((id) => candidateIds.includes(id)));
-  const touchesNormative = paths.filter((p) => matchAny(p, gov.normative_paths));
+  const touchesNormative = paths.filter((p) => isNormativePath(gov, p));
   const touchesHuman = paths.filter((p) => matchAny(p, gov.human_only_paths));
 
   const approval = approvalLabels(root, baseline);

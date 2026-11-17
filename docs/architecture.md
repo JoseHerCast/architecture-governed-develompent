@@ -54,6 +54,7 @@ ventana de diseño, o los agentes de diseño) ([bmad.md](bmad.md)). Términos: [
   docs/                        ← BASELINE: se edita dentro de un CR (ventana de diseño); implementación no
     design/                    ← BMAD (planning_artifacts): brief/, prd/prd.md, ux/, architecture/, epics.md
     product/business-rules.md  architecture/adr/  architecture/components.json  contracts/
+    verification/features/     ← mapa de funcionalidades: NO normativo, lo mantienen los agentes (verification.feature_map_dir)
   changes/                     ← change requests (proposed / approved / archived)
   _bmad/  .agents/skills/bmad-*  ← BMAD fijado y podado (se versiona); _bmad/custom/*.toml con los overrides de agd
   _bmad-output/                ← trabajo no normativo de BMAD (no se versiona)

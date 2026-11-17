@@ -38,7 +38,7 @@ road; and agents can prove that the app works, not only that the design is respe
   - each finding names the ladder rung it suggests (architecture rule, lint, contract, skill, review)
   - CI warns `SUPPRESSION_ADDED` for suppressions added in a PR (tolerated by default, listed in the catalog)
   - docs: new section in governance.md, glossary terms, error-code catalog, README commands, opencode.md
-- [ ] T2 Verification lever and feature map
+- [x] T2 Verification lever and feature map
   - skill `engineering-verify`: create and maintain the app's control CLI contract and a feature map with one
     entry per `UJ-n` (sub-features, how to reach it as a user, how to drive it, gotchas)
   - feature map location and format defined by governance; non-normative; `agd verify` warns for accepted
@@ -67,7 +67,8 @@ road; and agents can prove that the app works, not only that the design is respe
 | Task | Route | Status | Evidence |
 |---|---|---|---|
 | T1 | delegated writer (2+ non-trivial files) | done | RED: garden.test.mjs failed to load, then the catalog test, then 2 gate tests for the additive list; GREEN: npm test 200/200 (parent re-ran). `agd garden [--since] [--component] [--json]`, read-only, allowed to agents. Signals: denials, restored files, outside-paths, routing violations (local machine); `--ack` (new `history[].acknowledged`, counted from this version), waived criteria, rejected/withdrawn CRs, `except` entries, reverts, suppressions added (repository). Score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived + 1·dropped + 3·except + 3·revert + 2·suppression; findings at `garden.min_score` (5) name the ladder rung and the next command. CI warns `SUPPRESSION_ADDED` (tolerated by default). `ci.tolerated_warnings` is now additive and `ci.strict_warnings` removes codes. CI results are not a signal (agd never records them). Docs: governance "Del error a la regla", glossary, error codes (106), README, opencode, workflow, upgrade. |
+| T2 | delegated writer, plus inline one-line fixes | done | RED: verification.test.mjs failed to load (missing export); GREEN: npm test 208/208 and `npm run test:host` 5/5 (parent ran both). New `verification` governance (`control_cli`, `feature_map_dir` = `docs/verification/features`, `require_evidence`); the map is excluded from the baseline by one predicate, `isNormativePath`, used by index, approval, drafts, CI diff, guard and snapshot (parent switched the last two call sites in agd-guard.js and context.mjs). Skill `engineering-verify`, command `/verificar`; `agd plan` copies each journey's "Driving it" recipe or says "no feature map entry: verify with tests"; `change close --evidence` and `--reason` (`criteria_evidence`, `criteria_waived_reasons`, `CR_EVIDENCE_MISSING`); warnings `FEATURE_MAP_MISSING|UNKNOWN_JOURNEY|INCOMPLETE` (tolerated). New docs/verification.md crediting Lauren Tan. Open: OpenCode rule order for the map `allow` after the `docs/**` deny is not verified live. |
 
 ## Next step
 
-T2.
+T3.

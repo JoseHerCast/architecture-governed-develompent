@@ -23,7 +23,8 @@ así sea más fácil.
 2. **Change requests aprobados** — `changes/approved/`. Autorizan implementación.
 3. **Código y tests** — cómo se implementa hoy; si contradice al baseline, es un defecto o un CR pendiente.
 4. **Sin autoridad** — `changes/proposed/` (hasta aprobarse), `changes/archived/`, `odd/`, `.atl/`, `_bmad-output/`,
-   notas de trabajo de BMAD (`review-*.md`, `*.memlog.md`), memorias de Engram, sesiones anteriores.
+   notas de trabajo de BMAD (`review-*.md`, `*.memlog.md`), memorias de Engram, sesiones anteriores, y el mapa de
+   funcionalidades (`docs/verification/features/`, ver [Verificación contra la aplicación](#verificación-contra-la-aplicación)).
 
 ## Formato del baseline
 
@@ -340,8 +341,15 @@ Required checks:
 - node .engineering/agd/agd.mjs verify
 - tests: at least one per criterion, named or commented with its ID (CR-0001/AC-1)
 Report: one line per criterion ID, met or not met, with the test or evidence.
+Close command for the user (one --evidence per met criterion; --reason for a waived one): agd change close CR-0001 --met AC-1 --evidence "AC-n=<command or file>: <result>"
 Commit trailer: Change-Request: CR-0001
 ```
+
+**Receta de verificación.** En un proyecto que usa la verificación (existe `verification.feature_map_dir` o hay
+`verification.control_cli`), cada criterio añade la sección `## Driving it` de las entradas del mapa de
+funcionalidades de sus *user journeys*, literal: los `UJ-n` que cita el criterio y los que citan sus IDs (un `FR`
+que menciona `UJ-1`). Si no hay entrada, lo dice: `no feature map entry: verify with tests`. Con `control_cli`, el
+cierre añade su `doctor`. Ejemplo y formato: [verification.md](verification.md#cómo-lo-usa-agd-plan).
 
 **Inyección en las delegaciones.** El guard añade un bloque al `prompt` de cada llamada a la herramienta `subagent`,
 para que el subagente reciba el contrato y no un resumen del agente que delega:
@@ -376,7 +384,18 @@ cierra sin `--met` ni `--waived`: usarlos ahí es un error. Un cierre con `--sta
 | Código | Cuándo | Qué hacer |
 |---|---|---|
 | `CR_CRITERIA_UNSTATED` | Falta declarar algún criterio | Añadirlo a `--met` o a `--waived` (o usar `--met all`) |
-| `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` en un CR sin criterios | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
+| `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` / `--evidence` en un CR sin criterios; o una evidencia o razón no empieza por un criterio que corresponda | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
+| `CR_EVIDENCE_MISSING` | Con `verification.require_evidence: true`, falta la evidencia de un criterio cumplido o la razón de uno dispensado | Añadir la opción que da el mensaje |
+
+**Evidencia.** `--evidence "AC-1=<comando o archivo>: <resultado>"` (se repite, una por criterio cumplido) y
+`--reason "AC-3=<por qué>"` (una por criterio dispensado; sin `AC-n=`, vale para todos los dispensados) quedan en el
+*front matter* del CR archivado como `criteria_evidence` y `criteria_waived_reasons`. Son opcionales salvo con
+`"verification": { "require_evidence": true }`: entonces falta una y el cierre falla con `CR_EVIDENCE_MISSING`.
+Detalle: [verification.md](verification.md#evidencia-al-cerrar).
+
+```text
+!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3   --evidence "AC-1=node tools/control-app.mjs send 'triage 42' --json: status ok, incident created"   --evidence "AC-2=tests/triage/duplicates.test.mjs: 6 passed" --reason "AC-3=needs the production feed"
+```
 
 `close` es una declaración humana: no ejecuta tests ni `ci.verification_command`. La evidencia la da el gate
 ([`verify --checks`](#comando-de-verificación-del-proyecto-verify---checks)), que bloquea el merge.
@@ -510,6 +529,7 @@ un proyecto sano tiene legítimamente. Con `--diff`, la lista que vale es la de 
 | `COMPONENT_MATCHES_NOTHING`, `RULE_MATCHES_NOTHING` | El diseño precede al código: una regla puede aceptarse antes de que exista su primer archivo |
 | `ADR_WITHOUT_RULE` | ADR aceptados antes de que existiera la marca `enforcement: review-only` |
 | `SUPPRESSION_ADDED` | Una supresión de lint añadida queda a la vista del revisor, que decide; listarlo en `ci.strict_warnings` la hace bloqueante ([del error a la regla](#supresiones-de-lint-en-el-ci)) |
+| `FEATURE_MAP_MISSING`, `FEATURE_MAP_UNKNOWN_JOURNEY`, `FEATURE_MAP_INCOMPLETE` | El mapa de funcionalidades es consejo para verificar, no parte del baseline ([verificación](#verificación-contra-la-aplicación)) |
 
 Todo lo demás hace fallar el CI. Los primeros que suele encontrar un proyecto: `OWNERS_PLACEHOLDER` (no pusiste
 revisores reales), `RULE_UNSUPPORTED_FILES` y `NO_MODEL_POLICY`.
@@ -957,6 +977,39 @@ a `ci.strict_warnings`. Patrones por defecto (texto literal, distingue mayúscul
 | Lo local de otras máquinas | `.engineering/local/` no se versiona; cada clon ve solo lo suyo |
 | `ack` de aprobaciones anteriores a esta versión | `history[].acknowledged` se registra desde esta versión |
 | Lo que el guard no anotó | Con `AGD_GUARD_QUIET=1` el guard no escribe sus registros |
+
+## Verificación contra la aplicación
+
+El baseline dice qué debe hacer la aplicación; la verificación demuestra que lo hace. agd no escribe la CLI de
+control de cada aplicación: la exige, define su contrato y registra su uso. Guía completa: [verification.md](verification.md).
+
+```jsonc
+// .engineering/governance.json (edición solo humana)
+"verification": {
+  "control_cli": "node tools/control-app.mjs",          // vacío: el proyecto no tiene CLI de control
+  "feature_map_dir": "docs/verification/features",      // una entrada por UJ-n
+  "require_evidence": false                             // true: close exige --evidence y --reason
+}
+```
+
+| Pieza | Qué hace agd con ella |
+|---|---|
+| `control_cli` | `agd plan` añade `<control_cli> doctor` a las verificaciones del cierre; el agente la usa para recorrer cada criterio |
+| `feature_map_dir` | `agd plan` copia la sección `## Driving it` de cada journey en su criterio; `agd verify` avisa con `FEATURE_MAP_*` |
+| `require_evidence` | `agd change close` exige evidencia por criterio cumplido y razón por dispensado (`CR_EVIDENCE_MISSING`) |
+
+**Por qué el mapa no es normativo aunque viva en `docs/`.** El baseline cambia solo con un CR aprobado, y eso está
+bien para lo que *debe* ser. El mapa dice *cómo llegar y cómo manejar* cada journey en la aplicación de hoy: cambia
+con cada pantalla nueva, cada selector y cada trampa descubierta. Si cada actualización pidiera un CR y una ventana
+de diseño, el mapa quedaría desfasado y dejaría de servir. Por eso agd lo trata así:
+
+- Queda fuera de las rutas normativas aunque `normative_paths` cubra `docs/**`: no se indexa (sus títulos `UJ-n` no
+  son una segunda definición), no entra en las huellas de una aprobación, el gate no lo trata como cambio del
+  baseline y la instantánea de shell no lo restaura.
+- Los agentes lo editan sin ventana de diseño ni preflight (el guard lo permite y la configuración generada de
+  OpenCode añade una regla `allow` tras la de `docs/**`; regenera con `agd configure`).
+- Si `feature_map_dir` cae bajo una ruta solo humana, sigue siendo solo humana.
+- Nunca manda sobre el baseline: cita IDs, no copia requisitos. Si contradice al baseline, gana el baseline.
 
 ## Engram: memoria operativa, no fuente de verdad
 

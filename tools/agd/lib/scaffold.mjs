@@ -10,7 +10,8 @@ import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeF
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BMAD_DEFAULTS, bmadStatus, writeBmadOverrides } from "./bmad.mjs";
-import { DEFAULT_GOVERNANCE, PATHS, loadGovernance } from "./config.mjs";
+import { DEFAULT_GOVERNANCE, PATHS, loadGovernance, nonNormativeGlobs } from "./config.mjs";
+import { matchAny } from "./glob.mjs";
 import { AGD_HUMAN_CHANGE_SUBCOMMANDS } from "./policy.mjs";
 import { AGD_VERSION, AgdError, contentSha256, ensureDir, fileSha256, parseJsonc, readJsonc, toPosix, writeJson } from "./util.mjs";
 
@@ -120,12 +121,17 @@ function deepMergeAppend(base, extra) {
 
 export function renderOpencodeConfig(root, gov) {
   const deny = [...gov.human_only_paths, ...gov.normative_paths].map((resource) => ({ action: "edit", resource, effect: "deny" }));
+  // The feature map lives under docs/ but is not baseline (agents maintain it): allowed after the deny, unless human-only.
+  const sample = (glob) => `${glob.replace(/\/\*\*$/, "")}/entry.md`;
+  const allow = nonNormativeGlobs(gov)
+    .filter((glob) => matchAny(sample(glob), gov.normative_paths) && !matchAny(sample(glob), gov.human_only_paths))
+    .map((resource) => ({ action: "edit", resource, effect: "allow" }));
   let config = {
     $schema: "https://opencode.ai/config.json",
     // One agent runs the whole governed flow (preflight → design window → implementation).
     default_agent: "agd",
     instructions: [PATHS.policy],
-    permissions: deny,
+    permissions: [...deny, ...allow],
   };
   const extraFile = path.join(root, PATHS.extra);
   if (existsSync(extraFile)) config = deepMergeAppend(config, readJsonc(extraFile));

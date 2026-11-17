@@ -234,9 +234,12 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
     .sort((a, b) => b.score - a.score || byName(a.component, b.component));
   const min = Number(threshold ?? gov.garden?.min_score ?? DEFAULT_GOVERNANCE.garden.min_score);
   const findings = list.filter((c) => c.score > 0 && c.score >= min).map((c) => finding(c, components, gov));
+  // Not a signal (the score is unchanged): a reader should know that "met" was stated, not proved.
+  const notes = gov.verification?.require_evidence === true ? [] : ["criteria are closed without recorded evidence (verification.require_evidence is false): a met criterion is a statement, not a proof"];
   return {
     period: { since: from ? new Date(from).toISOString() : null },
     threshold: min,
+    notes,
     weights,
     sources: {
       repository: [`${PATHS.baseline} (history)`, `${gov.changes_dir}/archived/ (closed change requests)`, `${gov.normative?.architecture_rules ?? "rules.json"} (except)`, git_ ? "Git history (reverts, suppressions)" : "Git history (absent: not a Git repository)"],
@@ -310,6 +313,7 @@ export function renderGarden(report) {
     }
   }
   lines.push("");
+  for (const n of report.notes ?? []) lines.push(`Note: ${n}.`);
   lines.push("Advice only: agd garden writes nothing. A finding becomes a rule only through a change request a human approves.");
   return lines.join("\n");
 }

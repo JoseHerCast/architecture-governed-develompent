@@ -3,8 +3,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { CHANGE_STATES, OPTIONAL_KIND_PREFIXES, PATHS, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
-import { buildIndex, isActive } from "./docs.mjs";
+import { CHANGE_STATES, OPTIONAL_KIND_PREFIXES, PATHS, isNormativePath, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
+import { FEATURE_MAP_SECTIONS, buildIndex, featureMap, isActive } from "./docs.mjs";
 import { CHANGE_TYPES, CRITERION_FORMAT, acceptedFingerprints, changeCriteria, changeScope, listChanges, openQuestions } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
@@ -49,6 +49,27 @@ function checkProposed(r, gov, cr) {
   }
   const questions = openQuestions(cr.meta);
   if (questions.length) r.warn("CR_OPEN_QUESTIONS", `${cr.id} has ${questions.length} open question(s) the human must answer before approval: ${questions.join(" | ")}`);
+}
+
+/**
+ * The feature map is advice for agents that verify the running app, so its problems are warnings (tolerated in
+ * strict mode). Silent for projects that use neither a feature map directory nor a control CLI.
+ */
+function checkFeatureMap(r, root, gov, items) {
+  const map = featureMap(root, gov);
+  if (!map.used) return;
+  const journeys = [...items.values()].filter((i) => i.kind === "user-journey");
+  const covered = new Set(map.entries.map((e) => e.journey).filter(Boolean));
+  for (const uj of journeys.filter((i) => i.status === "accepted" && !covered.has(i.id))) {
+    r.warn("FEATURE_MAP_MISSING", `${uj.id} (${uj.title}) has no feature map entry in ${map.dir}/: add ${map.dir}/${uj.id}-<slug>.md with the sections ${FEATURE_MAP_SECTIONS.map((s) => `"## ${s}"`).join(", ")} (skill engineering-verify)`, { file: uj.file });
+  }
+  for (const e of map.entries) {
+    const item = e.journey ? items.get(e.journey) : null;
+    if (!e.journey) r.warn("FEATURE_MAP_UNKNOWN_JOURNEY", `${e.file} names no user journey: put the UJ-n in its first heading ("# UJ-1: …") or in its front matter ("journey: UJ-1")`, { file: e.file });
+    else if (!item) r.warn("FEATURE_MAP_UNKNOWN_JOURNEY", `${e.file} describes ${e.journey}, which is not in the baseline: rename it after an existing journey or delete it`, { file: e.file });
+    else if (!isActive(item)) r.warn("FEATURE_MAP_UNKNOWN_JOURNEY", `${e.file} describes ${e.journey}, which is ${item.status}${item.supersededBy.length ? ` by ${item.supersededBy.join(", ")}` : ""}: move what still applies to the current journey and delete it`, { file: e.file });
+    if (e.missing.length) r.warn("FEATURE_MAP_INCOMPLETE", `${e.file} lacks ${e.missing.map((s) => `"## ${s}"`).join(", ")}`, { file: e.file });
+  }
 }
 
 /** Structural verification of the working tree. */
@@ -215,7 +236,7 @@ export function verifyProject(root, gov, { strict = false } = {}) {
       if (!items.has(id)) r.warn("CR_UNKNOWN_AFFECTS", `${cr.id} affects ${id}, which is not in the baseline (list new items under "introduces")`);
     }
     for (const d of cr.drafts.filter((x) => x !== ".gitkeep")) {
-      if (!matchAny(d, gov.normative_paths)) r.error("CR_DRAFT_NOT_NORMATIVE", `${cr.id} drafts ${d}, which is not a normative path`);
+      if (!isNormativePath(gov, d)) r.error("CR_DRAFT_NOT_NORMATIVE", `${cr.id} drafts ${d}, which is not a normative path`);
       if (!(d in cr.lock)) r.error("CR_DRAFT_UNLOCKED", `${cr.id} has drafts/${d} without an entry in drafts.lock.json (use "agd change draft")`);
       else if (cr.state !== "archived" && !cr.meta.promoted_at) {
         const file = path.join(root, d);
@@ -242,6 +263,7 @@ export function verifyProject(root, gov, { strict = false } = {}) {
   if (designDir && gov.bmad?.enabled !== false && existsSync(path.join(root, "_bmad")) && !matchAny(`${designDir}/prd/prd.md`, gov.normative_paths)) {
     r.warn("DESIGN_NOT_NORMATIVE", `${designDir}/ (BMAD documents) is not covered by normative_paths in ${PATHS.governance}: add "docs/**" so implementation agents cannot change it`);
   }
+  checkFeatureMap(r, root, gov, items);
   if ((gov.owners ?? []).some((o) => /your-github-user/.test(o))) r.warn("OWNERS_PLACEHOLDER", `${PATHS.governance}: set "owners" and .github/CODEOWNERS to real reviewers`);
   if (!existsSync(path.join(root, PATHS.policy))) r.error("NO_POLICY", `Missing ${PATHS.policy} (run "agd upgrade")`);
 
@@ -435,7 +457,7 @@ export function verifyDiff(root, working, options = {}) {
   const stateAtBase = changesAt(root, gov, base);
 
   const human = files.filter((f) => matchAny(f.path, gov.human_only_paths));
-  const normative = files.filter((f) => matchAny(f.path, gov.normative_paths));
+  const normative = files.filter((f) => isNormativePath(gov, f.path));
   // Added, modified and deleted files alike (numstat lists a deleted file with its removed lines).
   const impl = files.filter((f) => isGovernedImplementation(gov, f.path));
   const implLines = impl.reduce((n, f) => n + f.added + f.deleted, 0);

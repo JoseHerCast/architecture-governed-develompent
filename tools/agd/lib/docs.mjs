@@ -2,7 +2,7 @@
 // non-functional requirements, contracts and architecture decisions, each with a stable ID.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { ID_PATTERN, INACTIVE_STATUSES, INLINE_ITEM_PREFIXES, ITEM_STATUSES, KIND_BY_PREFIX, loadComponents } from "./config.mjs";
+import { ID_PATTERN, INACTIVE_STATUSES, INLINE_ITEM_PREFIXES, ITEM_STATUSES, KIND_BY_PREFIX, featureMapDir, loadComponents, nonNormativeGlobs } from "./config.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { literalPrefix, matchAny, matchGlob } from "./glob.mjs";
 import { sha256, toPosix } from "./util.mjs";
@@ -173,6 +173,8 @@ export function buildIndex(root, gov, { overlay = new Map() } = {}) {
       if (!matchGlob(rel, glob) || !rel.endsWith(".md")) continue;
       if ((decisionsDir && rel.startsWith(decisionsDir)) || (contractsDir && rel.startsWith(contractsDir))) continue;
       if (matchAny(rel, n.index_exclude ?? [])) continue;
+      // The feature map names journeys in its headings, but it describes them; it never defines them.
+      if (matchAny(rel, nonNormativeGlobs(gov))) continue;
       mdSources.add(rel);
     }
   }
@@ -241,4 +243,63 @@ export function buildIndex(root, gov, { overlay = new Map() } = {}) {
 
 export function isActive(item) {
   return item && !INACTIVE_STATUSES.includes(item.status);
+}
+
+// ---------------------------------------------------------------------------
+// Feature map (verification.feature_map_dir): one Markdown file per user journey, saying how to reach and drive
+// it in the running app. Derived and non-normative: read for advice (agd verify) and for the work order (agd plan).
+// ---------------------------------------------------------------------------
+
+/** Required sections of an entry, as "## <name>" headings ("## Driving it with control-app" is "Driving it"). */
+export const FEATURE_MAP_SECTIONS = ["Sub-features", "How to get to it", "Driving it", "Gotchas"];
+const JOURNEY_ID = /\bUJ-\d+\b/;
+
+/** One entry: { file, journey, sections: { name: verbatim text }, missing: [section names] }. */
+export function parseFeatureEntry(relFile, text) {
+  let fm = null;
+  let body = text;
+  try {
+    const parsed = parseFrontmatter(text, relFile);
+    fm = parsed.data;
+    body = parsed.body;
+  } catch {
+    fm = null;
+  }
+  const lines = body.split(/\r?\n/);
+  const firstHeading = lines.find((l) => /^#{1,6}\s/.test(l)) ?? "";
+  const journey = String(fm?.journey ?? fm?.id ?? "").match(JOURNEY_ID)?.[0] ?? firstHeading.match(JOURNEY_ID)?.[0] ?? null;
+  const sections = {};
+  let current = null;
+  let fence = false;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) fence = !fence;
+    const h = fence ? null : /^##\s+(.+?)\s*$/.exec(line);
+    if (h) {
+      current = FEATURE_MAP_SECTIONS.find((name) => h[1].toLowerCase().startsWith(name.toLowerCase())) ?? null;
+      if (current) sections[current] = [];
+      continue;
+    }
+    if (!fence && /^#\s/.test(line)) current = null;
+    if (current) sections[current].push(line);
+  }
+  const trimmed = Object.fromEntries(Object.entries(sections).map(([k, v]) => [k, v.join("\n").replace(/^\s*\n/, "").trimEnd()]));
+  return { file: relFile, journey, sections: trimmed, missing: FEATURE_MAP_SECTIONS.filter((name) => !(name in trimmed)) };
+}
+
+/**
+ * The project's feature map: { dir, used, entries }. `used` is true when the directory exists or a control CLI is
+ * configured; projects that use neither never hear about it. The README in the directory is its index, not an entry.
+ */
+export function featureMap(root, gov) {
+  const dir = featureMapDir(gov);
+  const abs = dir ? path.join(root, dir) : null;
+  const exists = Boolean(abs && existsSync(abs) && statSync(abs).isDirectory());
+  const used = exists || Boolean(String(gov.verification?.control_cli ?? "").trim());
+  const entries = exists
+    ? readdirSync(abs)
+        .filter((f) => f.endsWith(".md") && !isTemplate(f) && statSync(path.join(abs, f)).isFile())
+        .sort()
+        .map((f) => parseFeatureEntry(`${dir}/${f}`, readFileSync(path.join(abs, f), "utf8")))
+    : [];
+  return { dir, used, entries };
 }

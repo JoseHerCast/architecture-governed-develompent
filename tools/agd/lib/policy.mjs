@@ -3,7 +3,7 @@
 // so it is easy to test.
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { PATHS } from "./config.mjs";
+import { PATHS, isNormativePath, nonNormativeGlobs } from "./config.mjs";
 import { git } from "./git.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
 import { agentRole } from "./profiles.mjs";
@@ -128,7 +128,7 @@ export function evaluateEdit(gov, rel, ctx = {}) {
         `Agents cannot change it. If a change is needed, describe it in a change request under ${gov.changes_dir}/proposed/.`,
     );
   }
-  if (matchAny(path_, gov.normative_paths) && !mayEditBaseline(gov, ctx)) {
+  if (isNormativePath(gov, path_) && !mayEditBaseline(gov, ctx)) {
     return DENY(
       "AGD_NORMATIVE",
       `AGD: "${path_}" is part of the approved engineering baseline (design, architecture, business rules, stories). ` +
@@ -365,6 +365,25 @@ const humanCommand = (positionals) =>
       `also when wrapped in another command or quoted in its text. Do not run it: ask the user to type it in OpenCode's shell mode: !agd ${positionals.join(" ")}`,
   );
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The command with every mention of the feature map directory replaced by a neutral word: writing there is
+ * routine agent work, so its "docs/" prefix must not trip the baseline check. A mention followed by ".." (an
+ * escape back into the baseline) is kept, and a map placed under a human-only path is never hidden.
+ */
+function withoutFeatureMap(gov, command) {
+  let text = command;
+  for (const glob of nonNormativeGlobs(gov)) {
+    const dir = literalPrefix(glob).replace(/\/$/, "");
+    if (!dir || matchAny(`${dir}/entry.md`, gov.human_only_paths ?? [])) continue;
+    for (const variant of [dir, dir.replace(/\//g, "\\")]) {
+      text = text.replace(new RegExp(`${escapeRe(variant)}(?=[\\\\/\\s"'\`]|$)(?![^\\s"'\`;&|]*\\.\\.)`, "g"), " feature-map ");
+    }
+  }
+  return text;
+}
+
 /** Decide whether an agent may run a shell command. */
 export function evaluateShell(gov, command, _ctx = {}) {
   if (SESSION_SHELL_API.test(command)) {
@@ -386,7 +405,7 @@ export function evaluateShell(gov, command, _ctx = {}) {
   // runtime.shell_guard: false switches off the path protection below, never the human-only commands above.
   if (gov.runtime?.shell_guard === false) return PASS;
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
-  const scanned = command.split(PATHS.vendoredCli).join(" agd ");
+  const scanned = withoutFeatureMap(gov, command.split(PATHS.vendoredCli).join(" agd "));
   // Directory prefixes without the trailing slash also catch `cd docs/architecture && …`.
   const guarded = mayEditBaseline(gov, _ctx) ? gov.human_only_paths : [...gov.human_only_paths, ...gov.normative_paths];
   const prefixes = guarded.map((g) => literalPrefix(g).replace(/\/$/, "")).filter((p) => p.length > 1);
@@ -429,7 +448,7 @@ export function protectedFiles(root, gov) {
       if (walked.has(rel) || rel === PATHS.local || /(^|\/)(\.git|node_modules)$/.test(rel)) return;
       walked.add(rel);
       for (const entry of readdirSync(path.join(root, rel))) visit(`${rel}/${entry}`);
-    } else if (st.isFile() && matchAny(rel, globs)) files.set(rel, st);
+    } else if (st.isFile() && (matchAny(rel, gov.human_only_paths ?? []) || isNormativePath(gov, rel))) files.set(rel, st);
   };
   for (const glob of globs) {
     const prefix = literalPrefix(glob);

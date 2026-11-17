@@ -33,7 +33,7 @@ códigos se escriben en inglés, tal como están en el código.
 
 | Término | Definición | Dónde vive |
 |---|---|---|
-| **Rutas normativas** | Las rutas que forman el baseline. Por defecto `docs/**`. Solo se editan dentro de un CR. | `normative_paths` en `.engineering/governance.json` |
+| **Rutas normativas** | Las rutas que forman el baseline. Por defecto `docs/**`, salvo el mapa de funcionalidades (`verification.feature_map_dir`). Solo se editan dentro de un CR. | `normative_paths` en `.engineering/governance.json` |
 | **Rutas solo humanas** | Rutas que ningún agente puede modificar: aprobaciones (`changes/approved/**`, `changes/archived/**`), `.engineering/**`, `.claude/settings.json` y el gobierno de los propios agentes (`.opencode/agents/**`, `skills/**`, `plugins/**`, `commands/**`, `.opencode/opencode.jsonc`, `.github/workflows/**`, `.github/CODEOWNERS`). | `human_only_paths` en `governance.json`; las de los agentes se añaden siempre |
 | **Código gobernado** | Lo que el gate de CI trata como implementación: todo lo que está bajo `implementation_paths` o tiene extensión de código, salvo las rutas normativas, las solo humanas, `changes/**` y `change_control.exempt_paths`. Los tests cuentan. | `agd verify --diff`; detalle en [governance.md](governance.md#qué-revisa-el-gate-de-un-pr-agd-verify---diff-originmain) |
 | **Componente** | Un grupo de rutas de código con los IDs que lo gobiernan. Permite pedir solo el diseño que aplica a un archivo. | `docs/architecture/components.json`; `agd context --paths <archivo>` |
@@ -61,6 +61,15 @@ códigos se escriben en inglés, tal como están en el código.
 | **Puntuación** (*score*) | Suma ponderada de las señales de un componente; ordena la tabla y decide qué componentes tienen hallazgo. | `agd garden`; umbral en `garden.min_score` |
 | **Escalera de corrección** | Los cinco peldaños con que se corrige un error repetido, del control más estrecho al más humano: regla de arquitectura, lint o comprobación estática, contrato (`CT-n`), skill o prompt, revisión humana. | Hallazgos de `agd garden` |
 | **Supresión** | Una marca en el código que apaga el linter o el verificador de tipos (`eslint-disable`, `@ts-ignore`, `# noqa`…). | `garden.suppression_patterns`; aviso `SUPPRESSION_ADDED` en el CI |
+
+## Verificación de la aplicación
+
+| Término | Definición | Dónde vive |
+|---|---|---|
+| **CLI de control** | Un programa pequeño del propio proyecto con el que un agente maneja la aplicación en ejecución como lo haría un usuario (`doctor`, `send`, `snapshot`…), con salida JSON y `--dry-run` en lo destructivo. agd no lo escribe: lo exige, define su contrato y lo nombra en la orden de trabajo. | Código del proyecto; su comando en `verification.control_cli`; [verification.md](verification.md) |
+| **Mapa de funcionalidades** (*feature map*) | Un archivo Markdown por *user journey* (`UJ-n`) con cuatro secciones: subfuncionalidades, cómo se llega como usuario, cómo manejarlo con la CLI de control y trampas conocidas. Derivado y no normativo: los agentes lo mantienen sin ventana de diseño. | `verification.feature_map_dir` (por defecto `docs/verification/features/`); avisos `FEATURE_MAP_*` |
+| **Evidencia** | Por criterio cumplido, el comando o archivo que lo demuestra y su resultado: `AC-1=<comando o archivo>: <resultado>`. Se guarda en el CR archivado. | `agd change close --evidence`; `criteria_evidence` en el *front matter* |
+| **Listón de prueba** (*proof bar*) | Lo mínimo para dar un criterio por cumplido contra la aplicación: recorrer el camino del usuario, comprobar los efectos (datos, mensajes, registros) y no solo lo que se ve, y decir qué no se pudo verificar y por qué. | Skill `engineering-verify`; [verification.md](verification.md#el-listón-de-prueba) |
 
 ## Términos con otro significado en Gentle AI
 

@@ -55,6 +55,7 @@ diseño (`design_window_role` en `models.json`). Detalle de la ventana y sus lí
 | `/revisar CR-0007` | `agd-reviewer` | Revisión independiente con otro modelo; escribe `review.md` |
 | `/aprobar CR-0007` | `agd-reviewer` | Prepara tu decisión: qué cambia, riesgos, verificaciones y el comando exacto |
 | `/implementar CR-0007` o `/implementar <bug>` | `gentle-orchestrator` | Implementación ODD con preflight obligatorio y respeto del diseño |
+| `/verificar [CR-0007]` | `agd` | Verificar contra la aplicación en ejecución: crea la CLI de control si falta, mantiene el mapa de funcionalidades y, con un CR, prueba cada criterio y te da el cierre con evidencia ([verification.md](verification.md)) |
 | `/estado` | el actual | Baseline, CRs, pendientes tuyos y uso de modelos |
 | `/modelos` | (menú, sin agente) | Elegir el modelo de cada rol de Gentle AI y de BMAD, asignar roles, modo y auxiliares; se aplica al momento |
 
@@ -73,7 +74,8 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd plan CR-0007                    orden de trabajo del CR aprobado: alcance, criterios, reglas, verificaciones
 !agd verify --checks                 ejecutar el comando de verificación del proyecto (tests), si está definido
 !agd change close CR-0007 --met all  cerrar cuando la implementación terminó: todos los criterios cumplidos
-!agd change close CR-0007 --met AC-1 --waived AC-2    cerrar con un criterio dispensado
+!agd change close CR-0007 --met AC-1 --waived AC-2 --reason "AC-2=…"    cerrar con un criterio dispensado y su razón
+!agd change close CR-0007 --met all --evidence "AC-1=<comando>: <resultado>"    cerrar con la evidencia de cada criterio
 !agd status                          estado rápido
 !agd docs                            qué documentación corresponde al proyecto ahora
 !agd garden --since 30d              dónde fallan los agentes, por componente, y qué corrección sugiere
@@ -112,7 +114,8 @@ enriquecer alertas con threat intel antes del triage
     con Gentle AI en la misma rama, dentro del alcance del CR, con "Change-Request: CR-0007", y respeta
     AR-3; informa del resultado por criterio
 !agd verify --checks                 (los tests del proyecto, si definiste ci.verification_command)
-!agd change close CR-0007 --met all  (último commit de la rama; después, el PR)
+/verificar CR-0007                   (opcional, con CLI de control: prueba cada criterio contra la aplicación)
+!agd change close CR-0007 --met all --evidence "AC-1=…"   (último commit de la rama; después, el PR)
 ```
 
 Con agentes de diseño separados (solo si quieres un modelo concreto por fase):
@@ -144,6 +147,19 @@ ejecuta agd garden --since 30d y resume los hallazgos
 
 Las negaciones y restauraciones del guard solo cuentan en la máquina donde ocurrieron (`.engineering/local/` no se
 versiona). Detalle de señales, puntuación y escalera: [governance.md](governance.md#del-error-a-la-regla).
+
+## Rutina de verificación
+
+Con CLI de control (`verification.control_cli`), después de cada CR cerrado y una vez por semana:
+
+```text
+/verificar
+  → agd repite la receta "Driving it" de cada entrada del mapa de funcionalidades, corrige lo que cambió,
+    añade los journeys nuevos y borra los sustituidos; ejecuta agd verify hasta que no quedan avisos FEATURE_MAP_*
+```
+
+El mapa no es parte del baseline: no hace falta ventana de diseño. Si `.engineering/governance.json` necesita un
+cambio (registrar la CLI), `agd` te da el JSON y lo editas tú. Detalle: [verification.md](verification.md).
 
 ## Qué te protege mientras trabajas así
 

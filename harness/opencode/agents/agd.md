@@ -95,8 +95,13 @@ When unsure between patch and design needed, choose design needed.
 - Respect ADRs and `docs/architecture/rules.json`; an `AGD_ARCHITECTURE_VIOLATION` means use the existing ports
   or go back to section 3, never bypass it.
 - Verify with tests and `agd verify`. Commits carry `Change-Request: CR-XXXX` (patches cite the IDs).
-- Finish with the result per criterion and the exact command for the user to type, listing what was met and
-  what was not delivered: `!agd change close CR-XXXX --met AC-1,AC-2 --waived AC-3`. Never run it yourself.
+- When `verification.control_cli` is set, also verify each criterion against the running app (skill
+  `engineering-verify`): run its `doctor`, then the "Driving it" recipe the work order gives for the criterion;
+  check side effects, not only the screen, and say what you could not verify and why.
+- Finish with the result per criterion and the exact command for the user to type, listing what was met with its
+  evidence and what was not delivered with its reason:
+  `!agd change close CR-XXXX --met AC-1,AC-2 --evidence "AC-1=<command or file>: <result>" --evidence "AC-2=<command or file>: <result>" --waived AC-3 --reason "AC-3=<why>"`.
+  Never run it yourself.
 
 ## 6. Recurring mistakes (when asked, or after closing a change request)
 

@@ -3,7 +3,7 @@
 import { describeRule, loadRules } from "./archrules.mjs";
 import { activeChange, changeCriteria, changeScope, findChange, listChanges } from "./changes.mjs";
 import { PATHS, loadBaseline } from "./config.mjs";
-import { buildIndex } from "./docs.mjs";
+import { buildIndex, featureMap } from "./docs.mjs";
 import { literalPrefix } from "./glob.mjs";
 import { AgdError } from "./util.mjs";
 
@@ -30,8 +30,36 @@ function componentLines(index, ids) {
   return mapped.map((c) => `- ${c.id}: ${flat(c.paths).join(", ") || "no paths"}`);
 }
 
-function criterionBlock(cr, index, c) {
-  return [`### ${cr.id}/${c.id}`, `Text: ${c.text}`, "Governed by:", ...c.ids.map((id) => governingLine(index, id)), "Components and code paths:", ...componentLines(index, c.ids)];
+/** User journeys a criterion touches: the UJ IDs it cites, and those its governing items reference (an FR naming UJ-1). */
+function journeysOf(index, ids) {
+  const linked = ids.flatMap((id) => [id, ...(index.items.get(id)?.refs ?? [])]);
+  return [...new Set(linked.filter((id) => /^UJ-\d+$/.test(id)))].sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
+}
+
+/** How to verify a criterion against the running app: the "Driving it" section of each journey's feature map entry, verbatim. */
+function verificationLines(index, map, c) {
+  const journeys = journeysOf(index, c.ids);
+  const head = `Verify against the running app (feature map, not normative):`;
+  if (!journeys.length) return [head, "- no feature map entry: verify with tests (no user journey is cited by this criterion or its governing items)"];
+  const out = [head];
+  for (const uj of journeys) {
+    const entries = map.entries.filter((e) => e.journey === uj && e.sections["Driving it"]);
+    if (!entries.length) out.push(`- ${uj}: no feature map entry: verify with tests (an entry in ${map.dir}/ would say how to drive it: skill engineering-verify)`);
+    for (const e of entries) out.push(`- ${uj}: ${e.file}, "Driving it":`, e.sections["Driving it"]);
+  }
+  return out;
+}
+
+function criterionBlock(cr, index, c, map) {
+  return [
+    `### ${cr.id}/${c.id}`,
+    `Text: ${c.text}`,
+    "Governed by:",
+    ...c.ids.map((id) => governingLine(index, id)),
+    "Components and code paths:",
+    ...componentLines(index, c.ids),
+    ...(map.used ? verificationLines(index, map, c) : []),
+  ];
 }
 
 function ruleLines(root, gov, scope) {
@@ -57,6 +85,9 @@ export function renderPlan(root, gov, id) {
   const scope = changeScope(cr.meta);
   const { criteria, problems } = changeCriteria(cr);
   const status = cr.meta.status ?? cr.state;
+  const map = featureMap(root, gov);
+  const controlCli = String(gov.verification?.control_cli ?? "").trim();
+  const requireEvidence = gov.verification?.require_evidence === true;
   const out = [
     `# Work order ${cr.id}: ${cr.meta.title ?? ""}`,
     `Type: ${cr.meta.type ?? "feature"} · State: ${cr.state} (${status}) · Baseline: v${baseline.version} (${baseline.status})${cr.meta.baseline_after ? ` · accepted by this change request: v${cr.meta.baseline_after}` : ""}`,
@@ -67,7 +98,7 @@ export function renderPlan(root, gov, id) {
   out.push("", `## Acceptance criteria (${criteria.length})`);
   if (!criteria.length) out.push(`No structured criteria in ${cr.relDir}/change.md; read its "Acceptance criteria" section and the items in "affects" (${flat(cr.meta.affects).join(", ") || "none"}).`);
   for (const p of problems) out.push(`Unreadable criterion, ${p}`);
-  for (const c of criteria) out.push("", ...criterionBlock(cr, index, c));
+  for (const c of criteria) out.push("", ...criterionBlock(cr, index, c, map));
   out.push("", "## Architecture rules on the scope (enforced on every edit and in CI)", ...ruleLines(root, gov, scope));
   out.push(
     "",
@@ -77,7 +108,14 @@ export function renderPlan(root, gov, id) {
     `- ${CLI} arch check`,
     `- ${CLI} verify`,
     `- tests: at least one per criterion, named or commented with its ID (${criteria.length ? criteria.map((c) => `${cr.id}/${c.id}`).join(", ") : "none structured"})`,
+    ...(controlCli ? [`- ${controlCli} doctor (the app's control CLI: the running app is ready before you verify a criterion with it)`] : []),
     `Report: one line per criterion ID, met or not met, with the test or evidence.`,
+    ...(criteria.length
+      ? [
+          `Close command for the user (one --evidence per met criterion${requireEvidence ? ", required: verification.require_evidence" : ""}; --reason for a waived one): ` +
+            `agd change close ${cr.id} --met ${criteria.map((c) => c.id).join(",")} --evidence "AC-n=<command or file>: <result>"`,
+        ]
+      : []),
     `Commit trailer: ${gov.change_control?.cr_trailer ?? "Change-Request"}: ${cr.id}`,
   );
   return out.join("\n");

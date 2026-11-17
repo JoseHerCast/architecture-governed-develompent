@@ -196,8 +196,8 @@ commit de todo: lo local ya queda en `.gitignore`.
 | `.opencode/opencode.jsonc` | generado | Agente por defecto `agd`, la política como instrucción y las negaciones nativas de edición |
 | `.opencode/plugins/agd-guard.js` | gestionado | El guard |
 | `.opencode/agents/` | gestionado | `agd`, `agd-analyst`, `agd-architect`, `agd-reviewer` |
-| `.opencode/skills/engineering-*/` | gestionado | Skills `engineering-preflight`, `engineering-change`, `engineering-bootstrap`, `engineering-docs` |
-| `.opencode/commands/` | gestionado | Los comandos `/` (`/disenar`, `/aprobar`, `/implementar`…) |
+| `.opencode/skills/engineering-*/` | gestionado | Skills `engineering-preflight`, `engineering-change`, `engineering-bootstrap`, `engineering-docs`, `engineering-verify` |
+| `.opencode/commands/` | gestionado | Los comandos `/` (`/disenar`, `/aprobar`, `/implementar`, `/verificar`…) |
 | `.claude/settings.json` | generado | Las mismas negaciones para sesiones de Claude Code: rutas solo humanas y comandos `agd change` solo humanos |
 | `.github/workflows/engineering-gates.yml` | gestionado | El gate de CI |
 | `.github/CODEOWNERS` | semilla | Revisores obligatorios de `docs/`, `changes/`, `.engineering/`, `.github/`, `.opencode/` y `.claude/` |
@@ -217,7 +217,7 @@ versiona. Quién es dueño de cada archivo: [docs/architecture.md](docs/architec
 
 No necesitas la terminal para el día a día. Dentro de OpenCode:
 
-- **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/documentacion`, `/revisar`, `/aprobar`, `/implementar`, `/estado`,
+- **Comandos `/`**: `/bootstrap`, `/disenar`, `/arquitectura`, `/documentacion`, `/revisar`, `/aprobar`, `/implementar`, `/verificar`, `/estado`,
   y **`/modelos`** para elegir con menús qué modelo usa cada rol de Gentle AI y de BMAD.
   Cada uno abre el flujo con el agente y las reglas correctas.
 - **Conversación normal** con `agd`, el agente por defecto: consulta, diseña cuando abres la ventana e implementa tras
@@ -259,8 +259,8 @@ resumen.
 | `agd change diff CR-0007` | agente / humano | El texto detrás del digest: diff de los archivos normativos que la aprobación aceptaría |
 | `agd change approve CR-0007 [--ack]` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs); `--ack` acepta los puntos de atención del digest |
 | `agd change reject CR-0007` | **humano** | Rechazar un CR que aún no está aprobado |
-| `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, cada criterio con sus IDs y rutas, reglas, verificaciones |
-| `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2` | **humano** | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado |
+| `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, cada criterio con sus IDs y rutas, reglas, verificaciones y, con mapa de funcionalidades, la receta para verificarlo contra la aplicación |
+| `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2 --reason "AC-2=…"` · `--evidence "AC-1=<comando>: <resultado>"` | **humano** | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado, con su evidencia o su razón (obligatorias con `verification.require_evidence`) |
 | `agd verify` · `agd verify --strict --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR, como lo ejecuta el CI |
 | `agd verify --checks` | CI / humano | Ejecutar el comando de verificación del proyecto (`ci.verification_command`: tests, linters) |
 | `agd status [--json]` · `agd change list [--json]` | agente / humano | Baseline, ventana de diseño abierta y change requests |
@@ -337,6 +337,7 @@ odd/              bitácoras de trabajo del desarrollo de este repositorio (una 
 - [docs/workflow.md](docs/workflow.md): uso diario, del bootstrap a un feature, con ejemplo.
 - [docs/model-routing.md](docs/model-routing.md): política de modelos, modos, auditoría.
 - [docs/governance.md](docs/governance.md): baseline, change requests, gates, modelo de amenazas.
+- [docs/verification.md](docs/verification.md): verificar contra la aplicación: CLI de control, mapa de funcionalidades y evidencia.
 - [docs/subscriptions.md](docs/subscriptions.md): Claude Pro + ChatGPT Plus + OpenCode Go.
 - [docs/architecture.md](docs/architecture.md): cómo encaja cada pieza y quién es dueño de cada archivo.
 - [docs/compatibility.md](docs/compatibility.md): matriz de compatibilidad y hallazgos.

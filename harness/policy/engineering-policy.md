@@ -25,7 +25,9 @@ redesign. Implementation never "adjusts" the design on its own, not even slightl
 4. **Not authoritative, ever:** `changes/proposed/` (until approved), `changes/archived/`, `odd/` task
    files, `.atl/`, `_bmad-output/`, BMAD working notes (`review-*.md`, `*.memlog.md`), Engram memories,
    previous sessions, chat history. Evidence of what happened, never requirements. If a memory
-   contradicts the baseline, the memory is stale.
+   contradicts the baseline, the memory is stale. The feature map (`docs/verification/features/`, set by
+   `verification.feature_map_dir`) is not baseline either: it says how to reach and drive each user journey,
+   agents keep it current without a design window (skill `engineering-verify`), and it never overrides `docs/`.
    Task documents (`odd/tasks/…`) are working plans: they quote the change request's acceptance criteria
    verbatim with their IDs (`CR-XXXX/AC-n`, from `agd plan CR-XXXX`) and add nothing normative. On any
    conflict between a task document and the change request or the baseline, the change request and the
@@ -102,7 +104,7 @@ redesign done inside a design window (or by `agd-architect`).
 ## 7. Hard rules (enforced by the guard plugin and CI)
 
 - `docs/` is edited only inside an open design window or by the design agents; the CI rejects baseline changes
-  without an approved change request.
+  without an approved change request. Only exception: the feature map directory (see section 1).
 - No agent touches human-only paths: `changes/approved/**`, `changes/archived/**`, `.engineering/**`,
   CI gates, CODEOWNERS. No agent runs `agd change approve|reject|promote|close|start|stop|design`, `agd update`
   or `agd install`, not even wrapped in another command. When a human step is needed, tell the user the exact

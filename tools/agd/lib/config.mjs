@@ -1,6 +1,7 @@
 // Loading and defaulting of the project's .engineering/* configuration.
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { matchAny } from "./glob.mjs";
 import { AgdError, parseJsonc, readJsonc } from "./util.mjs";
 import { resolveProfile } from "./profiles.mjs";
 
@@ -176,7 +177,23 @@ export const DEFAULT_GOVERNANCE = {
       "ADR_WITHOUT_RULE",
       // A lint suppression added by the diff: listed for the reviewer, who decides. Remove it to make it blocking.
       "SUPPRESSION_ADDED",
+      // The feature map is advice for agents verifying the running app, not part of the baseline.
+      "FEATURE_MAP_MISSING",
+      "FEATURE_MAP_UNKNOWN_JOURNEY",
+      "FEATURE_MAP_INCOMPLETE",
     ],
+  },
+  verification: {
+    // Command prefix of the app's control CLI, run from the project root ("node tools/control-app.mjs"). The
+    // project writes and owns it; agd names it in the work order ("<control_cli> doctor"). Empty: none.
+    control_cli: "",
+    // The feature map: one Markdown file per user journey (UJ-n) saying how to reach and drive it. Derived and
+    // NOT normative, although it lives under docs/: agents maintain it without a design window (see
+    // isNormativePath), the index never reads it, and approvals never fingerprint it.
+    feature_map_dir: "docs/verification/features",
+    // true: "agd change close --status implemented" needs --evidence for every met criterion and --reason for
+    // every waived one (CR_EVIDENCE_MISSING). false: evidence is optional and recorded when given.
+    require_evidence: false,
   },
   garden: {
     // Text that marks a lint or type-check suppression in a code line ("agd garden", SUPPRESSION_ADDED in CI).
@@ -230,6 +247,8 @@ function withDefaults(data, source) {
     strict_warnings: [...strict],
     tolerated_warnings: [...new Set([...DEFAULT_GOVERNANCE.ci.tolerated_warnings, ...[gov.ci?.tolerated_warnings ?? []].flat()])].filter((c) => !strict.has(c)),
   };
+  // Maintaining the feature map is routine agent work: no preflight needed (see verification.feature_map_dir).
+  gov.runtime = { ...gov.runtime, preflight_exempt_paths: [...new Set([...[gov.runtime?.preflight_exempt_paths ?? []].flat(), ...nonNormativeGlobs(gov)])] };
   return gov;
 }
 
@@ -270,4 +289,24 @@ export function loadComponents(root, gov) {
 /** Every glob that should be treated as normative, including the explicit sources. */
 export function normativeGlobs(gov) {
   return gov.normative_paths ?? [];
+}
+
+/** The feature map directory without a trailing slash, or "" when none is configured. */
+export function featureMapDir(gov) {
+  return String(gov.verification?.feature_map_dir ?? "").trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+/**
+ * Globs under normative_paths that are not baseline: the feature map, a derived layer agents keep current
+ * (Lauren Tan's "maintain the verification skill" routine). The baseline says what must be; the map only says how
+ * to reach and drive it, so requiring a change request for each update would make it stale.
+ */
+export function nonNormativeGlobs(gov) {
+  const dir = featureMapDir(gov);
+  return dir ? [`${dir}/**`] : [];
+}
+
+/** Whether a repository-relative path is part of the baseline: under normative_paths and not the feature map. */
+export function isNormativePath(gov, rel) {
+  return matchAny(rel, gov.normative_paths ?? []) && !matchAny(rel, nonNormativeGlobs(gov));
 }

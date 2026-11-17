@@ -92,6 +92,8 @@ export function parseArgs(argv) {
 /** --met / --waived: a comma list of criterion IDs; a bare flag states nothing. */
 const stated = (v) => (v === true ? [] : list(v));
 const list = (v) => [v ?? []].flat().flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
+/** --evidence / --reason: repeatable, each value whole (commas are part of the text). */
+const entries = (v) => [v ?? []].flat().filter((x) => x !== true).map(String);
 
 export const HELP = `agd ${AGD_VERSION} — Architecture-Governed Development
 
@@ -142,7 +144,10 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   preflight "<request>" [--paths p] [--ids a,b]
   plan <CR>                              Work order of an approved change request: scope, each acceptance
                                          criterion (CR-XXXX/AC-n) with its governing IDs, components and code
-                                         paths, architecture rules, required checks. Deterministic, read-only
+                                         paths, architecture rules, required checks. With a feature map
+                                         (verification.feature_map_dir) or a control CLI, each criterion also
+                                         gets the "Driving it" recipe of its user journeys, verbatim.
+                                         Deterministic, read-only
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
   garden  [--since 30d|2026-10-01] [--component <name>] [--json]
                                          Where agents fail, per component: guard denials, restored files,
@@ -183,8 +188,12 @@ Change requests:
   change promote <CR> [--by NAME] [--ack]   (human only) drafts → baseline, version bump
   change start <CR> | stop               (human only) mark the change being implemented
   change close <CR> [--status implemented|withdrawn] [--met all|AC-1,AC-2] [--waived AC-3] [--note TEXT]
+          [--evidence "AC-1=<command or file>: <result>"] [--reason "AC-3=<why>"]
                                          (human only) implemented: every acceptance criterion stated as met
-                                         or waived
+                                         or waived. --evidence (repeatable) records how a met criterion was
+                                         proved; --reason (repeatable) why one was waived (without "AC-n=":
+                                         every waived criterion). Required for each one when
+                                         verification.require_evidence is true
 
 BMAD (discovery & design skills, implementation skills removed):
   bmad install [--force] [--dry-run] [--no-skill-registry]
@@ -877,11 +886,21 @@ function changeCommand(root, gov, sub, rest, flags) {
       out("✓ no active change");
       return;
     case "close": {
-      const cr = closeChange(root, gov, rest[0], { by: humanName(root, flags), status: flags.status ?? "implemented", note: flags.note, met: stated(flags.met), waived: stated(flags.waived) });
+      const cr = closeChange(root, gov, rest[0], {
+        by: humanName(root, flags),
+        status: flags.status ?? "implemented",
+        note: flags.note,
+        met: stated(flags.met),
+        waived: stated(flags.waived),
+        evidence: entries(flags.evidence),
+        reasons: entries(flags.reason),
+      });
       if (activeChange(root)?.id === cr.id) stopChange(root);
       out(`✓ ${cr.id} closed as ${cr.meta.status} → ${cr.relDir}`);
       const { criteria_met: met, criteria_waived: waived } = cr.meta;
       if (met || waived) out(`  criteria met: ${[met ?? []].flat().join(", ") || "none"} · waived: ${[waived ?? []].flat().join(", ") || "none"}`);
+      for (const e of [cr.meta.criteria_evidence ?? []].flat()) out(`  evidence: ${e}`);
+      for (const e of [cr.meta.criteria_waived_reasons ?? []].flat()) out(`  waived because: ${e}`);
       return;
     }
     default:

@@ -252,6 +252,27 @@ los códigos nuevos de agd, como `SUPPRESSION_ADDED`, quedan tolerados solos.
 El gate juzga cada PR con el agd y el `governance.json` de la rama base: el comportamiento nuevo aplica cuando esta
 versión de agd ya está en la rama base, y un cambio de `ci.strict_warnings`, a partir del PR siguiente a su merge.
 
+## Proyectos instalados antes de la verificación contra la aplicación
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Clave nueva `verification` (`control_cli`, `feature_map_dir`, `require_evidence`) | Valores por defecto aunque tu `governance.json` no la tenga: sin CLI de control, mapa en `docs/verification/features`, evidencia opcional |
+| Skill `engineering-verify` y comando `/verificar` | Se instalan en `.opencode/skills/` y `.opencode/commands/` |
+| `docs/verification/features/**` deja de ser normativo | Los agentes lo editan sin ventana de diseño ni preflight; el índice, las aprobaciones y el gate lo ignoran |
+| Avisos `FEATURE_MAP_MISSING`, `FEATURE_MAP_UNKNOWN_JOURNEY`, `FEATURE_MAP_INCOMPLETE` | Solo si existe el directorio del mapa o hay `control_cli`; tolerados en `--strict` |
+| `agd change close --evidence` y `--reason` | Opcionales; obligatorios solo con `verification.require_evidence: true` (`CR_EVIDENCE_MISSING`) |
+| `agd plan` | Con mapa o CLI de control, añade la receta `Driving it` por criterio y el `doctor` de la CLI |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| `agd configure` | Regenera `.opencode/opencode.jsonc` con la regla `allow` del mapa tras la de `docs/**`. Sin esto, `agd doctor` avisa de que la configuración generada no coincide |
+| Si ya tenías archivos en `docs/verification/features/` | Ahora no son baseline: dejan de estar protegidos. Si eran diseño, muévelos fuera de ese directorio con un CR, o cambia `verification.feature_map_dir` |
+| Opcional: `/verificar` y registrar `control_cli` | Ver [verification.md](verification.md) |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

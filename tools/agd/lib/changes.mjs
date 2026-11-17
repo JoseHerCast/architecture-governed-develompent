@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CHANGE_STATES, PATHS, loadBaseline, loadGovernance } from "./config.mjs";
+import { CHANGE_STATES, PATHS, isNormativePath, loadBaseline, loadGovernance } from "./config.mjs";
 import { diffRules, ruleRegistry } from "./archrules.mjs";
 import { bodyHash, buildIndex, isActive } from "./docs.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
@@ -314,7 +314,7 @@ export function draftFile(root, gov, id, target) {
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}; drafts can only change while proposed`);
   const rel = toPosix(path.normalize(target)).replace(/^\.\//, "");
   if (rel.startsWith("..") || path.isAbsolute(rel)) throw new AgdError(`Draft target must be inside the repository: ${target}`);
-  if (!matchAny(rel, gov.normative_paths)) {
+  if (!isNormativePath(gov, rel)) {
     throw new AgdError(`${rel} is not a normative path (${gov.normative_paths.join(", ")}). Implementation changes do not need drafts.`);
   }
   const src = path.join(root, rel);
@@ -438,7 +438,7 @@ function normativeFiles(root, gov) {
     if (!existsSync(base) || !statSync(base).isDirectory()) continue;
     for (const rel of listFilesRel(base)) files.add(toPosix(path.posix.join(dir === "." ? "" : dir, rel)));
   }
-  return [...files].filter((f) => matchAny(f, gov.normative_paths) && !/(^|\/)(\.git|node_modules)\//.test(f)).sort();
+  return [...files].filter((f) => isNormativePath(gov, f) && !/(^|\/)(\.git|node_modules)\//.test(f)).sort();
 }
 
 /**
@@ -476,7 +476,7 @@ export function changedNormativeFiles(root, gov) {
     const diff = git(root, ["diff", "--name-only", from.mergeBase, "HEAD", "--", ...prefixes], { allowFail: true }) ?? "";
     for (const f of diff.split("\n").filter(Boolean)) files.add(f);
   }
-  return [...files].filter((f) => matchAny(f, gov.normative_paths) && !asAccepted(f)).sort();
+  return [...files].filter((f) => isNormativePath(gov, f) && !asAccepted(f)).sort();
 }
 
 /** Content fingerprint of each accepted file (null when the change deletes it). */
@@ -1011,7 +1011,7 @@ export function promoteChange(root, gov, id, { by, validate, ack = false }) {
   const targets = draftTargets(cr);
   const conflicts = [];
   for (const target of targets) {
-    if (!matchAny(target, gov.normative_paths)) conflicts.push(`${target} (not a normative path)`);
+    if (!isNormativePath(gov, target)) conflicts.push(`${target} (not a normative path)`);
     const file = path.join(root, target);
     const current = existsSync(file) ? fileSha256(file) : null;
     const base = cr.lock[target]?.base_sha256 ?? null;
@@ -1094,10 +1094,70 @@ function statedCriteria(cr, criteria, met, waived) {
   return { criteria_met: known.filter((x) => metIds.includes(x)), criteria_waived: known.filter((x) => waivedIds.includes(x)) };
 }
 
+const EVIDENCE = /^\s*(?:CR-\d+\/)?(AC-\d+)\s*=\s*(\S[\s\S]*)$/i;
+
+/** One front-matter line per item: no line breaks, no double quotes, no " #" (the parser reads it as a comment). */
+const frontmatterSafe = (text) => String(text).replace(/\s+/g, " ").replace(/"/g, "'").replace(/\s+(?=#)/g, "").trim();
+
+/** "AC-1=<command or file>: <result>" entries, keyed by criterion ID, in the order given. */
+function keyedEntries(cr, values, flag) {
+  return values.map((value) => {
+    const m = EVIDENCE.exec(String(value));
+    if (!m) {
+      throw new AgdError(`Cannot close ${cr.id} (CR_CRITERIA_INVALID): ${flag} "${value}" does not start with a criterion ID. Write it as ${flag} "AC-1=<command or file>: <result>".`, { code: "CR_CRITERIA_INVALID" });
+    }
+    return { id: m[1].toUpperCase(), text: frontmatterSafe(m[2]) };
+  });
+}
+
+/**
+ * Evidence for met criteria and reasons for waived ones, as front-matter lists ("AC-1=…"), in criterion order.
+ * A reason without "AC-n=" explains every waived criterion that has no reason of its own. With
+ * verification.require_evidence, each met criterion needs evidence and each waived one a reason.
+ */
+function statedEvidence(cr, gov, known, stated, evidence, reasons) {
+  const { criteria_met: met = [], criteria_waived: waived = [] } = stated;
+  const given = keyedEntries(cr, evidence, "--evidence");
+  const wrong = given.filter((e) => !met.includes(e.id)).map((e) => (known.includes(e.id) ? `${e.id} is not stated as met (evidence proves a met criterion; explain a waived one with --reason)` : `${e.id} is not a criterion of ${cr.id}`));
+  const keyed = reasons.filter((r) => EVIDENCE.test(String(r)));
+  const plain = reasons.filter((r) => !EVIDENCE.test(String(r))).map(frontmatterSafe).filter(Boolean);
+  const why = keyedEntries(cr, keyed, "--reason");
+  wrong.push(...why.filter((r) => !waived.includes(r.id)).map((r) => `${r.id} is not stated as waived`));
+  if (plain.length && !waived.length) wrong.push("--reason explains waived criteria, and none is waived");
+  if (wrong.length) {
+    throw new AgdError(`Cannot close ${cr.id} (CR_CRITERIA_INVALID): ${[...new Set(wrong)].join("; ")}.`, { code: "CR_CRITERIA_INVALID" });
+  }
+  for (const id of waived) if (!why.some((r) => r.id === id)) why.push(...plain.map((text) => ({ id, text })));
+  if (gov.verification?.require_evidence === true) {
+    const noEvidence = met.filter((id) => !given.some((e) => e.id === id));
+    const noReason = waived.filter((id) => !why.some((r) => r.id === id));
+    if (noEvidence.length || noReason.length) {
+      throw new AgdError(
+        `Cannot close ${cr.id} as implemented (CR_EVIDENCE_MISSING): verification.require_evidence is on. Missing: ${[
+          ...noEvidence.map((id) => `evidence for ${id} (--evidence "${id}=<command or file>: <result>")`),
+          ...noReason.map((id) => `a reason for waived ${id} (--reason "${id}=<why it was not delivered>")`),
+        ].join("; ")}.`,
+        { code: "CR_EVIDENCE_MISSING" },
+      );
+    }
+  }
+  const ordered = (entries) => known.flatMap((id) => entries.filter((e) => e.id === id).map((e) => `${e.id}=${e.text}`));
+  return { criteria_evidence: ordered(given), criteria_waived_reasons: ordered(why) };
+}
+
+/** Add block lists to a document's front matter: one quoted item per line, so commas and colons survive a re-read. */
+function setFrontmatterLists(text, lists) {
+  const present = Object.entries(lists).filter(([, items]) => items.length);
+  if (!present.length) return text;
+  let out = setFrontmatterFields(text, Object.fromEntries(present.map(([key]) => [key, null])));
+  for (const [key, items] of present) out = out.replace(new RegExp(`^${key}: null$`, "m"), () => [`${key}:`, ...items.map((i) => `  - "${i}"`)].join("\n"));
+  return out;
+}
+
 // Closing never runs ci.verification_command: "implemented" is a human statement about the criteria (met or
 // waived), made by whoever closes. The command is evidence for the reviewer and runs in the gate
 // ("agd verify --checks"), where a failure blocks the merge rather than the statement.
-export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [] }) {
+export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [], evidence = [], reasons = [] }) {
   if (!by) throw new AgdError("Closing requires --by <name>");
   if (!CHANGE_STATES.archived.includes(status)) throw new AgdError(`Unknown close status "${status}"`);
   const cr = findChange(root, gov, id);
@@ -1105,11 +1165,15 @@ export function closeChange(root, gov, id, { by, status = "implemented", note, m
   const pending = draftTargets(cr).length > 0 && !cr.meta.promoted_at;
   if (status === "implemented" && pending) throw new AgdError(`${id} has drafts that were never promoted. Run "agd change promote ${id}" first.`);
   const { criteria } = changeCriteria(cr);
-  if (!criteria.length && (met.length || waived.length)) {
-    throw new AgdError(`Cannot close ${id} (CR_CRITERIA_INVALID): it has no acceptance criteria, so --met/--waived state nothing. Close it without them: agd change close ${id}`, { code: "CR_CRITERIA_INVALID" });
+  if (!criteria.length && (met.length || waived.length || evidence.length)) {
+    throw new AgdError(`Cannot close ${id} (CR_CRITERIA_INVALID): it has no acceptance criteria, so --met/--waived/--evidence state nothing. Close it without them: agd change close ${id}`, { code: "CR_CRITERIA_INVALID" });
   }
   const stated = status === "implemented" && criteria.length ? statedCriteria(cr, criteria, met, waived) : {};
-  return move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null, ...stated });
+  const proof = status === "implemented" && criteria.length ? statedEvidence(cr, gov, criteria.map((c) => c.id), stated, evidence, reasons) : {};
+  const closed = move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null, ...stated });
+  if (!proof.criteria_evidence?.length && !proof.criteria_waived_reasons?.length) return closed;
+  writeFileSync(closed.file, setFrontmatterLists(readFileSync(closed.file, "utf8"), proof));
+  return readChange(closed.dir, closed.state, root);
 }
 
 export function activeChange(root) {

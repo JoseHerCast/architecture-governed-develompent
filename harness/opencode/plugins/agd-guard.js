@@ -26,7 +26,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_GOVERNANCE, DEFAULT_MODELS, PATHS, loadGovernance, loadModels } from "../../.engineering/agd/lib/config.mjs";
+import { DEFAULT_GOVERNANCE, DEFAULT_MODELS, PATHS, isNormativePath, loadGovernance, loadModels } from "../../.engineering/agd/lib/config.mjs";
 import { discoverAgentIds } from "../../.engineering/agd/lib/agents.mjs";
 import { checkContent, formatViolation, languageOf, loadRules } from "../../.engineering/agd/lib/archrules.mjs";
 import { git } from "../../.engineering/agd/lib/git.mjs";
@@ -488,7 +488,7 @@ export default {
           if (!diff.changed.length && !diff.deleted.length && !diff.created.length) return;
           const window = designWindow(root);
           const open = mayEditBaseline(g, { agent: call.agent, designWindow: window });
-          const allowed = (rel) => open && matchAny(rel, g.normative_paths) && !matchAny(rel, g.human_only_paths);
+          const allowed = (rel) => open && isNormativePath(g, rel) && !matchAny(rel, g.human_only_paths);
           if (window) {
             for (const rel of [...diff.changed, ...diff.deleted, ...diff.created].filter(allowed)) {
               recordDesignEdit(root, rel);
@@ -557,7 +557,7 @@ export default {
           for (const resource of request.resources ?? []) {
             const rel = relPath(root, resource);
             const d = evaluateEdit(g, rel, state);
-            if (window && rel !== null && d.effect !== "deny" && matchAny(rel, g.normative_paths)) designEdits.push(rel);
+            if (window && rel !== null && d.effect !== "deny" && isNormativePath(g, rel)) designEdits.push(rel);
             if (d.effect === "deny") {
               decision = d;
               break;
