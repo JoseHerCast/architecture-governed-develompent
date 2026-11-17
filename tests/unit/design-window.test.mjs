@@ -15,6 +15,7 @@ import {
   draftFile,
   findChange,
   openDesignWindow,
+  renderDigest,
   recordDesignEdit,
   rejectChange,
 } from "../../tools/agd/lib/changes.mjs";
@@ -83,11 +84,11 @@ test("recorded edits are deduplicated and ignored without a window", () => {
 test("approving the window's CR accepts only its recorded, changed files and closes the window", () => {
   const { root, gov } = project();
   const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"], introduces: ["FR-1"] });
+  appendFileSync(path.join(root, RULES), "\n<!-- unrelated edit made before the window opened, not part of this CR -->\n");
   openDesignWindow(root, gov, cr.id, { by: "Owner" });
   writePrd(root, "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
   recordDesignEdit(root, PRD);
   recordDesignEdit(root, "docs/design/never-written.md"); // allowed but never changed
-  appendFileSync(path.join(root, RULES), "\n<!-- unrelated edit, not part of this CR -->\n");
   const approved = approveChange(root, gov, cr.id, { by: "Owner" });
   assert.deepEqual([approved.meta.accepted_files].flat(), [PRD]);
   assert.deepEqual(loadBaseline(root).history.at(-1).files, [PRD]);
@@ -115,8 +116,8 @@ test("rejecting the window's CR closes the window; the ledger still refuses an e
   git(root, "add", "-A");
   git(root, "commit", "-qm", "baseline");
   const cr = createChange(root, gov, { title: "Nothing", type: "feature", scope: ["src/**"] });
+  appendFileSync(path.join(root, RULES), "\n<!-- unrelated, edited before the window opened -->\n");
   openDesignWindow(root, gov, cr.id, { by: "Owner" });
-  appendFileSync(path.join(root, RULES), "\n<!-- unrelated -->\n");
   assert.throws(() => approveChange(root, gov, cr.id, { by: "Owner" }), { code: "CR_EMPTY" });
   assert.equal(designWindow(root).cr, cr.id, "a failed approval keeps the window");
   rejectChange(root, gov, cr.id, { by: "Owner", reason: "no design" });
@@ -177,4 +178,49 @@ test("CLI: change new leads with the design window and hints at a missing scope"
   assert.doesNotMatch(unscoped.split("\n").slice(0, 2).join("\n"), /change draft/, "the window comes first");
   const scoped = run("change", "new", "Enrich more", "--scope", "src/**");
   assert.doesNotMatch(scoped, /no scope/i);
+});
+
+test("a file edited by a human inside the window is accepted and listed as edited outside the agent", () => {
+  const { root, gov } = project();
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"], introduces: ["FR-1"] });
+  appendFileSync(path.join(root, RULES), "\n<!-- modified before the window opened: not part of this CR -->\n");
+  const w = openDesignWindow(root, gov, cr.id, { by: "Owner" });
+  assert.match(w.snapshot[RULES], /^[0-9a-f]{64}$/, "the window records the normative files as they were when it opened");
+  writePrd(root, "#### FR-1: Triage alerts\n\nAnalysts triage.\n"); // an editor, not the guard: nothing is recorded
+  appendFileSync(path.join(root, "docs/product/requirements.md"), "\n<!-- recorded by the guard -->\n");
+  recordDesignEdit(root, "docs/product/requirements.md");
+  assert.equal(recordDesignEdit(root, "docs/product/requirements.md").snapshot[RULES], w.snapshot[RULES], "recording keeps the snapshot");
+  const approved = approveChange(root, gov, cr.id, { by: "Owner" });
+  assert.deepEqual([approved.meta.accepted_files].flat(), [PRD, "docs/product/requirements.md"]);
+  assert.deepEqual(approved.digest.outside, [PRD]);
+  assert.ok(renderDigest(approved.digest).includes(`\n  ? ${PRD}`));
+  assert.match(renderDigest(approved.digest), /Edited outside the agent \(1\)/);
+  assert.ok(!loadBaseline(root).history.at(-1).files.includes(RULES), "a modification that predates the window is not swept in");
+});
+
+test("a window written by an older agd (no snapshot) accepts its recorded files and never approves nothing in silence", () => {
+  const { root, gov } = project();
+  const legacy = (cr, files) => writeFileSync(path.join(root, PATHS.designWindow), JSON.stringify({ cr: cr.id, title: "x", opened_at: "2026-01-01T00:00:00Z", opened_by: "Owner", files }));
+  const patch = createChange(root, gov, { title: "Clarify", type: "patch", scope: ["src/**"] });
+  mkdirSync(path.join(root, PATHS.local), { recursive: true });
+  legacy(patch, []);
+  appendFileSync(path.join(root, RULES), "\n<!-- edited in an editor -->\n");
+  assert.throws(() => approveChange(root, gov, patch.id, { by: "Owner" }), (e) => e.code === "DESIGN_WINDOW_NO_SNAPSHOT" && /DESIGN_WINDOW_NO_SNAPSHOT/.test(e.message) && e.message.includes(RULES) && /design --close/.test(e.message));
+  assert.equal(findChange(root, gov, patch.id).state, "proposed");
+  legacy(patch, [RULES]);
+  writePrd(root, "<!-- not recorded -->\n");
+  const approved = approveChange(root, gov, patch.id, { by: "Owner" });
+  assert.deepEqual([approved.meta.accepted_files].flat(), [RULES], "the recorded list is the fallback");
+});
+
+test("reject: only a proposed CR; an approved or archived one is refused with the way to undo it", () => {
+  const { root, gov } = project();
+  const cr = createChange(root, gov, { title: "Initial baseline", type: "structural", scope: ["src/**"], introduces: ["FR-1"] });
+  writePrd(root, "#### FR-1: Triage alerts\n\nAnalysts triage.\n");
+  approveChange(root, gov, cr.id, { by: "Owner" });
+  assert.throws(() => rejectChange(root, gov, cr.id, { by: "Owner" }), (e) => e.code === "CR_NOT_PROPOSED" && /CR_NOT_PROPOSED/.test(e.message) && /revert/i.test(e.message) && /new change request/i.test(e.message));
+  assert.equal(findChange(root, gov, cr.id).state, "approved", "nothing moved");
+  const other = createChange(root, gov, { title: "Other", type: "feature", scope: ["src/**"] });
+  rejectChange(root, gov, other.id, { by: "Owner" });
+  assert.throws(() => rejectChange(root, gov, other.id, { by: "Owner" }), { code: "CR_NOT_PROPOSED" });
 });

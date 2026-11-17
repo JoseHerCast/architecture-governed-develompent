@@ -14,6 +14,7 @@ import {
   closeChange,
   closeDesignWindow,
   createChange,
+  criteriaFromInput,
   designWindow,
   draftAdr,
   draftFile,
@@ -110,6 +111,8 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
 Change requests:
   change new "<title>" [--type feature|structural|patch] [--affects IDs] [--introduces IDs] [--risk]
              [--scope "src/billing/**,tests/billing/**"]   Paths the CR authorizes for implementation
+             [--criteria "FR-3,BR-2: one testable statement"]   Acceptance criterion; repeat the flag or
+                                         separate several with ";". Written as "- AC-n [FR-3, BR-2]: text"
                                          (required to approve a CR of any type, patch included)
   change design <CR> | --close          (human only) open the design window: the agent edits docs/ for this CR
   change digest <CR>                     What approving would accept: IDs added/changed/rewritten, rule and
@@ -644,6 +647,7 @@ function changeCommand(root, gov, sub, rest, flags) {
         affects: list(flags.affects),
         introduces: list(flags.introduces),
         scope: list(flags.scope),
+        acceptance: criteriaFromInput(flags.criteria),
         risk: flags.risk ?? "medium",
         author: flags.author ?? "agent",
       });
@@ -697,7 +701,7 @@ function changeCommand(root, gov, sub, rest, flags) {
       if (!rest[0]) throw new AgdError("Usage: agd change design <CR-ID> | agd change design --close");
       const w = openDesignWindow(root, gov, rest[0], { by: humanName(root, flags) });
       out(`✓ design window open for ${w.cr}: any agent may now edit the baseline; each edited file is recorded for ${w.cr}.
-  Review with "agd change digest ${w.cr}", approve with "agd change approve ${w.cr}" (accepts only the recorded files) or close with "agd change design --close".`);
+  Review with "agd change digest ${w.cr}", approve with "agd change approve ${w.cr}" (accepts every baseline file changed since now, and names the ones edited outside the agent) or close with "agd change design --close".`);
       return;
     }
     case "digest": {

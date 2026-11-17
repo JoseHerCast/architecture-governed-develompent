@@ -5,7 +5,7 @@
 //    change request to its `prompt`, see `agd plan`), records every model request in
 //    .engineering/local/routing.jsonl and, in "enforce" mode, blocks agents running on the wrong model.
 // 2. Governance: the baseline (docs/) may be edited by any agent while a human keeps a design window open
-//    (`agd change design <CR>`; each edited file is recorded for that CR), otherwise only by design agents
+//    (`agd change design <CR>`; each file an agent edits is recorded for that CR; approval also takes files edited by a human), otherwise only by design agents
 //    (agd-analyst, agd-architect and the BMAD skills they run); other agents are denied edits and shell writes
 //    there. Human-only paths (approvals, governance config, gates, the window state) are denied to every agent.
 //

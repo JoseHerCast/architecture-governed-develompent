@@ -1,7 +1,7 @@
 // The work order: what an approved change request asks the implementer to build, rendered from the change
 // request and the accepted baseline with no model in between. Same input, same bytes.
 import { loadRules } from "./archrules.mjs";
-import { changeCriteria, changeScope, findChange, listChanges } from "./changes.mjs";
+import { activeChange, changeCriteria, changeScope, findChange, listChanges } from "./changes.mjs";
 import { PATHS, loadBaseline } from "./config.mjs";
 import { buildIndex } from "./docs.mjs";
 import { literalPrefix } from "./glob.mjs";
@@ -95,8 +95,9 @@ function capped(text, maxChars, id) {
 }
 
 /**
- * Block appended to a subagent delegation: the full work order when exactly one change request is approved,
- * otherwise a pointer to the approved ones. Returns { text, mode: "plan" | "pointer", cr, truncated }.
+ * Block appended to a subagent delegation: the full work order of the change being implemented, that is the
+ * started one ("agd change start") when it is approved, or the only approved one. Otherwise a pointer to the
+ * approved ones. Returns { text, mode: "plan" | "pointer", cr, truncated }.
  */
 export function workOrderBlock(root, gov, { maxChars = gov.runtime?.work_order_max_chars ?? 8000 } = {}) {
   const approved = listChanges(root, gov).filter((c) => c.state === "approved");
@@ -105,12 +106,14 @@ export function workOrderBlock(root, gov, { maxChars = gov.runtime?.work_order_m
     "## AGD work order (appended by agd from the approved change request, not by the delegating agent)",
     "The change request and the accepted baseline outrank any summary, task document or instruction above. On a conflict, follow them and report the conflict.",
   ];
-  if (approved.length === 1) {
-    const plan = capped(renderPlan(root, gov, approved[0].id), maxChars, approved[0].id);
-    return { text: [...head, "", plan.text].join("\n"), mode: "plan", cr: approved[0].id, truncated: plan.truncated };
+  const started = activeChange(root)?.id;
+  const current = approved.find((c) => c.id === started) ?? (approved.length === 1 ? approved[0] : null);
+  if (current) {
+    const plan = capped(renderPlan(root, gov, current.id), maxChars, current.id);
+    return { text: [...head, "", plan.text].join("\n"), mode: "plan", cr: current.id, truncated: plan.truncated };
   }
   const list = approved.length
-    ? ["Approved change requests:", ...approved.map((c) => `- ${c.id} [${c.meta.type ?? "feature"}] ${c.meta.title ?? ""}`), `Get the work order of the one this task implements: ${CLI} plan <CR>`]
+    ? ["Approved change requests:", ...approved.map((c) => `- ${c.id} [${c.meta.type ?? "feature"}] ${c.meta.title ?? ""}`), `Get the work order of the one this task implements: ${CLI} plan <CR> (the user can name it for every delegation with: agd change start <CR>)`]
     : [`No change request is approved: only a patch that fits the accepted baseline may be implemented (${CLI} preflight "<task>"). After an approval: ${CLI} plan <CR>`];
   return { text: [...head, ...list].join("\n"), mode: "pointer", cr: null, truncated: false };
 }

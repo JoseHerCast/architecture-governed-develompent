@@ -15,7 +15,7 @@ import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
 import { git } from "./git.mjs";
-import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, parseJsonc, readJsonc, slugify, today, toPosix, writeJson } from "./util.mjs";
+import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, parseJsonc, readJsonc, sha256, slugify, today, toPosix, writeJson } from "./util.mjs";
 
 export const CHANGE_TYPES = ["patch", "feature", "structural"];
 const CR_DIR = /^(CR-\d{4})(?:-.*)?$/;
@@ -188,6 +188,33 @@ export function parseAcceptance(text) {
   return { criteria, problems };
 }
 
+const CRITERION_INPUT = /^(?:[-*]\s+)?(?:(AC-[1-9]\d*)\s+)?(?:\[([^\]]*)\]|([^:\[\]]*))\s*:\s+(\S.*)$/;
+
+/**
+ * Criteria given on the command line (`change new --criteria`, repeatable or separated by ";"), as
+ * `[{ id, ids, text }]`. Each one is a full criterion line or its short form "FR-3,BR-2: text"; one without
+ * an AC number gets the next one. Every result is checked against the documented format.
+ */
+export function criteriaFromInput(values) {
+  const inputs = [values ?? []].flat().filter((v) => typeof v === "string").flatMap((v) => v.split(";")).map((v) => v.trim()).filter(Boolean);
+  const out = [];
+  const problems = [];
+  let last = 0;
+  for (const input of inputs) {
+    const m = CRITERION_INPUT.exec(input);
+    const n = m?.[1] ? Number(m[1].slice(3)) : last + 1;
+    const line = m ? `- AC-${n} [${(m[2] ?? m[3]).split(",").map((x) => x.trim()).filter(Boolean).join(", ")}]: ${m[4].trim()}` : input;
+    const { criterion, problem } = parseCriterion(line, new Set(out.map((c) => c.id)));
+    if (problem) problems.push(m ? problem : `"${input}" is not a criterion; expected "FR-3,BR-2: <one testable statement>" or ${CRITERION_FORMAT}`);
+    else out.push(criterion);
+    last = Math.max(last, n);
+  }
+  if (problems.length) {
+    throw new AgdError(`--criteria is malformed (CR_ACCEPTANCE_MALFORMED):\n  - ${problems.join("\n  - ")}`, { code: "CR_ACCEPTANCE_MALFORMED" });
+  }
+  return out;
+}
+
 /** Acceptance criteria of a change request as written in its change.md. */
 export function changeCriteria(cr) {
   return parseAcceptance(readFileSync(cr.file, "utf8"));
@@ -220,6 +247,22 @@ function requireAcceptance(gov, cr, action, items) {
   }
 }
 
+/** Questions only the human can answer (front matter "open_questions"); a change request with any is not ready. */
+export function openQuestions(meta) {
+  return [meta?.open_questions ?? []].flat().filter(Boolean).map(String);
+}
+
+const OPEN_QUESTIONS_HINT = "# questions only the human can answer, one per item; approval is refused while any is listed";
+
+function requireNoOpenQuestions(cr, action) {
+  const questions = openQuestions(cr.meta);
+  if (!questions.length) return;
+  throw new AgdError(
+    `Cannot ${action} ${cr.id}: it has ${questions.length} open question(s) (CR_OPEN_QUESTIONS):\n  - ${questions.join("\n  - ")}\nAnswer them in the design, then empty "open_questions" in the front matter of ${cr.relDir}/change.md.`,
+    { code: "CR_OPEN_QUESTIONS" },
+  );
+}
+
 export function createChange(root, gov, { title, type = "feature", affects = [], introduces = [], scope = [], acceptance = [], risk = "medium", author = "agent" }) {
   if (!title) throw new AgdError("A change request needs a title");
   if (!CHANGE_TYPES.includes(type)) throw new AgdError(`Unknown change type "${type}" (use ${CHANGE_TYPES.join(", ")})`);
@@ -239,10 +282,11 @@ export function createChange(root, gov, { title, type = "feature", affects = [],
     affects,
     introduces,
     scope,
+    open_questions: [],
     approved_by: null,
     approved_at: null,
-  });
-  const criteria = acceptance.map((c, i) => `${renderCriterion(i + 1, c)}\n`).join("");
+  }).replace(/^open_questions: \[\]$/m, (line) => `${line}  ${OPEN_QUESTIONS_HINT}`);
+  const criteria = acceptance.map((c, i) => `${renderCriterion(c.id ? Number(c.id.slice(3)) : i + 1, c)}\n`).join("");
   const body = criteria ? CHANGE_BODY.replace("\n## 7. Verification plan", () => `${criteria}\n## 7. Verification plan`) : CHANGE_BODY;
   writeFileSync(path.join(dir, "change.md"), `${front}\n# ${id}: ${title}\n${body}`);
   writeFileSync(path.join(dir, "drafts", ".gitkeep"), "");
@@ -347,27 +391,52 @@ function move(cr, root, gov, state, fields) {
   return readChange(dest, state, root);
 }
 
-/** Normative files changed on this branch (committed vs the default branch, plus uncommitted). Best effort. */
-/** Fingerprint of every file in the accepted baseline (history folded in order; deleted files drop out). */
-export function acceptedFingerprints(baseline) {
+/** Last accepted state of every file an acceptance ever fingerprinted (history folded in order): its hash, or null when the acceptance deleted it. */
+function lastAccepted(baseline) {
   const files = {};
-  for (const entry of baseline?.history ?? []) {
-    for (const [file, sha] of Object.entries(entry.sha256 ?? {})) {
-      if (sha) files[file] = sha;
-      else delete files[file];
-    }
-  }
+  for (const entry of baseline?.history ?? []) Object.assign(files, entry.sha256 ?? {});
   return files;
 }
 
+/** Fingerprint of every file in the accepted baseline (history folded in order; deleted files drop out). */
+export function acceptedFingerprints(baseline) {
+  return Object.fromEntries(Object.entries(lastAccepted(baseline)).filter(([, sha]) => sha));
+}
+
+const currentSha = (root, file) => (existsSync(path.join(root, file)) ? fileSha256(path.join(root, file)) : null);
+
+/** Predicate: `file` is exactly as its last acceptance left it (same content, or still deleted). */
+function acceptedAs(root) {
+  const accepted = lastAccepted(loadBaseline(root));
+  return (file) => file in accepted && accepted[file] === currentSha(root, file);
+}
+
+/** Every file under the normative paths, as repository-relative paths. */
+function normativeFiles(root, gov) {
+  const files = new Set();
+  for (const glob of gov.normative_paths ?? []) {
+    const prefix = literalPrefix(glob);
+    const dir = prefix.endsWith("/") || !prefix ? prefix : path.posix.dirname(prefix);
+    const base = path.join(root, dir === "." ? "" : dir);
+    if (!existsSync(base) || !statSync(base).isDirectory()) continue;
+    for (const rel of listFilesRel(base)) files.add(toPosix(path.posix.join(dir === "." ? "" : dir, rel)));
+  }
+  return [...files].filter((f) => matchAny(f, gov.normative_paths) && !/(^|\/)(\.git|node_modules)\//.test(f)).sort();
+}
+
+/**
+ * Normative files that differ from the accepted baseline. A file an acceptance already fingerprinted counts
+ * only when it differs from that fingerprint, so a later approval on the same branch never takes it again.
+ * A file no acceptance fingerprinted (new, or accepted by an older agd) counts when Git reports it changed:
+ * uncommitted, or committed on this branch since the default branch. Best effort without Git.
+ */
 export function changedNormativeFiles(root, gov) {
   const files = new Set();
+  const accepted = lastAccepted(loadBaseline(root));
+  const asAccepted = acceptedAs(root);
   // Against the accepted fingerprints first: catches edits and deletions even when the baseline is not
   // committed (Git cannot report the deletion of a file it never tracked) or there is no Git at all.
-  for (const [file, sha] of Object.entries(acceptedFingerprints(loadBaseline(root)))) {
-    const abs = path.join(root, file);
-    if (!existsSync(abs) || fileSha256(abs) !== sha) files.add(file);
-  }
+  for (const file of Object.keys(accepted)) if (!asAccepted(file)) files.add(file);
   const prefixes = (gov.normative_paths ?? []).map((g) => literalPrefix(g).replace(/\/$/, "")).filter(Boolean);
   const status = git(root, ["status", "--porcelain", "--untracked-files=all", "--", ...prefixes], { allowFail: true }) ?? "";
   for (const line of status.split("\n").filter(Boolean)) files.add(line.slice(3).split(" -> ").pop());
@@ -380,7 +449,7 @@ export function changedNormativeFiles(root, gov) {
     for (const f of diff.split("\n").filter(Boolean)) files.add(f);
     break;
   }
-  return [...files].filter((f) => matchAny(f, gov.normative_paths)).sort();
+  return [...files].filter((f) => matchAny(f, gov.normative_paths) && !asAccepted(f)).sort();
 }
 
 /** Content fingerprint of each accepted file (null when the change deletes it). */
@@ -438,6 +507,10 @@ export function renderDigest(d) {
   lines.push(row("rules added", d.rules.added), row("rules removed", d.rules.removed), row("rules changed", d.rules.changed));
   lines.push(row("except added", d.rules.except_added.map((e) => `${e.rule} ${e.pattern}`)));
   lines.push(`Normative files accepted (${d.files.length})`, ...(d.files.length ? d.files.map((f) => `  ~ ${f}`) : ["  none"]));
+  if (d.outside?.length) lines.push(`Edited outside the agent (${d.outside.length}): accepted, but not recorded by the guard; check they belong to ${d.cr}`, ...d.outside.map((f) => `  ? ${f}`));
+  if (d.stamp || d.review) lines.push("Review");
+  if (d.review) lines.push(`  review: ${reviewSummary(d.review)}`);
+  if (d.stamp) lines.push(`  stamp: a review of exactly these files carries the line "${REVIEW_STAMP_LABEL}: ${d.stamp}"`);
   if (d.attention.length) lines.push(`Attention (${d.attention.length}): review these; accepting them needs --ack on approve/promote`, ...d.attention.map((a) => `  ! ${a}`));
   return lines.join("\n");
 }
@@ -528,17 +601,68 @@ function ledgerFor(root, gov, baseline, cr, files, version, overlay) {
   return { ids, rules: rules.registry, entry, rulesEntry: rulesTouched ? { ...rules.delta, ...(rules.unknown ? { seeded: true } : {}) } : null, warnings, digest, empty };
 }
 
+// ---------------------------------------------------------------------------
+// Independent review (agd-reviewer): a review.md (or reviews/*.md) in the change request folder. Its last
+// "Verdict:" line is machine-readable; "Reviewed: <stamp>" ties it to the content that was reviewed.
+// ---------------------------------------------------------------------------
+
+export const REVIEW_VERDICTS = { ready: "ready for human approval", changes_required: "changes required" };
+export const REVIEW_STAMP_LABEL = "Reviewed";
+const VERDICT_LINE = /^\s*Verdict:\s*(ready for human approval|changes required)\s*\.?\s*$/gim;
+const STAMP_LINE = new RegExp(`^\\s*${REVIEW_STAMP_LABEL}:\\s*([0-9a-f]{12})\\s*$`, "im");
+
+/** Short fingerprint of the content an acceptance takes: it changes whenever one of `files` changes. */
+function reviewStamp(root, files, overlay) {
+  if (!files.length) return null;
+  const at = (f) => overlay?.get(f) ?? path.join(root, f);
+  return sha256(sorted(files).map((f) => `${f}:${existsSync(at(f)) ? fileSha256(at(f)) : "deleted"}`).join("\n")).slice(0, 12);
+}
+
+/** The newest review file of a change request, or null. */
+function reviewFile(cr) {
+  const candidates = [path.join(cr.dir, "review.md"), ...listFilesRel(path.join(cr.dir, "reviews")).filter((f) => f.endsWith(".md")).map((f) => path.join(cr.dir, "reviews", f))];
+  return candidates.filter((f) => existsSync(f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
+}
+
+/**
+ * What the review of a change request says about the acceptance of `files`: `{ file, verdict, stale }` or null
+ * without a review file. `verdict` is a key of REVIEW_VERDICTS, or null when no verdict line can be read.
+ * Stale: the review's stamp is not the current one; without a stamp, an accepted file is newer than the review.
+ */
+function changeReview(root, cr, files, overlay, stamp) {
+  const file = reviewFile(cr);
+  if (!file) return null;
+  const text = readFileSync(file, "utf8");
+  const said = [...text.matchAll(VERDICT_LINE)].at(-1)?.[1].toLowerCase();
+  const verdict = Object.keys(REVIEW_VERDICTS).find((k) => REVIEW_VERDICTS[k] === said) ?? null;
+  const reviewed = STAMP_LINE.exec(text)?.[1] ?? null;
+  const at = (f) => overlay?.get(f) ?? path.join(root, f);
+  const newer = () => files.some((f) => existsSync(at(f)) && statSync(at(f)).mtimeMs > statSync(file).mtimeMs);
+  const stale = files.length > 0 && (reviewed ? reviewed !== stamp : newer());
+  return { file: toPosix(path.relative(root, file)), verdict, stale };
+}
+
+function reviewSummary(review) {
+  if (!review.verdict) return `unreadable verdict (${review.file} has no "Verdict: ${REVIEW_VERDICTS.ready}" or "Verdict: ${REVIEW_VERDICTS.changes_required}" line)`;
+  return `${REVIEW_VERDICTS[review.verdict]}${review.stale ? ", stale" : ""} (${review.file}${review.stale ? "; accepted files changed after the review" : ""})`;
+}
+
 /**
  * Plan the acceptance of `files` for a change request without writing anything: the next version, the
- * registries and the digest. `overlay` maps normative paths to the drafts that would replace them.
+ * registries and the digest. `overlay` maps normative paths to the drafts that would replace them;
+ * `outside` lists the files taken from a design window that the guard did not record.
  */
-function planAcceptance(root, gov, cr, files, overlay) {
+function planAcceptance(root, gov, cr, files, overlay, outside = []) {
   const baseline = loadBaseline(root);
   const level = BUMP_BY_TYPE[cr.meta.type] ?? "minor";
   const first = baseline.status !== "accepted";
   const version = first && baseline.version === "0.0.0" ? "1.0.0" : first ? baseline.version : bumpSemver(baseline.version, level);
   const ledger = ledgerFor(root, gov, baseline, cr, files, version, overlay);
-  return { ...ledger, baseline, version: ledger.empty ? baseline.version : version };
+  const stamp = reviewStamp(root, files, overlay);
+  const review = changeReview(root, cr, files, overlay, stamp);
+  const attention = review?.verdict === "changes_required" ? [...ledger.digest.attention, `${review.file}: the review verdict is "${REVIEW_VERDICTS.changes_required}"`] : ledger.digest.attention;
+  const digest = { ...ledger.digest, outside: sorted(outside), stamp, review, attention };
+  return { ...ledger, digest, baseline, version: ledger.empty ? baseline.version : version };
 }
 
 /** Attention items block the acceptance until the human repeats the command with --ack (approve cannot prompt). */
@@ -591,14 +715,42 @@ export function changeDigest(root, gov, id) {
   const pending = cr.state === "proposed" || (cr.state === "approved" && targets.length && !cr.meta.promoted_at);
   if (!pending) throw new AgdError(`${id} is ${cr.meta.status ?? cr.state} and has nothing left to accept; its accepted digest is in the history of ${PATHS.baseline}`);
   if (targets.length) return planAcceptance(root, gov, cr, targets, draftOverlay(cr)).digest;
-  return planAcceptance(root, gov, cr, directFiles(root, gov, id, designWindow(root))).digest;
+  const { files, outside } = directFiles(root, gov, id, designWindow(root));
+  return planAcceptance(root, gov, cr, files, undefined, outside).digest;
 }
 
-/** Changed normative files a direct approval of `id` accepts: the window's CR owns exactly the files recorded in it; any other CR never takes them. */
+/** Normative files whose content differs from the snapshot taken when the window opened (edited, created or deleted since). */
+function changedSinceOpened(root, gov, window) {
+  const now = new Set([...normativeFiles(root, gov), ...Object.keys(window.snapshot)]);
+  return [...now].filter((f) => (window.snapshot[f] ?? null) !== currentSha(root, f)).sort();
+}
+
+/**
+ * Changed normative files a direct approval of `id` accepts, as `{ files, outside }`.
+ * The window's CR takes every normative file that changed since its window opened, whoever edited it;
+ * `outside` are the ones the guard did not record (a human in an editor, a shell command). A window written
+ * by an older agd has no snapshot: it takes its recorded files, and refuses to accept nothing while other
+ * normative files changed. Any other CR never takes the files recorded in the window.
+ */
 function directFiles(root, gov, id, window) {
   const changed = changedNormativeFiles(root, gov);
   const recorded = new Set(window?.files ?? []);
-  return window?.cr === id ? changed.filter((f) => recorded.has(f)) : changed.filter((f) => !recorded.has(f));
+  if (window?.cr !== id) return { files: changed.filter((f) => !recorded.has(f)), outside: [] };
+  if (window.snapshot) {
+    const asAccepted = acceptedAs(root);
+    const files = changedSinceOpened(root, gov, window).filter((f) => !asAccepted(f));
+    return { files, outside: files.filter((f) => !recorded.has(f)) };
+  }
+  const files = changed.filter((f) => recorded.has(f));
+  const unrecorded = changed.filter((f) => !recorded.has(f));
+  if (!files.length && unrecorded.length) {
+    throw new AgdError(
+      `${id} would accept no file (DESIGN_WINDOW_NO_SNAPSHOT): its design window was opened by an older agd, recorded no edited file, and these normative files changed: ${unrecorded.join(", ")}. ` +
+        `If they belong to ${id}, close the window ("agd change design --close") and approve again: without a window the approval accepts every changed normative file. Otherwise revert them first.`,
+      { code: "DESIGN_WINDOW_NO_SNAPSHOT" },
+    );
+  }
+  return { files, outside: [] };
 }
 
 /**
@@ -613,6 +765,7 @@ export function approveChange(root, gov, id, { by, note, validate, ack = false }
   const cr = findChange(root, gov, id);
   if (cr.state !== "proposed") throw new AgdError(`${id} is ${cr.state}, only proposed changes can be approved`);
   requireScope(gov, cr, "approve");
+  requireNoOpenQuestions(cr, "approve");
   const baseline = loadBaseline(root);
   const window = designWindow(root);
   const direct = draftTargets(cr).length === 0;
@@ -642,8 +795,8 @@ export function approveChange(root, gov, id, { by, note, validate, ack = false }
   let warnings = [];
   let digest = null;
   if (direct) {
-    const files = directFiles(root, gov, id, window);
-    const plan = planAcceptance(root, gov, cr, files);
+    const { files, outside } = directFiles(root, gov, id, window);
+    const plan = planAcceptance(root, gov, cr, files, undefined, outside);
     digest = plan.digest;
     requireAck(cr, digest, ack, "approve");
     if (!plan.empty) warnings = acceptBaseline(root, cr, by, files, plan).warnings;
@@ -664,7 +817,13 @@ export function approveChange(root, gov, id, { by, note, validate, ack = false }
 export function rejectChange(root, gov, id, { by, reason }) {
   if (!by) throw new AgdError("Rejection requires --by <name>");
   const cr = findChange(root, gov, id);
-  if (cr.state === "archived") throw new AgdError(`${id} is already archived`);
+  if (cr.state !== "proposed") {
+    const undo =
+      cr.state === "approved"
+        ? `An approval is undone in Git: revert the approval commit before it is merged, or supersede ${id} with a new change request that restores the previous design (or close it with "agd change close ${id} --status withdrawn" when nothing was implemented).`
+        : `It is already closed as ${cr.meta.status ?? "archived"}.`;
+    throw new AgdError(`${id} is ${cr.state}; only a proposed change request can be rejected (CR_NOT_PROPOSED). ${undo}`, { code: "CR_NOT_PROPOSED" });
+  }
   const rejected = move(cr, root, gov, "archived", { status: "rejected", closed_by: by, closed_at: nowIso(), reason: reason ?? null });
   if (designWindow(root)?.cr === id) closeDesignWindow(root);
   return rejected;
@@ -672,8 +831,9 @@ export function rejectChange(root, gov, id, { by, reason }) {
 
 // ---------------------------------------------------------------------------
 // Design window: a human (`agd change design <CR>`) lets any agent edit the baseline for one proposed CR.
-// The state lives under .engineering/ (human-only for agents); the guard plugin records each normative
-// file edited inside the window, and approval accepts exactly those files.
+// The state lives under .engineering/ (human-only for agents): a snapshot of the normative files when the
+// window opened and the files the guard plugin saw an agent edit. Approval accepts every normative file
+// that changed since the snapshot and names the ones the guard did not record.
 // ---------------------------------------------------------------------------
 
 export function designWindow(root) {
@@ -681,7 +841,10 @@ export function designWindow(root) {
   if (!existsSync(file)) return null;
   try {
     const w = readJsonc(file);
-    return w?.cr ? { ...w, files: [w.files ?? []].flat() } : null;
+    if (!w?.cr) return null;
+    // `snapshot` is absent in windows written by older versions: approval then falls back to `files`.
+    const snapshot = w.snapshot && typeof w.snapshot === "object" ? w.snapshot : null;
+    return { ...w, files: [w.files ?? []].flat(), snapshot };
   } catch {
     return null;
   }
@@ -695,7 +858,8 @@ export function openDesignWindow(root, gov, id, { by }) {
   if (current) {
     throw new AgdError(`A design window is already open for ${current.cr}. Approve, reject or close it first (agd change design --close).`, { code: "DESIGN_WINDOW_OPEN" });
   }
-  const value = { cr: id, title: cr.meta.title ?? null, opened_at: nowIso(), opened_by: by ?? null, files: [] };
+  const snapshot = Object.fromEntries(normativeFiles(root, gov).map((f) => [f, currentSha(root, f)]));
+  const value = { cr: id, title: cr.meta.title ?? null, opened_at: nowIso(), opened_by: by ?? null, files: [], snapshot };
   writeJson(path.join(root, PATHS.designWindow), value);
   return value;
 }
@@ -744,6 +908,7 @@ export function promoteChange(root, gov, id, { by, validate, ack = false }) {
   if (cr.state !== "approved") throw new AgdError(`${id} is ${cr.state}; only approved changes can be promoted`);
   if (cr.meta.promoted_at) throw new AgdError(`${id} was already promoted at ${cr.meta.promoted_at}`);
   requireScope(gov, cr, "promote");
+  requireNoOpenQuestions(cr, "promote");
   const targets = draftTargets(cr);
   const conflicts = [];
   for (const target of targets) {
@@ -838,6 +1003,9 @@ export function closeChange(root, gov, id, { by, status = "implemented", note, m
   const pending = draftTargets(cr).length > 0 && !cr.meta.promoted_at;
   if (status === "implemented" && pending) throw new AgdError(`${id} has drafts that were never promoted. Run "agd change promote ${id}" first.`);
   const { criteria } = changeCriteria(cr);
+  if (!criteria.length && (met.length || waived.length)) {
+    throw new AgdError(`Cannot close ${id} (CR_CRITERIA_INVALID): it has no acceptance criteria, so --met/--waived state nothing. Close it without them: agd change close ${id}`, { code: "CR_CRITERIA_INVALID" });
+  }
   const stated = status === "implemented" && criteria.length ? statedCriteria(cr, criteria, met, waived) : {};
   return move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null, ...stated });
 }

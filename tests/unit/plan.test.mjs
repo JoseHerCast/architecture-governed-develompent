@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadGovernance } from "../../tools/agd/lib/config.mjs";
-import { approveChange, changeCriteria, closeChange, createChange, draftFile, findChange, parseAcceptance, promoteChange } from "../../tools/agd/lib/changes.mjs";
+import { approveChange, changeCriteria, closeChange, createChange, criteriaFromInput, draftFile, findChange, parseAcceptance, promoteChange, startChange, stopChange } from "../../tools/agd/lib/changes.mjs";
 import { WORK_ORDER_MARKER, renderPlan, workOrderBlock } from "../../tools/agd/lib/plan.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 
@@ -222,4 +222,57 @@ test("change close: --met all through the CLI; withdrawn and CRs without criteri
   approveChange(root, gov, patch.id, { by: "Owner" });
   assert.equal(closeChange(root, gov, patch.id, { by: "Owner" }).meta.status, "implemented");
   assert.match(run(root, "help"), /plan <CR>[\s\S]*--met/);
+});
+
+test("change close: --met or --waived on a CR without criteria is an error, not ignored", () => {
+  const { root, gov } = accepted();
+  const patch = createChange(root, gov, { title: "Fix defect", type: "patch", scope: ["src/triage/**"] });
+  approveChange(root, gov, patch.id, { by: "Owner" });
+  assert.throws(() => closeChange(root, gov, patch.id, { by: "Owner", met: ["all"] }), (e) => e.code === "CR_CRITERIA_INVALID" && /CR_CRITERIA_INVALID/.test(e.message) && /no acceptance criteria/.test(e.message));
+  assert.throws(() => run(root, "change", "close", patch.id, "--by", "Owner", "--waived", "AC-1"), (e) => /CR_CRITERIA_INVALID/.test(e.stderr));
+  assert.equal(findChange(root, gov, patch.id).state, "approved", "nothing moved");
+  assert.equal(closeChange(root, gov, patch.id, { by: "Owner" }).meta.status, "implemented");
+});
+
+test("change new --criteria: writes criterion lines in the documented format and numbers them", () => {
+  assert.deepEqual(criteriaFromInput(["FR-3,BR-2: A duplicate alert is never escalated.", "- AC-5 [NFR-1]: Under 200 ms.", "[FR-1]: Third."]), [
+    { id: "AC-1", ids: ["FR-3", "BR-2"], text: "A duplicate alert is never escalated." },
+    { id: "AC-5", ids: ["NFR-1"], text: "Under 200 ms." },
+    { id: "AC-6", ids: ["FR-1"], text: "Third." },
+  ]);
+  assert.deepEqual(criteriaFromInput("FR-1: one; FR-2 , BR-1: two: with a colon").map((c) => [c.id, c.ids, c.text]), [["AC-1", ["FR-1"], "one"], ["AC-2", ["FR-2", "BR-1"], "two: with a colon"]]);
+  for (const bad of ["no ids here", "fast: not an ID", "FR-1:", "AC-1 [FR-1]: a; AC-1 [FR-2]: twice"]) {
+    assert.throws(() => criteriaFromInput(bad), (e) => e.code === "CR_ACCEPTANCE_MALFORMED" && /--criteria/.test(e.message), bad);
+  }
+
+  const { root, gov } = accepted();
+  const out = run(root, "change", "new", "Enrich alerts", "--scope", "src/**", "--introduces", "FR-2", "--criteria", "FR-1,BR-1: Enriched alerts show their source.", "--criteria", "NFR-1: Under 200 ms.; FR-1: Third.");
+  const cr = findChange(root, gov, /CR-\d{4}/.exec(out)[0]);
+  assert.equal(cr.id, "CR-0002");
+  const text = readFileSync(cr.file, "utf8");
+  assert.ok(text.includes("- AC-1 [FR-1, BR-1]: Enriched alerts show their source.\n- AC-2 [NFR-1]: Under 200 ms.\n- AC-3 [FR-1]: Third.\n"), text);
+  assert.deepEqual(changeCriteria(cr).problems, []);
+  assert.deepEqual(changeCriteria(cr).criteria.map((c) => c.id), ["AC-1", "AC-2", "AC-3"]);
+  assert.throws(() => run(root, "change", "new", "Bad", "--criteria", "just prose"), (e) => /CR_ACCEPTANCE_MALFORMED/.test(e.stderr));
+  assert.throws(() => findChange(root, gov, "CR-0003"), { code: "CR_NOT_FOUND" }, "a refused creation leaves no change request behind");
+  assert.match(run(root, "help"), /--criteria/);
+});
+
+test("work-order block: with several approved CRs the started change gets its full plan", () => {
+  const { root, gov, base } = accepted();
+  const cr = enrichment(root, gov);
+  approveChange(root, gov, cr.id, { by: "Owner" });
+  assert.equal(workOrderBlock(root, gov).mode, "pointer");
+  startChange(root, gov, cr.id, { by: "Owner" });
+  const started = workOrderBlock(root, gov);
+  assert.equal(started.mode, "plan");
+  assert.equal(started.cr, cr.id);
+  assert.ok(started.text.includes(renderPlan(root, gov, cr.id)));
+  assert.ok(!started.text.includes(`Work order ${base.id}`));
+  stopChange(root);
+  assert.equal(workOrderBlock(root, gov).mode, "pointer");
+  // A started change that is no longer approved is not the one to build: the remaining approved one is.
+  startChange(root, gov, cr.id, { by: "Owner" });
+  closeChange(root, gov, cr.id, { by: "Owner", met: ["all"] });
+  assert.equal(workOrderBlock(root, gov).cr, base.id);
 });

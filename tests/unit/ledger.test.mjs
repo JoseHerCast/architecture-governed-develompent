@@ -1,12 +1,12 @@
 // ID registry (ledger) in baseline.json and the approval integrity checks that rely on it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { PATHS, loadBaseline, loadGovernance } from "../../tools/agd/lib/config.mjs";
-import { approveChange, closeChange, createChange as createBare, draftFile, findChange, promoteChange, rejectChange } from "../../tools/agd/lib/changes.mjs";
+import { approveChange, changeDigest, closeChange, createChange as createBare, draftFile, findChange, promoteChange, rejectChange, renderDigest } from "../../tools/agd/lib/changes.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 import { verifyDiff, verifyProject } from "../../tools/agd/lib/verify.mjs";
 
@@ -348,4 +348,106 @@ test("CLI: change digest lists what an approval would accept without approving; 
   const ok = run("change", "approve", cr.id, "--by", "Owner", "--ack");
   assert.match(ok, /rewritten: FR-1[\s\S]*approved by Owner/);
   assert.equal(loadBaseline(root).version, "1.1.0");
+});
+
+test("patch CR on a branch that already carries an approved design change does not re-accept its files", () => {
+  const { root, gov } = accepted();
+  git(root, "checkout", "-q", "-b", "cr/enrich");
+  const feature = createChange(root, gov, { title: "Enrich", type: "feature", scope: ["src/**"], introduces: ["FR-2"] });
+  writePrd(root, `${prd(root)}\n#### FR-2: Enrich alerts\n\nWith threat intel.\n`);
+  approveChange(root, gov, feature.id, { by: "Owner" });
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "design: enrich");
+  const before = baselineText(root);
+  const patch = createChange(root, gov, { title: "Fix triage defect", type: "patch", scope: ["src/triage/**"] });
+  assert.match(renderDigest(changeDigest(root, gov, patch.id)), /Normative files accepted \(0\)/);
+  const approved = approveChange(root, gov, patch.id, { by: "Owner" });
+  assert.deepEqual([approved.meta.accepted_files ?? []].flat(), [], "the files of the earlier approval are already accepted");
+  assert.equal(approved.meta.baseline_after, "1.1.0");
+  assert.equal(baselineText(root), before, "no version bump");
+
+  // A later edit to an accepted file still differs from its fingerprint and is taken.
+  const next = createChange(root, gov, { title: "More", type: "feature", scope: ["src/**"], introduces: ["FR-3"] });
+  writePrd(root, `${prd(root)}\n#### FR-3: More\n\nMore.\n`);
+  assert.deepEqual([approveChange(root, gov, next.id, { by: "Owner" }).meta.accepted_files].flat(), [PRD]);
+});
+
+test("open questions block approval and promotion until the list is empty", () => {
+  const { root, gov } = accepted();
+  const cr = createChange(root, gov, { title: "Enrich", type: "feature", scope: ["src/**"], introduces: ["FR-2"] });
+  const text = readFileSync(cr.file, "utf8");
+  assert.match(text, /^open_questions: \[\]\s+# .+$/m, "the template carries an empty list and a one-line comment");
+  assert.deepEqual(findChange(root, gov, cr.id).meta.open_questions, []);
+  writePrd(root, `${prd(root)}\n#### FR-2: Enrich alerts\n\nWith threat intel.\n`);
+  writeFileSync(cr.file, text.replace(/^open_questions:.*$/m, 'open_questions:\n  - "Which feed is the source of truth?"\n  - "Is 200 ms a hard limit?"'));
+  const before = baselineText(root);
+  assert.throws(() => approveChange(root, gov, cr.id, { by: "Owner" }), (e) => e.code === "CR_OPEN_QUESTIONS" && /CR_OPEN_QUESTIONS/.test(e.message) && /Which feed/.test(e.message) && /200 ms/.test(e.message));
+  assert.equal(baselineText(root), before);
+  const warning = verifyProject(root, gov).report.warnings.find((w) => w.code === "CR_OPEN_QUESTIONS");
+  assert.match(warning.message, new RegExp(`${cr.id}.*2 open question`));
+  writeFileSync(cr.file, text);
+  assert.ok(!verifyProject(root, gov).report.warnings.some((w) => w.code === "CR_OPEN_QUESTIONS"));
+  assert.equal(approveChange(root, gov, cr.id, { by: "Owner" }).state, "approved");
+
+  const drafted = createChange(root, gov, { title: "Drafted", type: "feature", scope: ["src/**"], introduces: ["FR-3"], ac: "FR-3" });
+  const { draft } = draftFile(root, gov, drafted.id, PRD);
+  appendFileSync(path.join(root, draft), "\n#### FR-3: Drafted thing\n");
+  const approved = approveChange(root, gov, drafted.id, { by: "Owner" });
+  writeFileSync(approved.file, readFileSync(approved.file, "utf8").replace(/^open_questions:.*$/m, 'open_questions: ["Raised after approval?"]'));
+  assert.throws(() => promoteChange(root, gov, drafted.id, { by: "Owner" }), { code: "CR_OPEN_QUESTIONS" });
+});
+
+test("verify warns about proposed CRs that cannot be approved yet: malformed or missing criteria, missing scope", () => {
+  const { root, gov } = accepted();
+  const codes = (id) => verifyProject(root, gov).report.warnings.filter((w) => w.message.includes(id)).map((w) => w.code).sort();
+  const bare = createBare(root, gov, { title: "Bare feature", type: "feature" });
+  assert.deepEqual(codes(bare.id), ["CR_ACCEPTANCE_MISSING", "CR_SCOPE_MISSING"]);
+  const patch = createBare(root, gov, { title: "Bare patch", type: "patch", scope: ["src/**"] });
+  assert.deepEqual(codes(patch.id), [], "a patch needs no criteria");
+  const ok = createChange(root, gov, { title: "Complete", type: "feature", scope: ["src/**"] });
+  assert.deepEqual(codes(ok.id), []);
+  writeFileSync(ok.file, readFileSync(ok.file, "utf8").replace("## 7. Verification plan", "- The alert is enriched\n\n## 7. Verification plan"));
+  assert.deepEqual(codes(ok.id), ["CR_ACCEPTANCE_MALFORMED"]);
+  assert.match(verifyProject(root, gov).report.warnings.find((w) => w.code === "CR_ACCEPTANCE_MALFORMED").message, /line \d+/);
+  assert.deepEqual(verifyProject(root, gov).report.errors, [], "warnings only: the change request is still being written");
+  const lenient = { ...gov, change_control: { ...gov.change_control, require_acceptance: false, require_scope: false } };
+  assert.ok(!verifyProject(root, lenient).report.warnings.some((w) => /^CR_(ACCEPTANCE|SCOPE)_/.test(w.code)));
+});
+
+test("digest shows the review verdict, marks it stale, and changes required needs --ack", () => {
+  const { root, gov } = accepted();
+  const cr = createChange(root, gov, { title: "Enrich", type: "feature", scope: ["src/**"], introduces: ["FR-2"] });
+  writePrd(root, `${prd(root)}\n#### FR-2: Enrich alerts\n\nWith threat intel.\n`);
+  const review = path.join(cr.dir, "review.md");
+  const digest = () => changeDigest(root, gov, cr.id);
+  assert.equal(digest().review, null);
+  assert.doesNotMatch(renderDigest(digest()), /review: /, "no review file, no review line");
+  const { stamp } = digest();
+  assert.match(stamp, /^[0-9a-f]{12}$/);
+  assert.ok(renderDigest(digest()).includes(`Reviewed: ${stamp}`), "the digest prints the line a reviewer copies");
+
+  writeFileSync(review, "# Review\n\nLooks fine.\n");
+  assert.match(renderDigest(digest()), /review: unreadable verdict/);
+  assert.deepEqual(digest().attention, [], "an unreadable verdict does not block");
+
+  writeFileSync(review, `# Review\n\nReviewed: ${stamp}\nVerdict: ready for human approval\n`);
+  assert.match(renderDigest(digest()), /review: ready for human approval \(/);
+  assert.doesNotMatch(renderDigest(digest()), /stale/);
+  assert.deepEqual(digest().attention, []);
+  writePrd(root, `${prd(root)}\nMore detail added after the review.\n`);
+  assert.match(renderDigest(digest()), /review: ready for human approval, stale \(/);
+
+  // Without a stamp the file times decide: a review older than an accepted file is stale.
+  writeFileSync(review, "# Review\n\nVerdict: ready for human approval\n");
+  utimesSync(review, new Date("2020-01-01"), new Date("2020-01-01"));
+  assert.match(renderDigest(digest()), /, stale \(/);
+  utimesSync(review, new Date("2099-01-01"), new Date("2099-01-01"));
+  assert.doesNotMatch(renderDigest(digest()), /stale/);
+
+  writeFileSync(review, "# Review\n\n- blocker: FR-2 is not testable.\n\nVerdict: changes required\n");
+  assert.match(renderDigest(digest()), /review: changes required/);
+  assert.equal(digest().attention.length, 1);
+  assert.throws(() => approveChange(root, gov, cr.id, { by: "Owner" }), needsAck(/changes required/));
+  assert.equal(approveChange(root, gov, cr.id, { by: "Owner", ack: true }).state, "approved");
+  assert.match(readFileSync(path.resolve("harness/opencode/agents/agd-reviewer.md"), "utf8"), /Verdict: changes required/);
 });

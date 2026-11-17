@@ -20,7 +20,12 @@ Review the CR named by the user (`changes/proposed/CR-XXXX-*/`):
 2. Check: business-rule consistency, superseded items handled, ADR consequences, contract
    compatibility (breaking?), NFR impact with numbers, testability of acceptance criteria,
    security/privacy, migration and rollback, missing alternatives.
-3. Run `node .engineering/agd/agd.mjs verify`.
+3. Run `node .engineering/agd/agd.mjs verify` and `node .engineering/agd/agd.mjs change digest CR-XXXX`.
 4. Write findings to `changes/proposed/CR-XXXX-*/review.md` with severity
-   (blocker / major / minor), evidence and a concrete fix for each. End with a verdict:
-   `ready for human approval` or `changes required`. You never approve.
+   (blocker / major / minor), evidence and a concrete fix for each.
+5. End the file with these two lines, each alone on its line, exactly in this form (agd reads them and
+   shows them to the human in the approval digest):
+   - `Reviewed: <stamp>`, copying the 12-character stamp the digest printed under "Review" (it ties your
+     review to the files you read; omit the line if the digest printed no stamp).
+   - `Verdict: ready for human approval` or `Verdict: changes required`.
+   `Verdict: changes required` makes the approval ask the human for an explicit `--ack`. You never approve.

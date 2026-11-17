@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
 import { buildIndex, isActive } from "./docs.mjs";
-import { CHANGE_TYPES, acceptedFingerprints, changeScope, listChanges } from "./changes.mjs";
+import { CHANGE_TYPES, CRITERION_FORMAT, acceptedFingerprints, changeCriteria, changeScope, listChanges, openQuestions } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
@@ -31,6 +31,22 @@ class Report {
   get ok() {
     return this.errors.length === 0;
   }
+}
+
+/** What still keeps a proposed change request from being approved: shown early, as warnings, to whoever is writing it. */
+function checkProposed(r, gov, cr) {
+  const where = `${cr.relDir}/change.md`;
+  const designed = cr.meta.type !== "patch";
+  if (gov.change_control?.require_acceptance !== false) {
+    const { criteria, problems } = changeCriteria(cr);
+    if (problems.length) r.warn("CR_ACCEPTANCE_MALFORMED", `${cr.id}: malformed acceptance criteria in ${where} (${problems.join("; ")})`);
+    else if (!criteria.length && designed) r.warn("CR_ACCEPTANCE_MISSING", `${cr.id} has no acceptance criteria and cannot be approved yet; add lines like ${CRITERION_FORMAT} to ${where}`);
+  }
+  if (gov.change_control?.require_scope !== false && designed && !changeScope(cr.meta).length) {
+    r.warn("CR_SCOPE_MISSING", `${cr.id} lists no "scope" in the front matter of ${where} and cannot be approved yet`);
+  }
+  const questions = openQuestions(cr.meta);
+  if (questions.length) r.warn("CR_OPEN_QUESTIONS", `${cr.id} has ${questions.length} open question(s) the human must answer before approval: ${questions.join(" | ")}`);
 }
 
 /** Structural verification of the working tree. */
@@ -148,6 +164,7 @@ export function verifyProject(root, gov, { strict = false } = {}) {
     }
     if (!CHANGE_TYPES.includes(cr.meta.type)) r.error("CR_TYPE", `${where}: type must be one of ${CHANGE_TYPES.join(", ")}`);
     if (cr.state === "approved" && !cr.meta.approved_by) r.error("CR_UNSIGNED", `${where}: approved without approved_by`);
+    if (cr.state === "proposed") checkProposed(r, gov, cr);
     for (const id of [cr.meta.affects ?? []].flat()) {
       if (!items.has(id)) r.warn("CR_UNKNOWN_AFFECTS", `${cr.id} affects ${id}, which is not in the baseline (list new items under "introduces")`);
     }

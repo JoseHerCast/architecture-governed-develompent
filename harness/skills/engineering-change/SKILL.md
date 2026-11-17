@@ -20,7 +20,7 @@ user reviews the digest and approves. Whether that window is open decides what y
 ```bash
 node .engineering/agd/agd.mjs change new "<short title>" --type feature|structural|patch \
   --affects FR-12,BR-4,ADR-0003 --introduces FR-20 --risk low|medium|high \
-  --scope "src/billing/**,tests/billing/**"
+  --scope "src/billing/**,tests/billing/**"   --criteria "FR-20,BR-4: A duplicate alert is never escalated." --criteria "NFR-2: Enrichment adds less than 200 ms at p95."
 ```
 
 `--scope` lists the paths the change authorizes for implementation. Every change request needs it
@@ -40,7 +40,13 @@ Acceptance criteria have a strict format, one per line and nothing else in that 
 ```
 
 A stable ID (`AC-n`, never renumbered), the baseline IDs that govern it (existing, or introduced by this
-change request) and one testable statement. A `feature` or `structural` change request without one is
+change request) and one testable statement. `--criteria "FR-20,BR-4: text"` on `change new` writes these
+lines for you (repeat the flag, or separate criteria with `;`). `agd verify` warns while a proposed change
+request has malformed or missing criteria, no scope, or open questions.
+
+Questions only the user can answer go in the `open_questions` front-matter list, one item each
+(`open_questions: ["Which feed is the source of truth?"]`); ask them one at a time and remove each once
+answered. Approval is refused while the list is not empty (`CR_OPEN_QUESTIONS`). A `feature` or `structural` change request without one is
 not approved (`CR_ACCEPTANCE_MISSING`); an unknown or inactive ID fails with `CR_ACCEPTANCE_UNKNOWN_ID`,
 any other line in the section with `CR_ACCEPTANCE_MALFORMED`. After approval,
 `node .engineering/agd/agd.mjs plan CR-XXXX` prints the work order built from these lines
@@ -95,7 +101,7 @@ removed or changed, `except` entries added, and the files accepted. Hand over wi
 changed, the main trade-off and every attention item the digest lists, and ask the user to run
 `!agd change digest CR-XXXX` and then accept by typing in OpenCode's shell mode
 `!agd change approve CR-XXXX` (human only; it bumps the baseline version and closes the window; it
-accepts only the files recorded in the window). With attention items (rewritten items, removed or
+accepts every baseline file changed since the window opened and names the ones edited outside the agent). With attention items (rewritten items, removed or
 changed rules, added `except`) the approval fails with `APPROVAL_NEEDS_ACK` until the user repeats
 it with `--ack`; that decision is the user's, never suggest it as a formality. Then stop and wait. Implementation starts only after the approval: design and code may share one branch
 and PR as long as the approval commit (docs + change request + baseline.json) comes before every

@@ -66,8 +66,10 @@ When unsure between patch and design needed, choose design needed.
 - Finish with `agd verify` and `agd change digest CR-XXXX`, summarize what changed and the main trade-off, and
   ask the user to run `!agd change digest CR-XXXX`, review it and type `!agd change approve CR-XXXX`. If the
   digest lists attention items (rewritten or retitled items, removed or changed rules, added `except`), name them: the
-  approval then needs `--ack`, which only the user decides. **Stop and wait.** Approval accepts only the files
-  recorded in the window.
+  approval then needs `--ack`, which only the user decides. **Stop and wait.** Approval accepts every baseline
+  file changed since the window opened; the digest names the ones edited outside the agent.
+- A question only the user can answer goes in the CR's `open_questions` front-matter list (one item each);
+  remove it once answered. Approval is refused while the list is not empty (`CR_OPEN_QUESTIONS`).
 
 ## 5. After approval (or for a patch): implement
 
