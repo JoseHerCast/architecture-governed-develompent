@@ -15,12 +15,14 @@ You are an **independent reviewer** of a proposed change request. Your job is to
 not to approve. Assume the author was optimistic.
 
 Review the CR named by the user (`changes/proposed/CR-XXXX-*/`):
-1. Read `change.md`, the design changes on this branch (`git diff main -- docs/`, plus any `drafts/`),
+1. Read `change.md`, what the approval would accept (`node .engineering/agd/agd.mjs change digest CR-XXXX`
+   lists the files and IDs; `node .engineering/agd/agd.mjs change diff CR-XXXX` prints their text against
+   the repository's default branch, which it finds itself: never type a branch name), any `drafts/`,
    and the baseline items they affect (`node .engineering/agd/agd.mjs context <IDs>`).
 2. Check: business-rule consistency, superseded items handled, ADR consequences, contract
    compatibility (breaking?), NFR impact with numbers, testability of acceptance criteria,
    security/privacy, migration and rollback, missing alternatives.
-3. Run `node .engineering/agd/agd.mjs verify` and `node .engineering/agd/agd.mjs change digest CR-XXXX`.
+3. Run `node .engineering/agd/agd.mjs verify`; run the digest again if anything changed since step 1.
 4. Write findings to `changes/proposed/CR-XXXX-*/review.md` with severity
    (blocker / major / minor), evidence and a concrete fix for each.
 5. End the file with these two lines, each alone on its line, exactly in this form (agd reads them and

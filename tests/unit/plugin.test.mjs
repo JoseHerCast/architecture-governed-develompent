@@ -583,3 +583,16 @@ test("shell snapshot: protected content that Git has committed at HEAD is kept (
   assert.equal(events().length, before + 1);
   assert.equal(events().at(-1).kept_committed, true);
 });
+
+test("AGD_GUARD_QUIET=1: the guard writes no audit log lines; enforcement stays on", async () => {
+  process.env.AGD_GUARD_QUIET = "1";
+  try {
+    const { agents, fire, log } = await setup("correct");
+    assert.deepEqual(agents.get("gentle-ai-worker").model, { id: "glm-5.3-flash", providerID: "opencode-go" }, "models are still assigned");
+    assert.equal((await ask(fire, "edit", ["docs/design/prd/prd.md"])).effect, "deny", "edits are still governed");
+    assert.deepEqual(log(".engineering/local/routing.jsonl"), [], "no policy.applied line");
+    assert.deepEqual(log(".engineering/local/governance.jsonl"), []);
+  } finally {
+    delete process.env.AGD_GUARD_QUIET;
+  }
+});

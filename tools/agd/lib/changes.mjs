@@ -6,6 +6,7 @@
 //   proposed/CR-0007-slug/drafts.lock.json    baseline is not edited in a design window (never both)
 //   approved/...                           <- human-only (moved by `agd change approve`)
 //   archived/...                           <- implemented / rejected / withdrawn
+import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CHANGE_STATES, PATHS, loadBaseline, loadGovernance } from "./config.mjs";
@@ -18,6 +19,7 @@ import { git } from "./git.mjs";
 import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, parseJsonc, readJsonc, sha256, slugify, today, toPosix, writeJson } from "./util.mjs";
 
 export const CHANGE_TYPES = ["patch", "feature", "structural"];
+export const CHANGE_RISKS = ["low", "medium", "high"];
 const CR_DIR = /^(CR-\d{4})(?:-.*)?$/;
 
 function changesRoot(root, gov) {
@@ -266,6 +268,7 @@ function requireNoOpenQuestions(cr, action) {
 export function createChange(root, gov, { title, type = "feature", affects = [], introduces = [], scope = [], acceptance = [], risk = "medium", author = "agent" }) {
   if (!title) throw new AgdError("A change request needs a title");
   if (!CHANGE_TYPES.includes(type)) throw new AgdError(`Unknown change type "${type}" (use ${CHANGE_TYPES.join(", ")})`);
+  if (!CHANGE_RISKS.includes(risk)) throw new AgdError(`Unknown risk "${risk}" (use ${CHANGE_RISKS.join(", ")})`);
   const id = nextChangeId(root, gov);
   const baseline = loadBaseline(root);
   const dir = path.join(changesRoot(root, gov), "proposed", `${id}-${slugify(title)}`);
@@ -427,6 +430,20 @@ function normativeFiles(root, gov) {
 }
 
 /**
+ * The default branch the current branch left, whatever its name (`main` or `master`, the remote copy first),
+ * as `{ ref, mergeBase }`. Null on the default branch itself, or without Git.
+ */
+export function defaultBase(root) {
+  const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"], { allowFail: true });
+  for (const ref of ["origin/main", "origin/master", "main", "master"]) {
+    if (ref.endsWith(branch ?? "\0")) continue;
+    const mergeBase = git(root, ["merge-base", ref, "HEAD"], { allowFail: true });
+    if (mergeBase) return { ref, mergeBase };
+  }
+  return null;
+}
+
+/**
  * Normative files that differ from the accepted baseline. A file an acceptance already fingerprinted counts
  * only when it differs from that fingerprint, so a later approval on the same branch never takes it again.
  * A file no acceptance fingerprinted (new, or accepted by an older agd) counts when Git reports it changed:
@@ -442,14 +459,10 @@ export function changedNormativeFiles(root, gov) {
   const prefixes = (gov.normative_paths ?? []).map((g) => literalPrefix(g).replace(/\/$/, "")).filter(Boolean);
   const status = git(root, ["status", "--porcelain", "--untracked-files=all", "--", ...prefixes], { allowFail: true }) ?? "";
   for (const line of status.split("\n").filter(Boolean)) files.add(line.slice(3).split(" -> ").pop());
-  const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"], { allowFail: true });
-  for (const base of ["origin/main", "origin/master", "main", "master"]) {
-    if (base.endsWith(branch ?? "\0")) continue;
-    const mb = git(root, ["merge-base", base, "HEAD"], { allowFail: true });
-    if (!mb) continue;
-    const diff = git(root, ["diff", "--name-only", mb, "HEAD", "--", ...prefixes], { allowFail: true }) ?? "";
+  const from = defaultBase(root);
+  if (from) {
+    const diff = git(root, ["diff", "--name-only", from.mergeBase, "HEAD", "--", ...prefixes], { allowFail: true }) ?? "";
     for (const f of diff.split("\n").filter(Boolean)) files.add(f);
-    break;
   }
   return [...files].filter((f) => matchAny(f, gov.normative_paths) && !asAccepted(f)).sort();
 }
@@ -719,6 +732,34 @@ export function changeDigest(root, gov, id) {
   if (targets.length) return planAcceptance(root, gov, cr, targets, draftOverlay(cr)).digest;
   const { files, outside } = directFiles(root, gov, id, designWindow(root));
   return planAcceptance(root, gov, cr, files, undefined, outside).digest;
+}
+
+/** `git diff` output; a diff that finds differences exits 1, which is not a failure here. */
+const gitDiff = (root, args) => spawnSync("git", ["diff", ...args], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "";
+
+/**
+ * The text of what accepting a change request would accept (read-only; agents may run it): a diff of the
+ * files its digest lists. Direct edits are compared with the point where this branch left the default
+ * branch (see `defaultBase`), or with HEAD on the default branch itself; files Git does not track yet are
+ * shown whole. Drafts are compared with the baseline files they would replace.
+ * Returns `{ cr, files, base, text }`; `base` is null when there is no commit to compare with.
+ */
+export function changeDiff(root, gov, id) {
+  const { files } = changeDigest(root, gov, id);
+  const cr = findChange(root, gov, id);
+  if (draftTargets(cr).length) {
+    const overlay = draftOverlay(cr);
+    const text = files.map((f) => gitDiff(root, ["--no-index", "--", existsSync(path.join(root, f)) ? f : "/dev/null", toPosix(path.relative(root, overlay.get(f)))])).join("");
+    return { cr: cr.id, files, base: "the baseline files its drafts replace", text };
+  }
+  if (!git(root, ["rev-parse", "--verify", "-q", "HEAD"], { allowFail: true })) return { cr: cr.id, files, base: null, text: "" };
+  const from = defaultBase(root);
+  const base = from ? `${from.ref} (merge base ${from.mergeBase.slice(0, 12)})` : "HEAD (this is the default branch: uncommitted changes only)";
+  const untracked = files.length ? (git(root, ["ls-files", "--others", "--exclude-standard", "--", ...files], { allowFail: true }) ?? "").split("\n").filter(Boolean) : [];
+  const tracked = files.filter((f) => !untracked.includes(f));
+  let text = tracked.length ? gitDiff(root, [from?.mergeBase ?? "HEAD", "--", ...tracked]) : "";
+  for (const f of untracked) text += gitDiff(root, ["--no-index", "--", "/dev/null", f]);
+  return { cr: cr.id, files, base, text };
 }
 
 /** Normative files whose content differs from the snapshot taken when the window opened (edited, created or deleted since). */

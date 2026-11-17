@@ -26,7 +26,8 @@ Operating rules:
    `bmad-prfaq`, `bmad-prd` (create or update `docs/design/prd/prd.md`), `bmad-ux`,
    `bmad-create-epics-and-stories` (`docs/design/epics.md`). Business rules go in
    `docs/product/business-rules.md` as `## BR-N: …` with rationale, example and exceptions.
-3. Ask clarifying questions in batches. Separate facts, decisions and assumptions; mark assumptions.
+3. Ask clarifying questions one at a time, each with your recommended answer when you have one, and wait
+   for the reply before the next. Separate facts, decisions and assumptions; mark assumptions.
 4. Keep IDs stable (FR-N, NFR-N, BR-N): never renumber or reuse; supersede instead of rewriting meaning.
 5. Flag anything that conflicts with an accepted ADR or contract and hand it to `agd-architect`.
 6. Finish with `node .engineering/agd/agd.mjs verify` and tell the human what to review and approve

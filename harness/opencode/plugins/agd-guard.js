@@ -71,7 +71,11 @@ export default {
     const readGov = cachedReader(() => loadGovernance(root));
     const readModels = cachedReader(() => loadModels(root));
 
+    // AGD_GUARD_QUIET=1 is set by agd for the OpenCode it spawns to read state ("agd models check|show",
+    // "agd doctor --deep"): those reads must not append to the audit logs. Only logging is skipped;
+    // every decision below is taken exactly as without it.
     const log = (file, entry) => {
+      if (process.env.AGD_GUARD_QUIET === "1") return;
       try {
         mkdirSync(path.join(root, PATHS.local), { recursive: true });
         appendFileSync(path.join(root, file), JSON.stringify({ ts: nowIso(), ...entry }) + "\n");

@@ -97,3 +97,24 @@ test("project registry", () => {
   assert.deepEqual(liveProjects(), [path.resolve(root)]);
   delete process.env.AGD_HOME;
 });
+
+test("BMAD workflows are told where agd expects each document, which IDs it registers and how a workflow ends", () => {
+  const { root, gov } = project();
+  writeBmadOverrides(root, gov);
+  for (const skill of ["bmad-prd", "bmad-architecture", "bmad-create-epics-and-stories"]) {
+    const text = readFileSync(path.join(root, `_bmad/custom/${skill}.toml`), "utf8");
+    const facts = /persistent_facts = \[\n([\s\S]*?)\n\]/.exec(text)[1].split("\n").map((l) => JSON.parse(l.trim().replace(/,$/, "")));
+    const all = facts.join("\n");
+    for (const location of ["docs/design/brief/", "docs/design/prd/prd.md", "docs/design/ux/", "docs/design/architecture/", "docs/design/epics.md", "docs/product/business-rules.md"]) {
+      assert.ok(all.includes(location), `${skill}: names ${location}`);
+    }
+    for (const kind of ["FR-N", "BR-N", "NFR-N", "CT-N", "UJ-N", "AD-N", "ADR-NNNN"]) assert.ok(all.includes(kind), `${skill}: registers ${kind}`);
+    assert.match(all, /FR-1, not FR-001/);
+    assert.match(all, /`Story N\.M`[^\n]*FR/, "stories keep their numbering and cite FR IDs");
+    assert.match(all, /agd\.mjs verify/);
+    assert.match(all, /!agd change digest CR-XXXX/);
+    assert.match(all, /!agd change approve CR-XXXX/);
+    assert.match(all, /never[^\n]*"ready for development"/i);
+    assert.match(all, /bmad-help/);
+  }
+});

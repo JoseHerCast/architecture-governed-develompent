@@ -10,6 +10,7 @@ import { buildIndex } from "./lib/docs.mjs";
 import {
   activeChange,
   approveChange,
+  changeDiff,
   changeDigest,
   closeChange,
   closeDesignWindow,
@@ -39,9 +40,9 @@ import { availableModels, checkModels, effectiveModelRows, readRoutingLog, rende
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
 import { limitRows, limitsFile, readLimits, renderLimits } from "./lib/limits.mjs";
 import { FAMILY_LABELS, activeProfileName, checkProfiles, fallbackSettings, hasProfiles, primaryFamily, seedProfiles } from "./lib/profiles.mjs";
-import { configureProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
+import { configureProject, doctorProject, harnessRoot, initProject, upgradeProject } from "./lib/scaffold.mjs";
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
-import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
+import { doctorStack, executeInstall, installExtras, loadStack, opencodeConfigDir, opencodeDebugAgents, planInstall, refreshSkillRegistry, which } from "./lib/stack.mjs";
 import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
 import { AGD_VERSION, AgdError, findProjectRoot, nowIso, readJsonc, requireProjectRoot, spawnPortable, writeJson } from "./lib/util.mjs";
 import { promoteWarnings, runVerification, verifyDiff, verifyProject } from "./lib/verify.mjs";
@@ -81,6 +82,7 @@ export function parseArgs(argv) {
       if (key in flags && !BOOLEAN_FLAGS.has(key)) flags[key] = [flags[key]].flat().concat(value);
       else flags[key] = value;
     } else if (a === "-h") flags.help = true;
+    else if (a === "-C" && i + 1 < argv.length) flags.cwd = argv[++i]; // alias of --cwd <dir>
     else positionals.push(a);
   }
   return { positionals, flags };
@@ -90,40 +92,68 @@ export function parseArgs(argv) {
 const stated = (v) => (v === true ? [] : list(v));
 const list = (v) => [v ?? []].flat().flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
 
-const HELP = `agd ${AGD_VERSION} — Architecture-Governed Development
+export const HELP = `agd ${AGD_VERSION} — Architecture-Governed Development
+
+Global options:
+  --cwd <dir>, -C <dir>                  The project to act on instead of the current directory (project
+                                         commands and doctor)
+  --help, -h                             This text (also: agd help)
+  --json                                 Machine-readable output, on the commands that list it
 
 Machine setup (run from the harness clone):
-  install [--dry-run] [--components a,b] [--setup-gentle-ai] [--method auto|release|go]
-  doctor  [--deep]                       Versions vs stack.lock.json, SDK, PATH, project config
-  init    <dir> [--name N] [--owner @u]  Add governance to a project (never overwrites your files)
+  install [--dry-run] [--components a,b] [--setup-gentle-ai] [--method auto|release|go] [--bin-dir <dir>] [--force]
+                                         Install the pinned stack; write the agd launcher into the bin
+                                         directory; add the agd-models TUI plugin to OpenCode's global cli.json
+                                         (tui.json when only that exists; a file with comments is first copied
+                                         to <file>.bak-<timestamp>). --dry-run lists every step and every file
+                                         with its path and changes nothing. --force continues past problems
+  doctor  [--deep]                       Versions vs stack.lock.json, SDK, PATH; in a project: managed files,
+                                         guard plugin and generated OpenCode config unchanged, uv when BMAD is
+                                         installed. --deep also asks OpenCode which policy agents it loads
+  init    <dir> [--name N] [--owner @u] [--no-bmad] [--no-skill-registry] [--force] [--in-harness]
+                                         Add governance to a project (never overwrites your files) and add it
+                                         to the machine registry. Installs BMAD unless --no-bmad, then runs
+                                         "gentle-ai skill-registry refresh" unless --no-skill-registry.
+                                         --force replaces managed files you modified; --in-harness allows a
+                                         directory inside the harness clone
   upgrade [dir] [--force]                Refresh managed files (skips files you modified)
-  update  --check                        Show newer versions of OpenCode, Gentle AI, Engram, BMAD, Langfuse plugin
-  update  [components] [--to X.Y.Z] [--allow-major] [--all-projects | --projects a,b] [--self]
-                                         Pin new versions (with checksums), install them, gentle-ai sync,
-                                         refresh projects. --rollback restores the previous lock.
+  update  --check | --dry-run [components]   Show newer versions of OpenCode, Gentle AI, Engram, BMAD and the
+                                         Langfuse plugin; changes nothing (--check is an alias of --dry-run)
+  update  [components] [--to X.Y.Z] [--allow-major] [--all-projects | --projects a,b] [--self] [--force]
+          [--no-install] [--no-sync]     Pin new versions (with checksums), install them, gentle-ai sync,
+                                         refresh projects. --rollback restores the previous lock. --self pulls
+                                         the harness clone, then installs exactly its lock (--locked: install
+                                         the lock as it is, no version discovery). --no-install only pins;
+                                         --no-sync skips gentle-ai sync
   projects [add <dir>]                   Governed projects registered on this machine
 
 Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mjs ...):
-  status                                 Baseline, active change, open change requests, routing mode
+  status  [--json]                       Baseline, active change, open change requests, routing mode
   verify  [--strict] [--json]            Baseline consistency + change requests + model policy. --strict turns
                                          warnings into errors, except the codes in ci.tolerated_warnings
   verify  --diff <base> [--cr CR-0001] [--strict]   CI change-control gate for a branch/PR (strict: also the
                                          diff's warnings, with the tolerated list of the base ref)
   verify  --checks [--diff <base>]       Run ci.verification_command from the project root (with --diff: the
                                          command of the base ref); a non-zero exit is VERIFICATION_FAILED
-  (every project command accepts --cwd <dir> to name the project instead of the current directory)
-  context <IDs...> [--search q] [--paths p] [--depth 1] [--all]
+  context <IDs...> [--search q] [--paths p] [--depth 1] [--all] [--max-chars N]
+                                         Baseline items by ID, search or code path. --all includes superseded
+                                         and deprecated items; --max-chars caps the output
   preflight "<request>" [--paths p] [--ids a,b]
   plan <CR>                              Work order of an approved change request: scope, each acceptance
                                          criterion (CR-XXXX/AC-n) with its governing IDs, components and code
                                          paths, architecture rules, required checks. Deterministic, read-only
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
-  docs [--expect has_ui,has_api,…]       Documentation happy path: level, what is missing and why
-  docs new <key>                         Create a document from its template (inside a design window, or design agents)
-  configure                              Regenerate .opencode/opencode.jsonc, .claude/settings.json, AGENTS.md block
+  docs [assess] [--expect has_ui,has_api,…] [--json]
+                                         Documentation happy path: level, what is missing and why
+                                         ("docs assess" is the same command)
+  docs new <key> [--force]               Create a document from its template (inside a design window, or design
+                                         agents). --force replaces an existing one
+  configure [--force]                    Regenerate .opencode/opencode.jsonc, .claude/settings.json, AGENTS.md block
 
 Change requests:
-  change new "<title>" [--type feature|structural|patch] [--affects IDs] [--introduces IDs] [--risk]
+  change new "<title>" [--type feature|structural|patch] [--affects IDs] [--introduces IDs]
+             [--risk low|medium|high] [--author NAME]   risk defaults to medium, author to "agent"; --title
+                                         "<title>" is the same as the positional title
              [--scope "src/billing/**,tests/billing/**"]   Paths the CR authorizes for implementation
              [--criteria "FR-3,BR-2: one testable statement"]   Acceptance criterion; repeat the flag or
                                          separate several with ";". Written as "- AC-n [FR-3, BR-2]: text"
@@ -131,33 +161,62 @@ Change requests:
   change design <CR> | --close          (human only) open the design window: the agent edits docs/ for this CR
   change digest <CR>                     What approving would accept: IDs added/changed/rewritten, rule and
                                          except changes, files. Read-only; attention items need --ack
-  change approve <CR> [--by NAME] [--ack]   (human only) accept the window's edits; --ack acknowledges the
-                                         attention items of the digest (rewritten or retitled items,
-                                         removed or changed rules, added except)
+  change diff <CR>                       The text behind the digest: a diff of the normative files the approval
+                                         would accept, against the point where this branch left the default
+                                         branch (main or master, found by agd). Read-only
+  change approve <CR> [--by NAME] [--ack] [--note TEXT]   (human only) accept the window's edits; --ack
+                                         acknowledges the attention items of the digest (rewritten or retitled
+                                         items, removed or changed rules, added except). --by defaults to git
+                                         user.name; --note is recorded in the change request
   change reject  <CR> [--by NAME] [--reason TEXT]   (human only)
-  change list | show <CR> | rebase <CR>
+  change list [--state proposed|approved|archived] [--json]
+  change show <CR> [--json] | rebase <CR>
   Alternative without a design window (never mixed with one):
   change draft <CR> <normative-file>     Copy a baseline file into the CR's drafts/ for editing
   change adr <CR> "<title>" [--supersedes ADR-0002]
   change promote <CR> [--by NAME] [--ack]   (human only) drafts → baseline, version bump
   change start <CR> | stop               (human only) mark the change being implemented
-  change close <CR> [--status implemented|withdrawn] [--met all|AC-1,AC-2] [--waived AC-3]   (human only)
-                                         implemented: every acceptance criterion stated as met or waived
+  change close <CR> [--status implemented|withdrawn] [--met all|AC-1,AC-2] [--waived AC-3] [--note TEXT]
+                                         (human only) implemented: every acceptance criterion stated as met
+                                         or waived
 
 BMAD (discovery & design skills, implementation skills removed):
-  bmad install [--force] [--dry-run]     Install/update the pinned BMAD into this project
+  bmad install [--force] [--dry-run] [--no-skill-registry]
+                                         Install/update the pinned BMAD into this project, then run
+                                         "gentle-ai skill-registry refresh" unless --no-skill-registry
   bmad status | prune
   bmad import <CR> [--from _bmad-output] Freeze BMAD artifacts into a change request (inputs/bmad/)
 
 Models:
-  models check [--json]                  Are the policy's models reachable in this OpenCode?
+  models check [--json]                  Are the policy's models reachable in this OpenCode? (read-only)
   models profile [name]                  List the model profiles, or switch the active one (human)
   models profiles init                   Add profiles + fallback chains to an existing models.json (human)
-  models show                            Effective model per agent as OpenCode resolves it
+  models show [--all]                    Effective model per agent as OpenCode resolves it (read-only); --all
+                                         also lists agents outside the policy
   routing report [--since 7d] [--json]   What actually ran: compliance per agent
-  usage [--since 7d] [--by model|agent|role|day|session] [--json]
-                                         Tokens and cost per model (also in OpenCode's sidebar)
+  usage [--since 7d] [--group-by model|agent|role|day|session] [--json]
+                                         Tokens and cost per model (also in OpenCode's sidebar); on this
+                                         command --by is an alias of --group-by
   limits [--discover] [--json]           Subscription limits seen (5-hour and weekly windows per provider)
+
+Environment variables:
+  AGD_HOME            Directory of the machine registry (projects.json). Default: %APPDATA%\\agd on Windows,
+                      $XDG_CONFIG_HOME/agd or ~/.config/agd elsewhere
+  AGD_STATE_DIR       Directory of the subscription limits state (limits.json). Default: %LOCALAPPDATA%\\agd
+                      on Windows, $XDG_STATE_HOME/agd or ~/.local/state/agd elsewhere
+  AGD_BIN_DIR         Directory for installed binaries and the agd launcher (install, update, doctor); the
+                      install flag for one run is --bin-dir
+  AGD_BASE            Base ref of "verify --diff" when the flag carries no value
+  AGD_PR_TEXT         Pull request title and body: "verify --diff" looks for the change request reference there
+  AGD_BRANCH          Branch name for "verify --diff" when Git cannot tell it (detached HEAD in CI)
+  AGD_GUARD_QUIET     1 = the guard plugin appends nothing to its audit logs (.engineering/local/*.jsonl);
+                      every rule is still enforced. agd sets it on the OpenCode it spawns for "models check",
+                      "models show" and "doctor --deep", so those commands write nothing. Do not set it for
+                      a working session
+  OPENCODE_CONFIG_DIR, XDG_CONFIG_HOME   Where OpenCode's global configuration is looked for
+  Host test (npm run test:host): AGD_HOST_TEST=1 enables it (the launcher sets it), AGD_OPENCODE_BIN names
+                      the OpenCode executable, AGD_DEBUG=1 prints OpenCode's logs, AGD_KEEP=1 keeps the
+                      temporary project
 `;
 
 function out(text) {
@@ -220,12 +279,9 @@ async function main(argv) {
       for (const p of plan.problems) out(`✗ ${p}`);
       if (plan.problems.length && !flags.force) throw new AgdError("Fix the problems above (or pass --force to continue anyway).");
       executeInstall(plan, { dryRun: Boolean(flags["dry-run"]), log: out });
-      if (!flags["dry-run"] && harnessRoot()) {
-        out(`✓ agd launcher: ${writeLauncher(plan.binDir, harnessRoot())}  (use it in OpenCode's shell mode: !agd status)`);
-        if (which("opencode")) {
-          const t = registerTuiPlugin(path.join(harnessRoot(), "harness", "opencode", "tui", "agd-models"));
-          out(`✓ OpenCode TUI plugin agd-models ${t.changed ? "registered" : "already registered"} in ${t.file}  (in OpenCode: /modelos)`);
-        }
+      // The launcher and the edit of the user's global OpenCode config: named by the dry run, made by the real one.
+      if (harnessRoot()) {
+        installExtras({ binDir: plan.binDir, harness: harnessRoot(), configDir: which("opencode") ? opencodeConfigDir() : null, dryRun: Boolean(flags["dry-run"]), log: out });
       }
       if (!plan.binOnPath) {
         out(
@@ -245,7 +301,7 @@ async function main(argv) {
       const checks = doctorStack(stack);
       const root = (() => {
         try {
-          return requireProjectRoot();
+          return requireProjectRoot(flags.cwd);
         } catch {
           return null;
         }
@@ -257,6 +313,7 @@ async function main(argv) {
         for (const f of [".opencode/opencode.jsonc", ".opencode/plugins/agd-guard.js", PATHS.policy, PATHS.vendoredCli]) {
           checks.push({ status: existsSync(path.join(root, f)) ? "pass" : "fail", name: "project-file", message: f });
         }
+        checks.push(...doctorProject(root, { hasUv: () => Boolean(which("uv")) }));
         if (flags.deep) {
           try {
             const agents = opencodeDebugAgents(root);
@@ -275,8 +332,8 @@ async function main(argv) {
       return;
     }
     case "init": {
-      const target = sub ?? flags.dir;
-      if (!target) throw new AgdError("Usage: agd init <project-dir> [--name N] [--owner @user]");
+      const target = sub;
+      if (!target) throw new AgdError("Usage: agd init <project-dir> [--name N] [--owner @user] [--no-bmad] [--no-skill-registry]");
       const { root, actions } = initProject(target, { name: flags.name, owners: list(flags.owner), force: Boolean(flags.force), bmad: !flags["no-bmad"], inHarness: Boolean(flags["in-harness"]) });
       printActions(actions);
       registerProject(root);
@@ -290,8 +347,10 @@ async function main(argv) {
           out(`⚠ BMAD was not installed (${error.message.split("\n")[0]}). Retry later with: agd bmad install`);
         }
       }
-      if (which("gentle-ai")) spawnPortable("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore" });
-      out(`\n✓ ${root} is now architecture-governed (registered for "agd update --all-projects").\nNext:\n  cd ${root} && git add -A && git commit -m "Adopt architecture-governed development"\n  opencode                               # Tab → agd-architect, ask it to bootstrap the baseline`);
+      refreshSkillRegistry(root, { skip: Boolean(flags["no-skill-registry"]), log: out });
+      out(`\n✓ ${root} is now architecture-governed.`);
+      out(`  Registered in ${registryFile()} (the list "agd update --all-projects" refreshes; see "agd projects").`);
+      out(`Next:\n  cd ${root} && git add -A && git commit -m "chore: add agd governance"\n  opencode                               # the default agent is agd: ask it to bootstrap the baseline`);
       return;
     }
     case "update":
@@ -337,6 +396,23 @@ async function main(argv) {
       const active = activeChange(root);
       const models = loadModels(root);
       const changes = listChanges(root, gov);
+      if (flags.json) {
+        const w = designWindow(root);
+        return out(
+          JSON.stringify(
+            {
+              project: gov.project,
+              baseline: { version: baseline.version, status: baseline.status },
+              routing_mode: models.mode,
+              active_change: active ? { id: active.id, title: active.title ?? null } : null,
+              design_window: w ? { cr: w.cr, title: w.title ?? null, files: w.files } : null,
+              changes: changes.filter((c) => c.state !== "archived").map((c) => ({ ...changeRow(c), promoted: Boolean(c.meta.promoted_at) })),
+            },
+            null,
+            2,
+          ),
+        );
+      }
       out(`Project ${gov.project} · baseline v${baseline.version} (${baseline.status}) · routing mode: ${models.mode}`);
       out(`Active change: ${active ? `${active.id} ${active.title ?? ""}` : "none"}`);
       const window = designWindow(root);
@@ -480,8 +556,8 @@ async function main(argv) {
       return;
     }
     case "usage": {
-      const by = flags.by ?? "model";
-      if (!USAGE_GROUPS.includes(by)) throw new AgdError(`Usage: agd usage [--since 7d] [--by ${USAGE_GROUPS.join("|")}] [--json]`);
+      const by = flags["group-by"] ?? flags.by ?? "model"; // --by: the older name, kept for this command
+      if (!USAGE_GROUPS.includes(by)) throw new AgdError(`Usage: agd usage [--since 7d] [--group-by ${USAGE_GROUPS.join("|")}] [--json]`);
       const summary = summarizeUsage(readUsageLog(root, { since: flags.since }), { by });
       if (flags.json) return out(JSON.stringify(summary, null, 2));
       if (!summary.total.steps) return out(`No usage recorded yet${flags.since ? ` in the last ${flags.since}` : ""}. The OpenCode guard writes ${PATHS.usageLog} as models answer.`);
@@ -536,7 +612,7 @@ function bmadCommand(root, gov, sub, rest, flags) {
       const version = loadStack(stackFile()).components["bmad-method"].version;
       const r = installBmad(root, gov, { version, force: Boolean(flags.force), dryRun: Boolean(flags["dry-run"]), log: out });
       out(`✓ BMAD ${r.version} (${r.action})${r.removed.length ? `; removed: ${r.removed.join(", ")}` : ""}`);
-      if (!flags["dry-run"] && which("gentle-ai")) spawnPortable("gentle-ai", ["skill-registry", "refresh"], { cwd: root, stdio: "ignore" });
+      if (!flags["dry-run"]) refreshSkillRegistry(root, { skip: Boolean(flags["no-skill-registry"]), log: out });
       return;
     }
     case "prune": {
@@ -667,6 +743,9 @@ function updateCommand(components, flags) {
   }
 }
 
+/** The stable fields of a change request in --json listings. */
+const changeRow = (c) => ({ id: c.id, state: c.state, type: c.meta.type ?? null, title: c.meta.title ?? null });
+
 function changeCommand(root, gov, sub, rest, flags) {
   const validate = () => verifyProject(root, gov).report.errors.map((e) => `${e.code}: ${e.message}`);
   switch (sub) {
@@ -704,14 +783,18 @@ function changeCommand(root, gov, sub, rest, flags) {
     }
     case "list":
     case undefined: {
-      for (const c of listChanges(root, gov)) {
-        if (flags.state && c.state !== flags.state) continue;
+      const shown = listChanges(root, gov).filter((c) => !flags.state || c.state === flags.state);
+      if (flags.json) return out(JSON.stringify(shown.map(changeRow), null, 2));
+      for (const c of shown) {
         out(`${c.id}  ${c.state.padEnd(8)} ${String(c.meta.type ?? "").padEnd(10)} ${c.meta.title ?? ""}`);
       }
       return;
     }
     case "show": {
       const cr = findChange(root, gov, rest[0]);
+      if (flags.json) {
+        return out(JSON.stringify({ id: cr.id, state: cr.state, dir: cr.relDir, meta: cr.meta, drafts: cr.drafts.filter((d) => d !== ".gitkeep"), text: readFileSync(cr.file, "utf8") }, null, 2));
+      }
       out(readFileSync(cr.file, "utf8"));
       out(`\nDrafts (${cr.drafts.filter((d) => d !== ".gitkeep").length}): ${cr.drafts.filter((d) => d !== ".gitkeep").join(", ") || "none"}`);
       return;
@@ -737,6 +820,14 @@ function changeCommand(root, gov, sub, rest, flags) {
     case "digest": {
       if (!rest[0]) throw new AgdError("Usage: agd change digest <CR-ID>");
       out(renderDigest(changeDigest(root, gov, rest[0])));
+      return;
+    }
+    case "diff": {
+      if (!rest[0]) throw new AgdError("Usage: agd change diff <CR-ID>");
+      const d = changeDiff(root, gov, rest[0]);
+      if (!d.base) return out(`Diff of ${d.cr}: no Git commit to compare with. Read the ${d.files.length} file(s) that "agd change digest ${d.cr}" lists.`);
+      out(`Diff of ${d.cr}: ${d.files.length} normative file(s) its approval would accept, against ${d.base}`);
+      out(d.text.trim() ? d.text : "(no textual difference)");
       return;
     }
     case "approve": {

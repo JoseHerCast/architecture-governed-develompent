@@ -12,6 +12,6 @@
   },
   "scripts": {
     "test": "node --test \"tests/unit/*.test.mjs\"",
-    "test:host": "AGD_HOST_TEST=1 node --test \"tests/host/*.test.mjs\""
+    "test:host": "node tests/host/run.mjs"
   }
 }

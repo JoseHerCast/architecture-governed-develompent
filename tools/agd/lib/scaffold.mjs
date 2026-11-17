@@ -226,6 +226,50 @@ export function configureProject(root, { force = false, lock, nextLock, actions 
   return actions;
 }
 
+const GUARD_PLUGIN = ".opencode/plugins/agd-guard.js";
+const OPENCODE_CONFIG = ".opencode/opencode.jsonc";
+
+/**
+ * `agd doctor` checks of a governed project, as [{ status, name, message }]:
+ * - the guard plugin is the managed copy (the hash `agd upgrade` recorded in the lock, and this agd's own
+ *   copy when running from the harness clone): a different file enforces something else;
+ * - `.opencode/opencode.jsonc` is what governance generates (default agent, native deny rules). OpenCode
+ *   loads every plugin in `.opencode/plugins/` by itself, so the config does not list the guard;
+ * - with BMAD installed, `uv` is on PATH (`hasUv`): BMAD skills run their scripts with it.
+ * Missing files are reported by the caller's existence checks.
+ */
+export function doctorProject(root, { hasUv = () => true } = {}) {
+  const checks = [];
+  const add = (status, name, message) => checks.push({ status, name, message });
+  const lock = readLock(root);
+  const gov = loadGovernance(root);
+  const h = harnessRoot();
+
+  const guard = path.join(root, GUARD_PLUGIN);
+  if (existsSync(guard)) {
+    const current = fileSha256(guard);
+    const recorded = lock.files?.[GUARD_PLUGIN];
+    const shipped = h ? contentSha256(renderManaged(GUARD_PLUGIN, readFileSync(path.join(h, "harness/opencode/plugins/agd-guard.js")), gov)) : null;
+    if (recorded && current !== recorded) add("warn", "guard-plugin", `${GUARD_PLUGIN} differs from the managed copy (edited locally): the guard may not enforce the policy. Restore it with: agd upgrade --force`);
+    else if (shipped && current !== shipped) add("warn", "guard-plugin", `${GUARD_PLUGIN} is not this agd's copy (older or newer version). Refresh it with: agd upgrade`);
+    else if (!recorded && !shipped) add("warn", "guard-plugin", `${GUARD_PLUGIN} cannot be checked: ${PATHS.lock} has no hash for it. Run: agd upgrade`);
+    else add("pass", "guard-plugin", `${GUARD_PLUGIN} matches the managed copy`);
+  }
+
+  const config = path.join(root, OPENCODE_CONFIG);
+  if (existsSync(config)) {
+    const current = readFileSync(config, "utf8").replace(/\r\n/g, "\n");
+    if (current !== renderOpencodeConfig(root, gov)) add("warn", "opencode-config", `${OPENCODE_CONFIG} is not what ${PATHS.governance} generates (edited by hand, or governance changed since). Regenerate it with: agd configure`);
+    else add("pass", "opencode-config", `${OPENCODE_CONFIG} is generated from governance; OpenCode loads the guard from .opencode/plugins/ by itself`);
+  }
+
+  if (bmadStatus(root).installed) {
+    if (hasUv()) add("pass", "uv", "uv is on PATH (BMAD skills run their scripts with it)");
+    else add("warn", "uv", "uv is not on PATH: BMAD skills run their Python scripts with it (they resolve their configuration first), so BMAD workflows (PRD, UX, architecture, stories) fail when they start. Install uv (https://docs.astral.sh/uv/) and open a new terminal");
+  }
+  return checks;
+}
+
 function seed(root, rel, content, actions) {
   const file = path.join(root, rel);
   if (existsSync(file)) return;

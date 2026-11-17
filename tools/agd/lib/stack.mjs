@@ -336,16 +336,20 @@ export function doctorStack(stack) {
   return checks;
 }
 
+/** Where `agd install` writes the launcher. */
+export function launcherPath(binDir) {
+  return path.join(binDir, IS_WIN ? "agd.cmd" : "agd");
+}
+
 /** Put an `agd` launcher next to the installed binaries so `!agd …` works in OpenCode's shell mode. */
 export function writeLauncher(binDir, harness) {
   ensureDir(binDir);
   const cli = path.join(harness, "tools", "agd", "agd.mjs");
+  const file = launcherPath(binDir);
   if (IS_WIN) {
-    const file = path.join(binDir, "agd.cmd");
     writeFileSync(file, `@echo off\r\nnode "${cli}" %*\r\n`);
     return file;
   }
-  const file = path.join(binDir, "agd");
   writeFileSync(file, `#!/usr/bin/env sh\n# agd launcher written by agd install (harness: ${harness})\nexec node "${cli}" "$@"\n`);
   chmodSync(file, 0o755);
   return file;
@@ -355,25 +359,109 @@ export function writeLauncher(binDir, harness) {
  * Register a local TUI plugin directory in OpenCode's CLI/TUI config. OpenCode 2.x reads cli.json (`plugins`)
  * and migrates a legacy tui.json (`plugin`) into it on first start, so: update cli.json when it exists,
  * otherwise update tui.json when it exists (the migration carries it), otherwise create cli.json.
+ *
+ * The file is rewritten with JSON.stringify, which cannot keep comments or trailing commas. A file that is
+ * not strict JSON is therefore copied next to itself as `<file>.bak-<timestamp>` before it is rewritten
+ * (`backup` in the result). `dryRun` computes the same result and writes nothing.
  */
-export function registerTuiPlugin(dir, configDir = opencodeConfigDir()) {
+export function registerTuiPlugin(dir, configDir = opencodeConfigDir(), { dryRun = false } = {}) {
   const cli = path.join(configDir, "cli.json");
   const tui = path.join(configDir, "tui.json");
   const target = existsSync(cli) || !existsSync(tui) ? { file: cli, key: "plugins" } : { file: tui, key: "plugin" };
-  const data = existsSync(target.file) ? parseJsonc(readFileSync(target.file, "utf8"), target.file) : { $schema: "https://opencode.ai/v2/cli.json" };
+  const created = !existsSync(target.file);
+  const text = created ? "" : readFileSync(target.file, "utf8");
+  const data = created ? { $schema: "https://opencode.ai/v2/cli.json" } : parseJsonc(text, target.file);
   const list = Array.isArray(data[target.key]) ? data[target.key] : [];
   const norm = (p) => path.resolve(String(typeof p === "string" ? p : p?.package ?? ""));
-  if (list.some((p) => norm(p) === path.resolve(dir))) return { file: target.file, changed: false };
+  if (list.some((p) => norm(p) === path.resolve(dir))) return { ...target, changed: false };
+  const comments = !created && !isStrictJson(text);
+  if (dryRun) return { ...target, changed: true, created, comments, backup: null };
   // Drop stale registrations of the same plugin from an older clone location.
   data[target.key] = [...list.filter((p) => !/agd-models\/?$/.test(String(typeof p === "string" ? p : p?.package ?? ""))), dir];
   ensureDir(configDir);
+  const backup = comments ? `${target.file}.bak-${new Date().toISOString().replace(/[-:.]/g, "")}` : null;
+  if (backup) copyFileSync(target.file, backup);
   writeFileSync(target.file, JSON.stringify(data, null, 2) + "\n");
-  return { file: target.file, changed: true };
+  return { ...target, changed: true, created, comments, backup };
 }
 
-export function opencodeDebugAgents(root = process.cwd()) {
+function isStrictJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What `agd install` writes besides the pinned components: the launcher in the bin directory and the
+ * agd-models TUI plugin in OpenCode's global config. `configDir` is null while OpenCode is not installed.
+ * With `dryRun` it only names both, with their paths.
+ */
+export function installExtras({ binDir, harness, configDir, dryRun = false, log = console.log }) {
+  const plugin = path.join(harness, "harness", "opencode", "tui", "agd-models");
+  if (dryRun) log(`• would write the agd launcher ${launcherPath(binDir)}`);
+  else log(`✓ agd launcher: ${writeLauncher(binDir, harness)}  (use it in OpenCode's shell mode: !agd status)`);
+  if (!configDir) {
+    log(
+      dryRun
+        ? `• would add ${plugin} to "plugins" in cli.json of OpenCode's global config directory (its path is known once OpenCode is installed)`
+        : `⚠ OpenCode is not on PATH: the agd-models TUI plugin was not registered. Install OpenCode, then re-run agd install`,
+    );
+    return;
+  }
+  let t;
+  try {
+    t = registerTuiPlugin(plugin, configDir, { dryRun });
+  } catch (error) {
+    log(`⚠ OpenCode TUI plugin agd-models not registered: ${String(error.message).split("\n")[0]}. The config file was left untouched; fix it and re-run agd install`);
+    return;
+  }
+  if (!t.changed) return log(`✓ OpenCode TUI plugin agd-models already registered in ${t.file}  (in OpenCode: /modelos)`);
+  if (dryRun) {
+    const note = t.created ? " (new file)" : t.comments ? `; the file has comments, which the rewrite drops: a copy would be kept as ${t.file}.bak-<timestamp>` : "";
+    return log(`• would add ${plugin} to "${t.key}" in ${t.file}${note}`);
+  }
+  log(`✓ OpenCode TUI plugin agd-models registered in ${t.file}  (in OpenCode: /modelos)`);
+  if (t.backup) log(`  ${t.file} had comments, which the rewrite dropped: the previous file is kept as ${t.backup}`);
+}
+
+/**
+ * Run `gentle-ai skill-registry refresh` in a project, visibly: say what and why, then the outcome.
+ * Never throws: the registry is Gentle AI's index and a failure leaves the project as it was.
+ * Returns "refreshed", "failed", "missing" (gentle-ai not on PATH) or "skipped".
+ */
+export function refreshSkillRegistry(root, { skip = false, log = console.log, find = which, spawn = spawnPortable } = {}) {
+  const command = "gentle-ai skill-registry refresh";
+  if (skip) {
+    log(`• skipped "${command}" (--no-skill-registry). Run it in ${root} so Gentle AI's agents find the project's skills`);
+    return "skipped";
+  }
+  if (!find("gentle-ai")) {
+    log(`• gentle-ai is not on PATH: its skill registry was not refreshed. Once it is installed, run in ${root}: ${command}`);
+    return "missing";
+  }
+  log(`→ ${command}  (in ${root}: indexes the project's skills so Gentle AI's agents find them)`);
+  let r;
+  try {
+    r = spawn("gentle-ai", ["skill-registry", "refresh"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+  } catch (error) {
+    r = { error };
+  }
+  if (!r.error && r.status === 0) {
+    log("✓ skill registry refreshed");
+    return "refreshed";
+  }
+  const output = `${r.stderr ?? ""}\n${r.stdout ?? ""}`.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+  log(`⚠ ${command} failed (${r.error?.message ?? output ?? `exit ${r.status}`}). The project is not affected; run it again later in ${root}`);
+  return "failed";
+}
+
+export function opencodeDebugAgents(root = process.cwd(), opencodeBin = "opencode") {
   // With Gentle AI installed each agent carries hundreds of permission rules: the JSON is several MB.
   // `opencode` resolves the project from $PWD, so pin it to the project root.
-  const out = execPortable("opencode", ["debug", "agents", "--standalone"], { cwd: root, env: { ...process.env, PWD: root }, timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
+  // AGD_GUARD_QUIET: this is a read, so the project's guard plugin must not append to its audit log.
+  const out = execPortable(opencodeBin, ["debug", "agents", "--standalone"], { cwd: root, env: { ...process.env, PWD: root, AGD_GUARD_QUIET: "1" }, timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
   return JSON.parse(out.slice(out.indexOf("[")));
 }

@@ -128,6 +128,12 @@ const BASELINE_FACTS = (cfg) => [
   `The documents in ${cfg.design_folder}/ are the approved engineering baseline. Update them in place; never create a dated copy.`,
   "Every change to the baseline belongs to a change request (changes/proposed/CR-XXXX-*/change.md); a human accepts it with `agd change approve`.",
   "Keep FR-N, NFR-N, BR-N and UJ-N identifiers stable: never renumber or reuse them. To change an item's meaning, mark it `Status: superseded` with `Superseded-by:` and add a new one.",
+  // Where agd looks for each BMAD document (harness/policy/documentation.json).
+  `Fixed output locations (agd expects each document exactly there): product brief in ${cfg.design_folder}/brief/, PRD in ${cfg.design_folder}/prd/prd.md, UX in ${cfg.design_folder}/ux/, architecture spine in ${cfg.design_folder}/architecture/, epics and stories in ${cfg.design_folder}/epics.md. Business rules are not a BMAD document: write them in docs/product/business-rules.md.`,
+  "agd registers these identifiers: FR-N (requirement), BR-N (business rule), NFR-N (non-functional requirement), CT-N (contract), UJ-N (user journey), AD-N (architecture spine decision) and ADR-NNNN (decision record, one file each). Write the number without padding (FR-1, not FR-001), in a heading (`## FR-1: ...`) or a bold bullet (`- **FR-1**: ...`).",
+  "Stories keep BMAD's `Story N.M` numbering and are not registered identifiers; every story cites the FR identifiers it implements (for example `Covers: FR-1, FR-3`).",
+  "Every workflow ends inside agd: run `node .engineering/agd/agd.mjs verify`, fix what it reports, then ask the user to type `!agd change digest CR-XXXX` and, if they accept it, `!agd change approve CR-XXXX` in OpenCode's shell mode. Stop there.",
+  "Never end by declaring the work \"ready for development\", and never route through bmad-help to implementation skills: implementation starts only from an approved change request (`agd plan CR-XXXX`), outside BMAD.",
 ];
 
 function toml(value) {

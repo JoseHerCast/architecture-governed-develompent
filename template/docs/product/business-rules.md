@@ -3,9 +3,9 @@
 > Normative. One rule per heading, with rationale, example and exceptions:
 >
 > ```markdown
-> ## BR-001: <rule in one sentence>
+> ## BR-1: <rule in one sentence>
 > - Status: accepted
-> - Applies to: FR-001
+> - Applies to: FR-1
 >
 > Rationale: …
 > Example: …

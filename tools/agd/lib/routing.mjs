@@ -101,7 +101,8 @@ export function renderSummary(summary) {
 }
 
 export function availableModels(root = process.cwd(), opencodeBin = "opencode") {
-  const out = execPortable(opencodeBin, ["models", "--standalone"], { cwd: root, env: { ...process.env, PWD: root }, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  // AGD_GUARD_QUIET: listing models is a read, so the project's guard plugin must not append to its audit log.
+  const out = execPortable(opencodeBin, ["models", "--standalone"], { cwd: root, env: { ...process.env, PWD: root, AGD_GUARD_QUIET: "1" },timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
   return new Set(out.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[\w.-]+\/\S+$/.test(l)));
 }
 

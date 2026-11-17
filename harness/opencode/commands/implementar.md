@@ -4,6 +4,8 @@ agent: gentle-orchestrator
 ---
 Tarea de implementación: $ARGUMENTS
 
+Este comando se dirige al orquestador de Gentle AI porque es quien lleva el contrato de delegación: reparte el trabajo entre subagentes y entrega a cada uno sus superficies de edición y sus verificaciones. Con un change request aprobado, el trabajo parte siempre de su orden de trabajo, `node .engineering/agd/agd.mjs plan CR-XXXX` (paso 3): no implementes ni delegues nada antes de leerla.
+
 Reglas de este repositorio (política de ingeniería):
 1. Primero la revisión previa obligatoria (skill `engineering-preflight`): `node .engineering/agd/agd.mjs preflight "<la tarea>" --paths <archivos que tocarás>` y `agd context` de los IDs que gobiernan la tarea. Sin esto no se pueden editar archivos.
 2. Si se indica un change request, confirma que está aprobado (`node .engineering/agd/agd.mjs change show CR-XXXX`); si no lo está, detente.
