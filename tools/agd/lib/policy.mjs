@@ -1,9 +1,12 @@
 // Pure policy decisions shared by the CLI and the OpenCode guard plugin.
-// Nothing here performs I/O except the explicit `load*` helpers, so it is easy to test.
-import { existsSync, readdirSync } from "node:fs";
+// Nothing here performs I/O except `changeIsApproved` and the protected-tree snapshot helpers at the end,
+// so it is easy to test.
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PATHS } from "./config.mjs";
+import { git } from "./git.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
+import { agentRole } from "./profiles.mjs";
 
 // ---------------------------------------------------------------------------
 // Model routing
@@ -36,9 +39,12 @@ export function modelMatches(actual, allowedRef) {
   return (actual.variant ?? "default") === allowed.variant;
 }
 
-/** Resolve the routing rule for an agent: { role, models[] } or null when unmapped. */
-export function agentRule(models, agent) {
-  const role = models.agents?.[agent];
+/**
+ * Resolve the routing rule for an agent: { role, models[] } or null when unmapped. With `ctx.designWindow`
+ * open, the agent's `design_window_role` (when the policy maps one) replaces its usual role.
+ */
+export function agentRule(models, agent, ctx = {}) {
+  const { role } = agentRole(models, agent, ctx);
   if (!role) return null;
   const def = models.roles?.[role];
   if (!def || !Array.isArray(def.models) || def.models.length === 0) return { role, models: [], invalid: true };
@@ -49,15 +55,18 @@ export function agentRule(models, agent) {
  * Classify a model selection.
  * status: compliant | violation | unmapped | auxiliary | invalid-policy
  */
-export function classifyRoute(models, { agent, model, kind = "primary" }) {
+export function classifyRoute(models, { agent, model, kind = "primary", designWindow = null }) {
   if (kind !== "primary" || (models.auxiliary_agents ?? []).includes(agent)) {
     return { status: "auxiliary", role: null, expected: [] };
   }
-  const rule = agentRule(models, agent);
+  const rule = agentRule(models, agent, { designWindow });
   if (!rule) return { status: "unmapped", role: null, expected: [] };
   if (rule.invalid) return { status: "invalid-policy", role: rule.role, expected: [] };
-  const ok = rule.models.some((ref) => modelMatches(model, ref));
-  return { status: ok ? "compliant" : "violation", role: rule.role, expected: rule.models };
+  // A session that began before the design window opened is still on its usual model: that is allowed too.
+  const usual = designWindow ? agentRule(models, agent) : null;
+  const expected = usual && usual.role !== rule.role && !usual.invalid ? [...new Set([...rule.models, ...usual.models])] : rule.models;
+  const ok = expected.some((ref) => modelMatches(model, ref));
+  return { status: ok ? "compliant" : "violation", role: rule.role, expected };
 }
 
 /** Whether a classified route must be blocked under the configured mode. */
@@ -150,28 +159,92 @@ const READ_ONLY_COMMANDS = new Set([
   "get-location", "get-date", "get-command", "findstr", "fc",
 ]);
 // Git commands that never write the working tree (refs, config and remotes are not baseline files).
+// `add` and `commit` only move content into the index and the history: staging and committing the approved
+// baseline is not editing it (the agent makes the approval commit, see agents/agd.md section 5).
 const GIT_READ = new Set([
   "diff", "log", "show", "status", "blame", "ls-files", "grep", "rev-parse", "describe", "shortlog", "cat-file",
   "branch", "rev-list", "merge-base", "merge-tree", "ls-tree", "for-each-ref", "name-rev", "reflog", "check-ignore",
   "count-objects", "whatchanged", "range-diff", "cherry", "remote", "fetch", "config", "tag", "version", "help",
+  "add", "commit",
 ]);
 // Subcommands that are read-only only with these actions (`git stash pop` or `git worktree add` change files).
 const GIT_READ_ACTIONS = { stash: new Set(["list", "show"]), worktree: new Set(["list"]) };
 const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
-const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "--help", "version", "list", "arch", "plan"]);
+// ---------------------------------------------------------------------------
+// agd commands: which ones an agent may run. One table for the direct form (`agd upgrade`), for the same
+// command hidden inside another one (`bash -c "agd upgrade"`), and for the CLI itself.
+// ---------------------------------------------------------------------------
+
+/** Flags of the agd CLI that take no value (its argument parser reads this same set). */
+export const BOOLEAN_FLAGS = new Set([
+  "in-harness", "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
+  "check", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
+]);
+
+const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase", "digest"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
+// Human-only: they approve, open design windows, or write human-only files (installs, managed files, policy).
+const AGD_HUMAN_SUBCOMMANDS = new Set(["install", "init", "upgrade", "update", "projects", "configure"]);
+export const AGD_HUMAN_CHANGE_SUBCOMMANDS = ["approve", "reject", "promote", "close", "start", "stop", "design"];
+const AGD_HUMAN_BMAD_SUBCOMMANDS = new Set(["install", "prune"]);
 
-function agentMayRun(args, design = false) {
-  // `agd docs new` writes into the baseline: only with an open design window or as a design agent.
-  // `agd docs` / `agd docs assess` are read-only.
-  if (args[0] === "docs") return args[1] === "new" ? design : true;
-  // Switching the profile or seeding profiles edits models.json (human-only); listing them is a read.
-  if (args[0] === "models" && ((args[1] === "profile" && args[2]) || args[1] === "profiles")) return false;
-  if (AGD_AGENT_SUBCOMMANDS.has(args[0])) return true;
-  if (args[0] === "change") return AGD_AGENT_CHANGE_SUBCOMMANDS.has(args[1]);
-  if (args[0] === "bmad") return AGD_AGENT_BMAD_SUBCOMMANDS.has(args[1] ?? "status");
-  return false;
+/** Split agd arguments as the CLI does: positionals, and flags with every value given (`--paths a --paths b`). */
+export function agdArguments(args) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const key = eq === -1 ? a.slice(2) : a.slice(2, eq);
+      let value = true;
+      if (eq !== -1) value = a.slice(eq + 1);
+      else if (!BOOLEAN_FLAGS.has(key) && i + 1 < args.length && !args[i + 1].startsWith("--")) value = args[++i];
+      (flags[key] ??= []).push(value);
+    } else if (a === "-h") (flags.help ??= []).push(true);
+    else positionals.push(a);
+  }
+  return { positionals, flags };
+}
+
+/**
+ * Classify an agd command line (the arguments after the program): kind "agent" (agents may run it), "human"
+ * (human-only) or "unknown" (not an agd command). `design`: the baseline is open to this agent.
+ */
+export function classifyAgd(args, { design = false } = {}) {
+  const { positionals } = agdArguments(args);
+  const [cmd, sub, name] = positionals;
+  const kind = (() => {
+    if (!cmd) return "agent"; // prints the help
+    // `agd docs new` writes into the baseline: only with an open design window or as a design agent.
+    if (cmd === "docs") return sub === "new" && !design ? "human" : "agent";
+    // Switching the profile or seeding profiles edits models.json (human-only); listing them is a read.
+    if (cmd === "models") return sub === "profiles" || (sub === "profile" && name) ? "human" : "agent";
+    if (cmd === "change") return AGD_AGENT_CHANGE_SUBCOMMANDS.has(sub ?? "list") ? "agent" : AGD_HUMAN_CHANGE_SUBCOMMANDS.includes(sub) ? "human" : "unknown";
+    if (cmd === "bmad") return AGD_AGENT_BMAD_SUBCOMMANDS.has(sub ?? "status") ? "agent" : AGD_HUMAN_BMAD_SUBCOMMANDS.has(sub) ? "human" : "unknown";
+    if (AGD_AGENT_SUBCOMMANDS.has(cmd)) return "agent";
+    return AGD_HUMAN_SUBCOMMANDS.has(cmd) ? "human" : "unknown";
+  })();
+  return { kind, positionals };
+}
+
+// `agd`, `agd.mjs`, `agd.cmd`, `agd.ps1` as a word anywhere in a command line, whatever launches it and
+// however it is quoted: bash -c "agd …", cmd /c agd …, $(agd …), ['agd','…'], node …/agd.mjs ….
+const AGD_WORD = /(?:^|[^A-Za-z0-9_.-])agd(?:\.mjs|\.cmd|\.ps1)?(?=["'\\]*(?:[\s,]|$))/g;
+
+/** Arguments of every agd invocation found anywhere in a command string (quotes and escapes removed). */
+export function findAgdInvocations(command) {
+  const found = [];
+  for (const m of String(command).matchAll(AGD_WORD)) {
+    const rest = command.slice(m.index + m[0].length).split(/[;|&\n)`]/)[0];
+    found.push(rest.split(/[\s,]+/).map((t) => t.replace(/["'\\[\]{}]/g, "")).filter(Boolean));
+  }
+  return found;
 }
 
 function tokenize(segment) {
@@ -227,7 +300,7 @@ function segmentIsReadOnly(segment, protectedPrefixes = []) {
   }
   if (cmd === "find") return !tokens.some((t) => ["-delete", "-exec", "-execdir", "-ok", "-fprint"].includes(t));
   const agd = agdArgs(tokens);
-  if (agd) return agentMayRun(agd, true); // writes by `docs new` are already restricted to design agents below
+  if (agd) return classifyAgd(agd, { design: true }).kind === "agent"; // `docs new` is restricted in evaluateShell
   return READ_ONLY_COMMANDS.has(cmd);
 }
 
@@ -257,14 +330,39 @@ export function splitShell(command) {
   return parts.map((s) => s.trim()).filter(Boolean);
 }
 
-/** True when the command runs `agd preflight` (the agent consulted the baseline before editing). */
-export function runsPreflight(command) {
-  return splitShell(command).some((segment) => agdArgs(tokenize(segment))?.[0] === "preflight");
+const PREFLIGHT_MIN_WORDS = 3;
+
+/**
+ * What an `agd preflight` in the command declares: { request, paths, ids }, or null when the command runs no
+ * real preflight. `--help`, an empty request or one shorter than three words consult nothing and do not count.
+ */
+export function preflightDeclaration(command) {
+  const list = (values) => (values ?? []).filter((v) => typeof v === "string").flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+  for (const segment of splitShell(String(command))) {
+    const args = agdArgs(tokenize(segment));
+    if (!args) continue;
+    const { positionals, flags } = agdArguments(args);
+    if (positionals[0] !== "preflight" || flags.help) continue;
+    const request = positionals.slice(1).join(" ").trim();
+    if (request.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length < PREFLIGHT_MIN_WORDS) continue;
+    return { request, paths: list(flags.paths).map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "")), ids: list(flags.ids) };
+  }
+  return null;
 }
 
-// Human-only agd operations, even when smuggled inside another command (curl JSON, python -c, scripts).
-const HIDDEN_HUMAN_COMMAND = /\bagd(?:\.mjs|\.cmd|\.ps1)?["'\\]*\s+["'\\]*(?:change\s+(?:approve|reject|promote|close|start|stop|design)|update|install)\b/;
+/** True when the command runs a real `agd preflight` (the agent consulted the baseline before editing). */
+export function runsPreflight(command) {
+  return preflightDeclaration(command) !== null;
+}
+
 const SESSION_SHELL_API = /\/api\/session\/[^\s/]+\/shell/;
+
+const humanCommand = (positionals) =>
+  DENY(
+    "AGD_HUMAN_COMMAND",
+    `AGD: "agd ${positionals.slice(0, 3).join(" ")}" is a human-only command (approvals, design windows, promotion, installs, upgrades, model profiles), ` +
+      `also when wrapped in another command or quoted in its text. Do not run it: ask the user to type it in OpenCode's shell mode: !agd ${positionals.join(" ")}`,
+  );
 
 /** Decide whether an agent may run a shell command. */
 export function evaluateShell(gov, command, _ctx = {}) {
@@ -272,19 +370,18 @@ export function evaluateShell(gov, command, _ctx = {}) {
   if (SESSION_SHELL_API.test(command)) {
     return DENY("AGD_HUMAN_COMMAND", "AGD: agents may not drive OpenCode's session shell API; that channel is for the human (`!` shell mode).");
   }
+  const design = mayEditBaseline(gov, _ctx);
+  // Run directly, an agd command must be one agents may run (an unknown subcommand is denied too).
   for (const segment of splitShell(command)) {
     const args = agdArgs(tokenize(segment));
-    if (args) {
-      if (!agentMayRun(args, mayEditBaseline(gov, _ctx))) {
-        return DENY(
-          "AGD_HUMAN_COMMAND",
-          `AGD: "agd ${args.slice(0, 2).join(" ")}" is a human-only command (approvals, design windows, promotion, installs, updates). Ask the user to run it.`,
-        );
-      }
-    }
+    if (!args) continue;
+    const { kind, positionals } = classifyAgd(args, { design });
+    if (kind !== "agent") return humanCommand(positionals);
   }
-  if (HIDDEN_HUMAN_COMMAND.test(command)) {
-    return DENY("AGD_HUMAN_COMMAND", "AGD: approvals, design windows, promotions, installs and updates are human-only. Ask the user to run it (in OpenCode: `!agd …`).");
+  // Anywhere else in the command (a wrapper, a quoted script, a JSON payload): the same classifier.
+  for (const args of findAgdInvocations(command)) {
+    const { kind, positionals } = classifyAgd(args, { design });
+    if (kind === "human") return humanCommand(positionals);
   }
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
   const scanned = command.split(PATHS.vendoredCli).join(" agd ");
@@ -301,4 +398,173 @@ export function evaluateShell(gov, command, _ctx = {}) {
     `AGD: shell command would modify protected paths (${mentioned.join(", ")}). ` +
       `The baseline (docs/) is changed only inside a change request's design window or by design agents; approvals and governance files are human-only.`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Protected trees around shell calls (explicit I/O; used by the guard plugin)
+//
+// The shell policy above only sees the text of a command. A script, `git apply` or a glob can still change
+// protected files, so the guard snapshots them before every agent shell call and compares afterwards.
+// Only the trees named by the normative and human-only globs are walked; agd's own local state
+// (.engineering/local: logs, preflight and window state the CLI and the guard update) is left out.
+// ---------------------------------------------------------------------------
+
+const statKey = (st) => `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+
+/** Every file under the normative and human-only paths: Map of repository-relative path -> fs.Stats. */
+export function protectedFiles(root, gov) {
+  const globs = [...(gov.normative_paths ?? []), ...(gov.human_only_paths ?? [])];
+  const files = new Map();
+  const walked = new Set();
+  const visit = (rel) => {
+    let st;
+    try {
+      st = lstatSync(path.join(root, rel));
+    } catch {
+      return;
+    }
+    if (st.isDirectory()) {
+      if (walked.has(rel) || rel === PATHS.local || /(^|\/)(\.git|node_modules)$/.test(rel)) return;
+      walked.add(rel);
+      for (const entry of readdirSync(path.join(root, rel))) visit(`${rel}/${entry}`);
+    } else if (st.isFile() && matchAny(rel, globs)) files.set(rel, st);
+  };
+  for (const glob of globs) {
+    const prefix = literalPrefix(glob);
+    const base = prefix === glob ? prefix : prefix.endsWith("/") ? prefix.slice(0, -1) : path.posix.dirname(prefix);
+    // A glob with no literal directory ("**/*.key") would mean walking the whole repository: not snapshotted.
+    if (base && base !== ".") visit(base);
+  }
+  return files;
+}
+
+/**
+ * Content of every protected file, in memory: { files: Map(path -> { key, content }), skipped: [paths] }.
+ * `cache` (path -> entry) carries the content between calls, so an unchanged file costs one stat.
+ * Files over `maxFileBytes`, or past `maxTotalBytes` in total, keep no content (`skipped`): a change to
+ * them is still noticed, but cannot be restored.
+ */
+export function snapshotProtected(root, gov, cache = new Map(), { maxFileBytes = 1048576, maxTotalBytes = 64 * 1048576 } = {}) {
+  const files = new Map();
+  const skipped = [];
+  let total = 0;
+  for (const [rel, st] of protectedFiles(root, gov)) {
+    const key = statKey(st);
+    let entry = cache.get(rel);
+    if (!entry || entry.key !== key || (entry.content === null && st.size <= maxFileBytes)) {
+      let content = null;
+      if (st.size <= maxFileBytes && total + st.size <= maxTotalBytes) {
+        try {
+          content = readFileSync(path.join(root, rel));
+        } catch {
+          content = null;
+        }
+      }
+      entry = { key, content };
+      cache.set(rel, entry);
+    }
+    if (entry.content) total += entry.content.length;
+    else skipped.push(rel);
+    files.set(rel, entry);
+  }
+  for (const rel of [...cache.keys()]) if (!files.has(rel)) cache.delete(rel);
+  return { files, skipped };
+}
+
+/** What differs from a snapshot now: { changed, deleted, created } (sorted repository-relative paths). */
+export function changedProtected(root, gov, snapshot) {
+  const now = protectedFiles(root, gov);
+  const changed = [];
+  const deleted = [];
+  for (const [rel, entry] of snapshot.files) {
+    const st = now.get(rel);
+    if (!st) deleted.push(rel);
+    else if (statKey(st) !== entry.key) {
+      let same = false;
+      try {
+        same = entry.content !== null && readFileSync(path.join(root, rel)).equals(entry.content);
+      } catch {
+        same = false;
+      }
+      if (!same) changed.push(rel);
+    }
+  }
+  const created = [...now.keys()].filter((rel) => !snapshot.files.has(rel));
+  return { changed: changed.sort(), deleted: deleted.sort(), created: created.sort() };
+}
+
+/**
+ * Put changed and deleted files back to their snapshot content and take created files out of the tree.
+ * Nothing is destroyed: what was in the tree is moved under `keepDir` (same relative paths).
+ * Returns { restored, removed, unrestorable } (sorted).
+ */
+export function restoreProtected(root, snapshot, { changed = [], deleted = [], created = [] }, keepDir) {
+  const restored = [];
+  const removed = [];
+  const unrestorable = [];
+  const keep = (rel) => {
+    const dest = path.join(keepDir, rel);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    try {
+      renameSync(path.join(root, rel), dest);
+    } catch {
+      writeFileSync(dest, readFileSync(path.join(root, rel))); // another volume, or the file is open
+      rmSync(path.join(root, rel), { force: true });
+    }
+  };
+  for (const rel of [...changed, ...deleted]) {
+    const entry = snapshot.files.get(rel);
+    const file = path.join(root, rel);
+    try {
+      if (!entry?.content) throw new Error("no content kept");
+      if (existsSync(file)) keep(rel);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, entry.content);
+      snapshot.files.set(rel, { key: statKey(lstatSync(file)), content: entry.content });
+      restored.push(rel);
+    } catch {
+      unrestorable.push(rel);
+    }
+  }
+  for (const rel of created) {
+    try {
+      keep(rel);
+      removed.push(rel);
+      // Directories the command created and that are now empty go too.
+      for (let dir = path.posix.dirname(rel); dir && dir !== "."; dir = path.posix.dirname(dir)) rmdirSync(path.join(root, dir));
+    } catch {
+      if (!removed.includes(rel)) unrestorable.push(rel);
+    }
+  }
+  return { restored: restored.sort(), removed: removed.sort(), unrestorable: unrestorable.sort() };
+}
+
+/**
+ * The files (repository-relative) whose working-tree state is exactly what Git has committed at HEAD: same
+ * blob, or absent in both. A file absent in both counts only when `previousHead` (the commit HEAD was at
+ * before) had it: then history removed it; otherwise Git never tracked it and its deletion is an edit.
+ * Empty when Git is unavailable, `root` is not in a repository or it has no commit, so callers fall back to
+ * treating every change as an edit.
+ */
+export function committedAtHead(root, files, { previousHead = null } = {}) {
+  const same = new Set();
+  const blobsAt = (ref, batch) => {
+    const tree = git(root, ["ls-tree", "-r", "-z", ref, "--", ...batch], { allowFail: true });
+    return tree === null ? null : new Map(tree.split("\0").filter(Boolean).map((line) => [line.slice(line.indexOf("\t") + 1), line.split(/\s+/)[2]]));
+  };
+  for (let i = 0; i < files.length; i += 100) {
+    const batch = files.slice(i, i + 100);
+    const blobs = blobsAt("HEAD", batch);
+    if (blobs === null) return new Set();
+    const gone = batch.filter((rel) => !blobs.has(rel) && !existsSync(path.join(root, rel)));
+    const tracked = gone.length && previousHead ? (blobsAt(previousHead, gone) ?? new Map()) : new Map();
+    for (const rel of gone) if (!tracked.has(rel)) blobs.set(rel, "untracked"); // never equals "absent now"
+    const present = batch.filter((rel) => existsSync(path.join(root, rel)));
+    // `hash-object` applies the path's clean filters (line endings), like `git add` would.
+    const hashes = present.length ? git(root, ["hash-object", "--", ...present], { allowFail: true }) : "";
+    if (hashes === null) return new Set();
+    const now = new Map(hashes.split("\n").filter(Boolean).map((sha, n) => [present[n], sha.trim()]));
+    for (const rel of batch) if ((blobs.get(rel) ?? null) === (now.get(rel) ?? null)) same.add(rel);
+  }
+  return same;
 }

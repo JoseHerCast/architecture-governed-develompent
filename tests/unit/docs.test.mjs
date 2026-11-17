@@ -98,3 +98,55 @@ test("BMAD PRD format is indexed; working notes are not", () => {
   const { report } = verifyProject(root, DEFAULT_GOVERNANCE);
   assert.deepEqual(report.errors, []);
 });
+
+test("context and preflight label text that differs from the accepted fingerprints as UNAPPROVED", async () => {
+  const { renderPreflight } = await import("../../tools/agd/lib/context.mjs");
+  const { bodyHash } = await import("../../tools/agd/lib/docs.mjs");
+  const { fileSha256 } = await import("../../tools/agd/lib/util.mjs");
+  const REQ = "docs/product/requirements.md";
+  const RULES = "docs/product/business-rules.md";
+  const root = fixture({ ...BASE, [REQ]: "## FR-001: Triage alerts\n- Status: accepted\n- Rules: BR-001\n\nAnalysts triage enriched alerts.\n" });
+  const write = (rel, text) => writeFileSync(path.join(root, rel), text);
+  const index = () => buildIndex(root, DEFAULT_GOVERNANCE);
+  const nfr = index().items.get("NFR-001");
+  const accept = (status) =>
+    write(".engineering/baseline.json", JSON.stringify({
+      schema_version: 1, version: "1.0.0", status,
+      // NFR-001 was registered by an acceptance that did not take its file: its body hash is its fingerprint.
+      ids: { "NFR-001": { title: nfr.title, status: nfr.status, body_sha256: bodyHash(nfr) } },
+      history: [{ version: "1.0.0", change: "CR-0001", files: [REQ, RULES], sha256: { [REQ]: fileSha256(path.join(root, REQ)), [RULES]: fileSha256(path.join(root, RULES)) } }],
+    }));
+  accept("accepted");
+  const context = () => renderContext(root, DEFAULT_GOVERNANCE, index(), { ids: ["FR-001", "BR-001", "NFR-001", "ADR-0002"] });
+  const preflight = () => renderPreflight(root, DEFAULT_GOVERNANCE, index(), { request: "triage enriched alerts", ids: ["FR-001", "BR-001", "NFR-001", "ADR-0002"] });
+
+  let ctx = context();
+  assert.match(ctx, /<!-- FR-001 · requirement · accepted ·/);
+  assert.match(ctx, /<!-- BR-001 · business-rule · accepted ·/);
+  assert.match(ctx, /<!-- NFR-001 · non-functional · accepted ·/, "an item registered with its body hash is approved");
+  assert.match(ctx, /<!-- ADR-0002 · decision · UNAPPROVED ·/, "no fingerprint while the baseline is accepted");
+  assert.match(ctx.split("\n")[1], /^> ⚠ UNAPPROVED/, "one warning line at the top");
+  assert.match(ctx.split("\n")[1], /ADR-0002-hexagonal-v2\.md/);
+
+  write(RULES, "## BR-001: Validate before incident\n- Status: accepted\n\nAnd now also on Sundays.\n");
+  ctx = context();
+  assert.match(ctx, /<!-- BR-001 · business-rule · UNAPPROVED ·/);
+  assert.match(ctx, /<!-- FR-001 · requirement · accepted ·/, "items in files matching their fingerprint are unchanged");
+  let pre = preflight();
+  assert.match(pre, /- BR-001 \[UNAPPROVED\] /);
+  assert.match(pre, /- FR-001 \[accepted\] /);
+  assert.match(pre.split("\n")[1], /^> ⚠ UNAPPROVED.*business-rules\.md/);
+
+  mkdirSync(path.join(root, ".engineering/local"), { recursive: true });
+  write(".engineering/local/design-window.json", JSON.stringify({ cr: "CR-0007", files: [RULES] }));
+  assert.match(context(), /<!-- BR-001 · business-rule · UNAPPROVED \(pending CR-0007\) ·/);
+  pre = preflight();
+  assert.match(pre, /- BR-001 \[UNAPPROVED \(pending CR-0007\)\] /);
+  assert.match(pre.split("\n")[1], /pending CR-0007/);
+
+  accept("draft");
+  ctx = context();
+  assert.doesNotMatch(ctx, /UNAPPROVED/, "a draft baseline keeps today's output");
+  assert.match(ctx, /<!-- BR-001 · business-rule · accepted ·/);
+  assert.doesNotMatch(preflight(), /UNAPPROVED/);
+});

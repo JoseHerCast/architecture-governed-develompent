@@ -18,6 +18,10 @@ export const PATHS = {
   routingLog: ".engineering/local/routing.jsonl",
   usageLog: ".engineering/local/usage.jsonl",
   governanceLog: ".engineering/local/governance.jsonl",
+  // Stamp left by human-only agd commands, so the guard never undoes one that ran during an agent's shell call.
+  cliActivity: ".engineering/local/cli-activity.json",
+  // What the guard took out of the tree when it restored protected files after a shell call.
+  reverted: ".engineering/local/reverted",
   vendoredCli: ".engineering/agd/agd.mjs",
 };
 
@@ -32,6 +36,18 @@ export const CHANGE_STATES = {
   approved: ["approved"],
   archived: ["implemented", "rejected", "withdrawn"],
 };
+
+// The agents' own governance: prompts, skills, guard plugin, commands, OpenCode config and CI. Always
+// human-only, also in projects whose governance.json lists its own `human_only_paths` (see withDefaults).
+export const AGD_HUMAN_ONLY_PATHS = [
+  ".opencode/agents/**",
+  ".opencode/skills/**",
+  ".opencode/plugins/**",
+  ".opencode/commands/**",
+  ".opencode/opencode.jsonc",
+  ".github/workflows/**",
+  ".github/CODEOWNERS",
+];
 
 export const DEFAULT_GOVERNANCE = {
   schema_version: 1,
@@ -59,11 +75,8 @@ export const DEFAULT_GOVERNANCE = {
     "changes/approved/**",
     "changes/archived/**",
     ".engineering/**",
-    ".github/CODEOWNERS",
-    ".github/workflows/engineering-gates.yml",
-    ".opencode/opencode.jsonc",
-    ".opencode/plugins/agd-guard.js",
     ".claude/settings.json",
+    ...AGD_HUMAN_ONLY_PATHS,
   ],
   // Non-authoritative sources: evidence only, never requirements.
   historical_paths: ["odd/**", "changes/archived/**", ".atl/**", "_bmad-output/**"],
@@ -93,13 +106,18 @@ export const DEFAULT_GOVERNANCE = {
     shell_guard: true,
     // Implementation agents may not edit files until `agd preflight` ran in their root session.
     require_preflight: true,
-    preflight_ttl_hours: 12,
+    preflight_ttl_hours: 4,
     preflight_exempt_paths: ["changes/proposed/**", "odd/**", ".atl/**", "_bmad-output/**"],
     // Block edits that introduce imports forbidden by docs/architecture/rules.json.
     enforce_architecture_rules: true,
     // Append the work order of the approved change request ("agd plan") to every subagent delegation.
     inject_work_order: true,
     work_order_max_chars: 8000,
+    // Snapshot the protected trees (normative and human-only paths) around every agent shell call and
+    // restore what the command changed there (inside a design window, normative changes are recorded instead).
+    protect_shell_writes: true,
+    // Larger protected files are not kept in memory: a change to them is reported but cannot be restored.
+    protect_shell_max_file_bytes: 1048576,
   },
   documentation: {
     // "auto" or a fixed level 1 | 2 | 3. "high" criticality (security, finance, health…) means level 3.
@@ -138,6 +156,8 @@ function merge(base, override) {
 function withDefaults(data, source) {
   const gov = merge(DEFAULT_GOVERNANCE, data);
   if (gov.schema_version !== 1) throw new AgdError(`${source}: unsupported schema_version ${gov.schema_version}`);
+  // A project's own list replaces the default array; agd's protections over the agents' governance are added back.
+  gov.human_only_paths = [...new Set([...(gov.human_only_paths ?? []), ...AGD_HUMAN_ONLY_PATHS])];
   return gov;
 }
 

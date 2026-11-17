@@ -1,8 +1,11 @@
 // Token-efficient retrieval of the normative baseline: agents ask for IDs, paths or keywords
 // and get only the relevant, currently-valid sections instead of reading every document.
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { loadBaseline } from "./config.mjs";
-import { isActive } from "./docs.mjs";
-import { activeChange, listChanges } from "./changes.mjs";
+import { bodyHash, isActive } from "./docs.mjs";
+import { acceptedFingerprints, activeChange, designWindow, listChanges } from "./changes.mjs";
+import { fileSha256 } from "./util.mjs";
 import { matchAny } from "./glob.mjs";
 import { loadRules } from "./archrules.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
@@ -81,8 +84,46 @@ export function selectItems(index, ids, { depth = 1, includeInactive = false } =
   return { selected: [...selected.values()], missing, redirected };
 }
 
+/**
+ * Which items read from the working tree are not what a human accepted. Only an accepted baseline has
+ * something to compare with (a draft one returns a labeller that marks nothing):
+ * - a file an acceptance fingerprinted: its items are unapproved when the file differs from that fingerprint;
+ * - a file no acceptance fingerprinted: an item is approved only as the ID registry of baseline.json knows it
+ *   (same body hash; a registered ID without a hash, written by an older agd, cannot be told apart).
+ * Returns { label(item) -> "UNAPPROVED" | "UNAPPROVED (pending CR-XXXX)" | null, warning(items) -> line | null }.
+ */
+export function approvalLabels(root, baseline = loadBaseline(root)) {
+  if (baseline.status !== "accepted") return { label: () => null, warning: () => null };
+  const accepted = acceptedFingerprints(baseline);
+  const pending = designWindow(root)?.cr ?? null;
+  const text = pending ? `UNAPPROVED (pending ${pending})` : "UNAPPROVED";
+  const fileMatches = new Map();
+  const unapproved = (item) => {
+    if (item.file in accepted) {
+      if (!fileMatches.has(item.file)) {
+        const file = path.join(root, item.file);
+        fileMatches.set(item.file, existsSync(file) && fileSha256(file) === accepted[item.file]);
+      }
+      return !fileMatches.get(item.file);
+    }
+    const known = baseline.ids?.[item.id];
+    return !known || (Boolean(known.body_sha256) && known.body_sha256 !== bodyHash(item));
+  };
+  const label = (item) => (unapproved(item) ? text : null);
+  const warning = (items) => {
+    const files = [...new Set(items.filter(unapproved).map((i) => i.file))].sort();
+    if (!files.length) return null;
+    return (
+      `> ⚠ UNAPPROVED text below${pending ? ` (pending ${pending})` : ""}: ${files.join(", ")} differ${files.length === 1 ? "s" : ""} from the accepted baseline v${baseline.version}. ` +
+      `Items marked UNAPPROVED are not normative until a human approves them; do not implement against them.`
+    );
+  };
+  return { label, warning };
+}
+
 export function renderContext(root, gov, index, { ids = [], query = "", paths = [], depth = 1, includeInactive = false, maxChars = 24000 }) {
   const baseline = loadBaseline(root);
+  const approval = approvalLabels(root, baseline);
   const comps = paths.length ? componentsForPaths(index, paths) : [];
   const fromComponents = comps.flatMap((c) => c.refs ?? []);
   const fromSearch = query ? searchItems(index, query, { includeInactive }).map((s) => s.item.id) : [];
@@ -90,7 +131,9 @@ export function renderContext(root, gov, index, { ids = [], query = "", paths = 
 
   const out = [];
   out.push(`# Engineering baseline context`);
-  out.push(`Baseline v${baseline.version} (${baseline.status}). Authority: this text is normative. ODD tasks, Engram memories and archived changes are NOT.`);
+  const unapproved = approval.warning(selected.map((s) => s.item));
+  if (unapproved) out.push(unapproved);
+  out.push(`Baseline v${baseline.version} (${baseline.status}). Authority: this text is normative${unapproved ? ", except the items marked UNAPPROVED" : ""}. ODD tasks, Engram memories and archived changes are NOT.`);
   if (comps.length) {
     out.push(`\n## Components for the given paths`);
     for (const c of comps) out.push(`- **${c.id}**: ${c.description ?? ""} — refs: ${(c.refs ?? []).join(", ") || "none"}; contracts: ${(c.contracts ?? []).join(", ") || "none"}`);
@@ -109,7 +152,7 @@ export function renderContext(root, gov, index, { ids = [], query = "", paths = 
   const ordered = [...selected].sort((a, b) => Number(b.direct) - Number(a.direct) || a.item.id.localeCompare(b.item.id));
   let truncated = 0;
   for (const { item, direct } of ordered) {
-    const block = `\n---\n<!-- ${item.id} · ${item.kind} · ${item.status} · ${item.file}:${item.line}${direct ? "" : " · related"} -->\n${item.text}\n`;
+    const block = `\n---\n<!-- ${item.id} · ${item.kind} · ${approval.label(item) ?? item.status} · ${item.file}:${item.line}${direct ? "" : " · related"} -->\n${item.text}\n`;
     if (used + block.length > maxChars) {
       truncated++;
       continue;
@@ -135,8 +178,11 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
   const touchesNormative = paths.filter((p) => matchAny(p, gov.normative_paths));
   const touchesHuman = paths.filter((p) => matchAny(p, gov.human_only_paths));
 
+  const approval = approvalLabels(root, baseline);
   const lines = [];
   lines.push(`# Preflight`);
+  const unapproved = approval.warning(candidateIds.map((id) => index.items.get(id)).filter(Boolean));
+  if (unapproved) lines.push(unapproved);
   lines.push(`**Request:** ${request}`);
   lines.push(`**Baseline:** v${baseline.version} (${baseline.status})${active ? ` · **Active change:** ${active.id} ${active.title ?? ""}` : " · no active change"}`);
   if (baseline.status !== "accepted") lines.push(`\n> ⚠ The baseline is not accepted yet. Only the engineering-bootstrap flow may run; feature work must wait.`);
@@ -145,7 +191,7 @@ export function renderPreflight(root, gov, index, { request, paths = [], ids = [
   for (const id of candidateIds) {
     const it = index.items.get(id);
     if (!it) lines.push(`- ${id} — not in baseline`);
-    else lines.push(`- ${it.id} [${it.status}] ${it.title} — ${it.file}:${it.line}`);
+    else lines.push(`- ${it.id} [${approval.label(it) ?? it.status}] ${it.title} — ${it.file}:${it.line}`);
   }
   if (comps.length) {
     lines.push(`\n## Components touched`);

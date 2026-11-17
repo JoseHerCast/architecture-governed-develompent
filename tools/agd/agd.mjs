@@ -34,8 +34,8 @@ import { renderPlan } from "./lib/plan.mjs";
 import { checkFiles, formatViolation } from "./lib/archrules.mjs";
 import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
-import { formatModelRef } from "./lib/policy.mjs";
-import { availableModels, checkModels, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
+import { BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
+import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
 import { limitRows, limitsFile, readLimits, renderLimits } from "./lib/limits.mjs";
 import { FAMILY_LABELS, activeProfileName, checkProfiles, fallbackSettings, hasProfiles, primaryFamily, seedProfiles } from "./lib/profiles.mjs";
@@ -43,14 +43,23 @@ import { configureProject, harnessRoot, initProject, upgradeProject } from "./li
 import { liveProjects, listProjects, registerProject, registryFile } from "./lib/registry.mjs";
 import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
 import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
-import { AGD_VERSION, AgdError, readJsonc, requireProjectRoot, spawnPortable } from "./lib/util.mjs";
+import { AGD_VERSION, AgdError, findProjectRoot, nowIso, readJsonc, requireProjectRoot, spawnPortable, writeJson } from "./lib/util.mjs";
 import { verifyDiff, verifyProject } from "./lib/verify.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BOOLEAN_FLAGS = new Set(["in-harness", 
-  "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
-  "check", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
-]);
+
+/**
+ * Human-only commands leave a stamp in the project's local state while they run. The guard reads it after
+ * an agent's shell call: files such a command wrote meanwhile (an approval typed in another terminal) are
+ * the human's and are not restored.
+ */
+function stampHumanCommand(root, command) {
+  try {
+    if (root && existsSync(path.join(root, PATHS.governance))) writeJson(path.join(root, PATHS.cliActivity), { at: nowIso(), command });
+  } catch {
+    // the stamp is a courtesy to the guard; the command itself must not fail for it
+  }
+}
 
 export function parseArgs(argv) {
   const positionals = [];
@@ -187,6 +196,11 @@ async function main(argv) {
   const [cmd, sub, ...rest] = positionals;
   if (!cmd || flags.help || cmd === "help") return out(HELP);
   if (cmd === "version" || cmd === "--version") return out(AGD_VERSION);
+  if (classifyAgd(argv, { design: true }).kind === "human") {
+    const stamp = () => stampHumanCommand(findProjectRoot(typeof flags.cwd === "string" ? flags.cwd : undefined), positionals.slice(0, 2).join(" "));
+    stamp();
+    process.once("exit", stamp); // long commands are stamped again when they end
+  }
 
   switch (cmd) {
     case "install": {
@@ -290,7 +304,10 @@ async function main(argv) {
       return;
     }
     case "upgrade": {
-      const { actions } = upgradeProject(sub ?? requireProjectRoot(), { force: Boolean(flags.force) });
+      const target = path.resolve(sub ?? requireProjectRoot());
+      stampHumanCommand(target, "upgrade");
+      const { actions } = upgradeProject(target, { force: Boolean(flags.force) });
+      stampHumanCommand(target, "upgrade");
       printActions(actions.length ? actions : [{ kind: "ok", path: "everything up to date" }]);
       return;
     }
@@ -412,11 +429,7 @@ async function main(argv) {
         const models = loadModels(root);
         const agents = opencodeDebugAgents(root);
         out(`Effective models as resolved by OpenCode (mode ${models.mode}):`);
-        for (const a of agents) {
-          const role = models.agents?.[a.id];
-          if (!role && !flags.all) continue;
-          out(`  ${a.id.padEnd(22)} ${(role ?? "-").padEnd(20)} ${a.model ? formatModelRef(a.model) : "(session model)"}`);
-        }
+        for (const row of effectiveModelRows(models, agents, { designWindow: designWindow(root), all: Boolean(flags.all) })) out(row);
         return;
       }
       if (sub === "profile" || sub === "profiles") return profileCommand(root, sub, rest, flags);
@@ -607,8 +620,10 @@ function updateCommand(components, flags) {
   const projects = flags["all-projects"] ? liveProjects() : list(flags.projects).map((p) => path.resolve(p));
   for (const p of projects) {
     out(`\n→ project ${p}`);
+    stampHumanCommand(p, "update");
     const { actions } = upgradeProject(p, { force: Boolean(flags.force) });
     printActions(actions.length ? actions : [{ kind: "ok", path: "managed files up to date" }]);
+    stampHumanCommand(p, "update");
     const gov = loadGovernance(p);
     const st = bmadStatus(p);
     const pinnedBmad = nextStack.components["bmad-method"].version;

@@ -26,7 +26,7 @@ Not fixable in agd: the instruction load added by the user's global Gentle AI co
   - `agd verify` warns about malformed criteria in proposed CRs
   - open questions block approval; the digest shows a review verdict when a review exists
   - the guard injects the plan of the started change when several CRs are approved
-- [ ] T2 Guard hardening
+- [x] T2 Guard hardening
   - hidden human-only commands use the same classifier as direct ones
   - agents' own prompts, skills, plugin and CI workflows become human-only paths
   - protected trees are snapshotted around each shell call: changes outside a window are reverted and
@@ -67,9 +67,10 @@ Not fixable in agd: the instruction load added by the user's global Gentle AI co
 | Task | Route | Status | Evidence |
 |---|---|---|---|
 | T1 | delegated writer (2+ non-trivial files) | done | RED: 7 new tests failed plus plan.test.mjs failing to load; GREEN: npm test 133/133 (parent re-ran). Window state gains `snapshot` (hash per normative file at open); approval accepts every normative file changed since then and lists unrecorded ones as "Edited outside the agent". New codes `CR_NOT_PROPOSED`, `CR_OPEN_QUESTIONS`, `DESIGN_WINDOW_NO_SNAPSHOT`; flag `change new --criteria`; front matter `open_questions`; review lines `Verdict:` and `Reviewed:`. Open: another CR approved while a window is open can still take a human edit made during that window; `verify --strict` now fails on incomplete proposed CRs (matters for T3). |
+| T2 | delegated writer | done | RED: 12 new tests failed, then 1 more for the HEAD rule; GREEN: npm test 146/146 and loopback host test 5/5 on Windows (parent ran both). One classifier (`classifyAgd`) for direct and wrapped agd commands. `AGD_HUMAN_ONLY_PATHS` always merged. Shell snapshot: changed protected files are restored unless their content is what Git has at HEAD (`kept_committed`); discarded versions go to `.engineering/local/reverted/`; the note is appended to the tool result (the host cannot fail a completed call). New keys `runtime.protect_shell_writes`, `runtime.protect_shell_max_file_bytes`, top-level `design_window_role` in models.json; preflight validity default 4 h (projects seeded with 12 keep it). Known limits: text filter is bypassable by indirection (the snapshot is the backstop); text mentioning a human-only agd command is denied even in a commit message; write-and-commit in one call is kept (CI fingerprints catch it); session model reload on window open unverified. |
 
 ## Residual (cannot be closed by a tool)
 
 ## Next step
 
-T2.
+T3.

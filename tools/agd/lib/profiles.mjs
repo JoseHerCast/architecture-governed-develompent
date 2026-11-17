@@ -115,9 +115,21 @@ export function nextAvailable(chain, isCurrent, isAvailable) {
   return last && !isCurrent(last) ? last : null;
 }
 
+/**
+ * The role of an agent. While a design window is open (`ctx.designWindow`), a governed agent listed in the
+ * optional `design_window_role` map ({ "agd": "architecture" }) takes that role, provided the role exists.
+ * `usual` is the role from `agents`, whatever the window.
+ */
+export function agentRole(models, agent, ctx = {}) {
+  const usual = models?.agents?.[agent] ?? null;
+  const design = usual && ctx.designWindow?.cr ? models.design_window_role?.[agent] : null;
+  const role = design && models.roles?.[design] ? design : usual;
+  return { role, usual, design: role !== usual };
+}
+
 /** The chain for an agent: its role's, or the `fallback.default_role` chain for agents without a role. */
-export function chainFor(models, agent) {
-  const role = models.agents?.[agent] ?? fallbackSettings(models).default_role ?? null;
+export function chainFor(models, agent, ctx = {}) {
+  const role = agentRole(models, agent, ctx).role ?? fallbackSettings(models).default_role ?? null;
   return { role, chain: (role && models.roles?.[role]?.models) || [] };
 }
 

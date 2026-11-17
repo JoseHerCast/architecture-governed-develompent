@@ -130,8 +130,8 @@ test("human-only commands cannot be smuggled; preflight detection", async () => 
   deny("curl -u opencode:pw http://127.0.0.1:4096/api/session/ses_1/shell");
   allow('node .engineering/agd/agd.mjs preflight "the change approve flow is broken"');
   allow('node .engineering/agd/agd.mjs context --search "install update"');
-  assert.ok(runsPreflight('cd app && node .engineering/agd/agd.mjs preflight "fix" --paths src/a.py'));
-  assert.ok(runsPreflight('agd preflight "x"'));
+  assert.ok(runsPreflight('cd app && node .engineering/agd/agd.mjs preflight "fix the triage flow" --paths src/a.py'));
+  assert.ok(runsPreflight('agd preflight "add alert enrichment"'));
   assert.ok(!runsPreflight('echo "agd preflight"'));
   assert.ok(!runsPreflight('node .engineering/agd/agd.mjs context FR-1'));
 });
@@ -179,4 +179,128 @@ test("agents may not open or close a design window, even wrapped", () => {
   deny(`curl -X POST -d '{"command":"node .engineering/agd/agd.mjs change design CR-1"}' http://localhost:4096/x`);
   deny(`python -c "import os; os.system('agd change design CR-1')"`);
   assert.equal(evaluateShell(gov, 'node .engineering/agd/agd.mjs preflight "the change design window"').effect, null);
+});
+
+test("human-only commands: one classifier for direct and wrapped forms; read-only forms pass", () => {
+  const effect = (c, ctx = {}) => evaluateShell(gov, c, ctx).effect;
+  const denied = [
+    "agd models profile fast",
+    "agd upgrade --force",
+    "agd --json upgrade",
+    'bash -c "agd models profile fast"',
+    "sh -c 'agd upgrade --force'",
+    "cmd /c agd upgrade --force",
+    'cmd /c "agd.cmd models profiles init"',
+    'powershell -c "agd models profile fast"',
+    'powershell -NoProfile -Command "& agd.ps1 upgrade"',
+    "env X=1 agd models profile fast",
+    'bash -c "node .engineering/agd/agd.mjs upgrade"',
+    'bash -lc "node .engineering/agd/agd.mjs --cwd . change approve CR-0001 --ack"',
+    "npm test && agd configure",
+    "npm test; agd models profile fast",
+    "echo $(agd upgrade --force)",
+    "echo `agd change start CR-0001`",
+    "xargs agd bmad install",
+    "bash -c 'agd bmad prune'",
+    `python -c "import subprocess; subprocess.run(['agd','upgrade'])"`,
+    'bash -c "agd init ../other"',
+    'sh -c "agd projects add ."',
+    'bash -c "agd docs new prd"',
+    `node -e "require('child_process').execSync('agd change close CR-0001 --met all')"`,
+  ];
+  for (const c of denied) {
+    const d = evaluateShell(gov, c);
+    assert.equal(d.effect, "deny", `deny: ${c}`);
+    assert.equal(d.code, "AGD_HUMAN_COMMAND", c);
+    assert.match(d.message, /!agd /, `the denial names the command the user types: ${c}`);
+  }
+  const allowed = [
+    "agd status", "agd verify --strict", "agd context FR-1 --depth 2", 'agd preflight "add alert enrichment" --paths src/a.py',
+    "agd plan CR-0001", "agd change show CR-0001", "agd change list", "agd change digest CR-0001", "agd change",
+    'agd change new "Add enrichment" --type feature --scope "src/**"', "agd change draft CR-0001 docs/product/business-rules.md",
+    'agd change adr CR-0001 "Use ports"', "agd models profile", "agd models check --json", "agd models show", "agd limits --json",
+    "agd usage --since 7d", "agd routing report", "agd doctor", "agd arch check", "agd docs", "agd bmad status", "agd --cwd . status", "agd --help",
+    'bash -c "agd status && agd models profile"', "env X=1 agd verify", 'sh -c "node .engineering/agd/agd.mjs change digest CR-0001"',
+    'git commit -m "fix: agd is slower than before"', "cat .opencode/agents/agd.md", "ls harness/opencode/plugins/agd-guard.js",
+  ];
+  for (const c of allowed) assert.equal(effect(c), null, `allow: ${c}`);
+  assert.equal(effect("agd frobnicate"), "deny", "an unknown subcommand run directly stays denied");
+  assert.equal(effect('bash -c "agd docs new prd"', { designWindow: { cr: "CR-0001", files: [] } }), null, "docs new inside a design window");
+});
+
+test("default human-only paths cover the agents' own governance; older governance files keep them", async () => {
+  const { parseGovernance } = await import("../../tools/agd/lib/config.mjs");
+  const owned = [".opencode/agents/agd.md", ".opencode/skills/engineering-preflight/SKILL.md", ".opencode/plugins/agd-guard.js", ".opencode/plugins/other.js",
+    ".opencode/commands/x.md", ".opencode/opencode.jsonc", ".github/workflows/ci.yml", ".github/workflows/engineering-gates.yml", ".github/CODEOWNERS"];
+  for (const f of owned) assert.equal(evaluateEdit(gov, f).code, "AGD_HUMAN_ONLY", f);
+  for (const f of ["changes/approved/CR-0001-x/change.md", "changes/archived/x.md", ".engineering/models.json", ".claude/settings.json"]) assert.equal(evaluateEdit(gov, f).code, "AGD_HUMAN_ONLY", `kept: ${f}`);
+  const older = parseGovernance(JSON.stringify({ schema_version: 1, human_only_paths: ["changes/approved/**", "secrets/**"] }));
+  assert.ok(older.human_only_paths.includes("secrets/**") && older.human_only_paths.includes("changes/approved/**"), "the project's own list is kept");
+  for (const f of owned) assert.equal(evaluateEdit(older, f).code, "AGD_HUMAN_ONLY", `merged: ${f}`);
+  assert.equal(evaluateEdit(older, ".claude/settings.json").effect, null, "paths the project removed and agd does not own stay removed");
+  assert.equal(new Set(older.human_only_paths).size, older.human_only_paths.length, "no duplicates");
+  assert.equal(evaluateShell(gov, "rm -rf .opencode/plugins").effect, "deny");
+  assert.equal(evaluateShell(gov, "echo x >> .github/workflows/ci.yml").effect, "deny");
+});
+
+test("git: staging and committing protected paths is allowed; anything that writes the working tree is not", () => {
+  const effect = (c) => evaluateShell(gov, c, { agent: "agd" }).effect;
+  for (const c of [
+    "git add docs changes .engineering/baseline.json",
+    "git add -A changes/approved docs",
+    'git commit -m "docs: approve CR-0001" -m "Change-Request: CR-0001"',
+    'git commit -m "docs: approve CR-0001" -- docs changes .engineering/baseline.json',
+    'git add docs changes .engineering/baseline.json && git commit -m "docs: approve CR-0001" -m "Change-Request: CR-0001"',
+    "git status --short docs", "git diff --stat -- docs .engineering/baseline.json", "git log -3 -- docs", "git show HEAD:docs/product/business-rules.md",
+  ]) assert.equal(effect(c), null, `allow: ${c}`);
+  for (const c of [
+    "git checkout HEAD~1 -- docs", "git checkout -- .engineering/baseline.json", "git restore docs/product/business-rules.md", "git reset --hard HEAD~1 -- docs",
+    "git apply docs/x.patch", "git stash push docs", "git clean -fd docs", "git rm docs/product/business-rules.md", "git mv docs/a.md docs/b.md",
+    "git add docs && git checkout HEAD~1 -- docs",
+  ]) assert.equal(effect(c), "deny", `deny: ${c}`);
+});
+
+test("preflight detection: help, an empty or a too-short request do not count; declared paths and IDs are read", async () => {
+  const { preflightDeclaration, runsPreflight } = await import("../../tools/agd/lib/policy.mjs");
+  for (const c of ["agd preflight --help", "agd preflight -h", "agd preflight", 'agd preflight ""', 'agd preflight "x"', 'agd preflight "fix it"', "agd preflight --paths src/a.py",
+    'agd preflight "add alert enrichment" --help', 'echo "agd preflight add alert enrichment"']) assert.ok(!runsPreflight(c), `does not count: ${c}`);
+  assert.ok(runsPreflight("node .engineering/agd/agd.mjs preflight add alert enrichment"));
+  assert.deepEqual(preflightDeclaration('cd app && agd preflight "add alert enrichment" --paths src/a.py,src/b/ --ids FR-1,BR-2 --paths=tests/a.test.js'), {
+    request: "add alert enrichment",
+    paths: ["src/a.py", "src/b/", "tests/a.test.js"],
+    ids: ["FR-1", "BR-2"],
+  });
+  assert.equal(preflightDeclaration("agd status"), null);
+  assert.equal(DEFAULT_GOVERNANCE.runtime.preflight_ttl_hours, 4);
+});
+
+test("design_window_role: used only while a design window is open; without the key nothing changes", async () => {
+  const { agentRule } = await import("../../tools/agd/lib/policy.mjs");
+  const { chainFor } = await import("../../tools/agd/lib/profiles.mjs");
+  const { effectiveModelRows } = await import("../../tools/agd/lib/routing.mjs");
+  const models = {
+    mode: "enforce",
+    roles: { orchestration: { models: ["openai/gpt-6.1-terra"] }, architecture: { models: ["anthropic/claude-opus-5-5"] } },
+    agents: { agd: "orchestration", "gentle-ai-worker": "orchestration" },
+    design_window_role: { agd: "architecture", ghost: "architecture", "gentle-ai-worker": "missing-role" },
+  };
+  const window = { cr: "CR-0001", files: [] };
+  const opus = { providerID: "anthropic", id: "claude-opus-5-5" };
+  const terra = { providerID: "openai", id: "gpt-6.1-terra" };
+  assert.equal(agentRule(models, "agd").role, "orchestration");
+  assert.deepEqual(agentRule(models, "agd", { designWindow: window }), { role: "architecture", models: ["anthropic/claude-opus-5-5"] });
+  assert.equal(agentRule(models, "gentle-ai-worker", { designWindow: window }).role, "orchestration", "a role that does not exist is ignored");
+  assert.equal(agentRule(models, "ghost", { designWindow: window }), null, "the key never maps an agent the policy does not govern");
+  assert.equal(chainFor(models, "agd", { designWindow: window }).role, "architecture");
+  assert.equal(chainFor(models, "agd").role, "orchestration");
+  assert.equal(classifyRoute(models, { agent: "agd", model: opus }).status, "violation");
+  const inside = classifyRoute(models, { agent: "agd", model: opus, designWindow: window });
+  assert.deepEqual([inside.status, inside.role], ["compliant", "architecture"]);
+  assert.equal(classifyRoute(models, { agent: "agd", model: terra, designWindow: window }).status, "compliant", "a session still on the usual model is not blocked");
+  const { design_window_role: _, ...plain } = models;
+  assert.equal(agentRule(plain, "agd", { designWindow: window }).role, "orchestration");
+  const rows = (w) => effectiveModelRows(models, [{ id: "agd", model: terra }, { id: "build" }], { designWindow: w }).join("\n");
+  assert.match(rows(null), /agd\s+orchestration\s+openai\/gpt-6\.1-terra\s+\(design window: architecture\)/);
+  assert.match(rows(window), /agd\s+architecture\s.*design window CR-0001 open/);
+  assert.doesNotMatch(rows(null), /build/);
 });

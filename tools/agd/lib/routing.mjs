@@ -2,8 +2,25 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { PATHS, loadModels } from "./config.mjs";
-import { parseModelRef } from "./policy.mjs";
+import { formatModelRef, parseModelRef } from "./policy.mjs";
+import { agentRole } from "./profiles.mjs";
 import { execPortable } from "./util.mjs";
+
+/**
+ * Lines of `agd models show`: agent, the role in force, the model OpenCode resolved, and the design-window
+ * role when the policy has one. `agents` is the output of `opencode debug agents`.
+ */
+export function effectiveModelRows(models, agents, { designWindow = null, all = false } = {}) {
+  const rows = [];
+  for (const a of agents) {
+    const { role, usual, design } = agentRole(models, a.id, { designWindow });
+    if (!role && !all) continue;
+    const mapped = usual ? models.design_window_role?.[a.id] : null;
+    const note = design ? `  (design window ${designWindow.cr} open; usually ${usual})` : mapped ? `  (design window: ${mapped})` : "";
+    rows.push(`  ${a.id.padEnd(22)} ${(role ?? "-").padEnd(20)} ${a.model ? formatModelRef(a.model) : "(session model)"}${note}`);
+  }
+  return rows;
+}
 
 export function parseSince(value) {
   if (!value) return 0;

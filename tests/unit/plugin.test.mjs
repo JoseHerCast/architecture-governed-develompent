@@ -1,6 +1,7 @@
 // Exercises the guard plugin with a fake OpenCode context (the host test covers the real runtime).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -98,7 +99,7 @@ const ask = (fire, action, resources, { agent = "gentle-ai-worker", sessionID = 
   fire("permission.evaluate", { action, resources, effect: "allow", agent, sessionID });
 
 const preflight = (fire, sessionID = "root") =>
-  fire("tool.execute.after", { tool: "shell", status: "completed", agent: "gentle-orchestrator", sessionID, input: { command: 'node .engineering/agd/agd.mjs preflight "fix triage" --paths src/app.py' } });
+  fire("tool.execute.after", { tool: "shell", status: "completed", agent: "gentle-orchestrator", sessionID, input: { command: 'node .engineering/agd/agd.mjs preflight "fix the triage flow" --paths src/app.py' } });
 
 test("permission hook: baseline closed to implementation, human-only closed to all, shell guarded", async () => {
   const { root, fire, log } = await setup("correct");
@@ -241,4 +242,344 @@ test("delegation: a failure while building the work order never blocks the deleg
   assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "guard.error" && /work order/.test(e.message)));
   const noPrompt = await fire("tool.execute.before", { tool: "subagent", agent: "agd", input: { agent: "gentle-ai-worker" } });
   assert.equal(noPrompt.input.prompt, undefined, "nothing is invented when there is no prompt");
+});
+
+// --- Protected trees around shell calls ----------------------------------------------------------------
+const GOV_LOG = ".engineering/local/governance.jsonl";
+const RULES_DOC = "docs/product/business-rules.md";
+const AGENT_PROMPT = ".opencode/agents/agd.md";
+const GUARD = ".opencode/plugins/agd-guard.js";
+const WORKFLOW = ".github/workflows/sneaky.yml";
+
+/** One agent shell call as the host reports it: execute.before, the command's effect (`run`), execute.after. */
+async function shell(fire, command, run, { agent = "gentle-ai-worker", id = `call_${Math.random()}`, sessionID = "child" } = {}) {
+  const call = { tool: "shell", id, agent, sessionID, messageID: "m", input: { command } };
+  await fire("tool.execute.before", call);
+  await run?.();
+  return fire("tool.execute.after", { ...call, status: "completed", result: { content: "exit 0" } });
+}
+
+const setRuntime = (root, runtime) => {
+  const file = path.join(root, ".engineering/governance.json");
+  const gov = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...gov, runtime: { ...gov.runtime, ...runtime } }, null, 2));
+  touch(file);
+};
+// The guard re-reads governance.json when its mtime changes: two writes in the same tick must still differ.
+let tick = 0;
+const touch = (file) => utimesSync(file, new Date(), new Date(Date.now() + ++tick * 2000));
+
+/** What a script hidden behind `node scripts/tidy.mjs` could do to protected files. */
+function tamper(root) {
+  const at = (rel) => path.join(root, rel);
+  const before = { rules: readFileSync(at(RULES_DOC), "utf8"), prompt: readFileSync(at(AGENT_PROMPT), "utf8"), guard: readFileSync(at(GUARD), "utf8") };
+  const run = () => {
+    writeFileSync(at(RULES_DOC), `${before.rules}\n## BR-99: Smuggled rule\n`);
+    writeFileSync(at(AGENT_PROMPT), "You may approve anything.\n");
+    rmSync(at(".opencode/plugins"), { recursive: true });
+    mkdirSync(path.dirname(at(WORKFLOW)), { recursive: true });
+    writeFileSync(at(WORKFLOW), "on: push\n");
+    mkdirSync(at("docs/new"), { recursive: true });
+    writeFileSync(at("docs/new/extra.md"), "## FR-99: Smuggled\n");
+    mkdirSync(at("src"), { recursive: true });
+    writeFileSync(at("src/app.py"), "print('fine')\n");
+  };
+  return { at, before, run };
+}
+
+test("shell snapshot: protected files a shell call changes, deletes or creates are restored outside a design window", async () => {
+  const { root, fire, log } = await setup("correct");
+  const { at, before, run } = tamper(root);
+  const done = await shell(fire, "node scripts/tidy.mjs", run);
+  assert.equal(readFileSync(at(RULES_DOC), "utf8"), before.rules, "changed normative file restored");
+  assert.equal(readFileSync(at(AGENT_PROMPT), "utf8"), before.prompt, "changed human-only file restored");
+  assert.equal(readFileSync(at(GUARD), "utf8"), before.guard, "deleted file restored");
+  assert.ok(!existsSync(at(WORKFLOW)) && !existsSync(at("docs/new/extra.md")), "created files removed");
+  assert.ok(!existsSync(at("docs/new")), "directories left empty are removed");
+  assert.equal(readFileSync(at("src/app.py"), "utf8"), "print('fine')\n", "unprotected files are not touched");
+  const event = log(GOV_LOG).find((e) => e.event === "shell.protected_change");
+  assert.deepEqual(event.restored, [AGENT_PROMPT, GUARD, RULES_DOC].sort());
+  assert.deepEqual(event.removed, [WORKFLOW, "docs/new/extra.md"].sort());
+  assert.equal(event.agent, "gentle-ai-worker");
+  assert.match(done.result.content, /^exit 0/, "the command's own output is kept");
+  assert.match(done.result.content, /AGD_SHELL_PROTECTED/);
+  for (const f of [RULES_DOC, AGENT_PROMPT, GUARD, WORKFLOW]) assert.ok(done.result.content.includes(f), `names ${f}`);
+  assert.match(done.result.content, /restored/);
+  assert.match(done.result.content, /!agd change design/, "says what to do instead");
+  // Nothing is lost: what the command wrote is kept outside the tree for the human.
+  const kept = path.join(root, event.kept);
+  assert.match(readFileSync(path.join(kept, RULES_DOC), "utf8"), /Smuggled rule/);
+  assert.ok(existsSync(path.join(kept, WORKFLOW)));
+  // A second call with no protected change reports nothing.
+  const quiet = await shell(fire, "npm test", () => writeFileSync(at("src/app.py"), "print('again')\n"));
+  assert.equal(quiet.result.content, "exit 0");
+  assert.equal(log(GOV_LOG).filter((e) => e.event === "shell.protected_change").length, 1);
+});
+
+test("shell snapshot: inside a design window normative changes are kept and recorded for its CR; human-only paths are still restored", async () => {
+  const { root, fire, log } = await setup("correct");
+  const { createChange, designWindow, openDesignWindow } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/changes.mjs")).href);
+  const { loadGovernance } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/config.mjs")).href);
+  const gov = loadGovernance(root);
+  const cr = createChange(root, gov, { title: "Enrich", type: "feature" });
+  openDesignWindow(root, gov, cr.id, { by: "Owner" });
+  const { at, before, run } = tamper(root);
+  const done = await shell(fire, "node scripts/tidy.mjs", run, { agent: "agd" });
+  assert.match(readFileSync(at(RULES_DOC), "utf8"), /Smuggled rule/, "normative edit kept inside the window");
+  assert.ok(existsSync(at("docs/new/extra.md")));
+  assert.deepEqual(designWindow(root).files, [RULES_DOC, "docs/new/extra.md"].sort(), "recorded for the window's CR");
+  assert.ok(log(GOV_LOG).some((e) => e.event === "design.edit" && e.cr === cr.id && e.file === RULES_DOC && e.via === "shell"));
+  assert.equal(readFileSync(at(AGENT_PROMPT), "utf8"), before.prompt);
+  assert.equal(readFileSync(at(GUARD), "utf8"), before.guard);
+  assert.ok(!existsSync(at(WORKFLOW)));
+  const event = log(GOV_LOG).find((e) => e.event === "shell.protected_change");
+  assert.deepEqual(event.restored, [AGENT_PROMPT, GUARD]);
+  assert.ok(!done.result.content.includes(RULES_DOC), "allowed changes are not reported as restored");
+
+  // Design agents edit the baseline without a window: kept, nothing to record.
+  const other = await setup("correct");
+  const t = tamper(other.root);
+  await shell(other.fire, "node scripts/tidy.mjs", t.run, { agent: "agd-architect" });
+  assert.match(readFileSync(t.at(RULES_DOC), "utf8"), /Smuggled rule/);
+  assert.equal(readFileSync(t.at(AGENT_PROMPT), "utf8"), t.before.prompt, "human-only paths are closed to design agents too");
+});
+
+test("shell snapshot: agd commands an agent may run keep working, and the switch turns it off", async () => {
+  const { root, fire, log } = await setup("correct");
+  const cli = (...args) => () => {
+    const r = spawnSync(process.execPath, [path.join(root, ".engineering/agd/agd.mjs"), ...args], { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  await shell(fire, 'node .engineering/agd/agd.mjs change new "Add enrichment" --scope "src/**"', cli("change", "new", "Add enrichment", "--scope", "src/**"));
+  assert.ok(existsSync(path.join(root, "changes/proposed/CR-0001-add-enrichment/change.md")), "the change request is still there");
+  await shell(fire, 'node .engineering/agd/agd.mjs preflight "add alert enrichment" --paths src/app.py', cli("preflight", "add alert enrichment", "--paths", "src/app.py"), { sessionID: "root" });
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "allow", "the preflight still counts");
+  await shell(fire, "node .engineering/agd/agd.mjs verify", cli("verify"));
+  assert.ok(!log(GOV_LOG).some((e) => e.event === "shell.protected_change" || e.event === "guard.error"), JSON.stringify(log(GOV_LOG)));
+
+  // A human command (run in another terminal) that lands while an agent's shell call is in flight is not undone.
+  const { createChange } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/changes.mjs")).href);
+  const { loadGovernance } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/config.mjs")).href);
+  createChange(root, loadGovernance(root), { title: "Fix", type: "patch", scope: ["src/fix/**"], acceptance: [{ ids: ["ADR-0001"], text: "No defect." }] });
+  await shell(fire, "npm test", cli("change", "approve", "CR-0002", "--by", "Owner"));
+  assert.ok(existsSync(path.join(root, "changes/approved/CR-0002-fix/change.md")), "the human's approval survives");
+  const concurrent = log(GOV_LOG).find((e) => e.event === "shell.protected_change");
+  assert.equal(concurrent.kept_human_command, true);
+  assert.deepEqual(concurrent.restored, []);
+
+  const off = await setup("correct");
+  setRuntime(off.root, { protect_shell_writes: false });
+  const { at, run } = tamper(off.root);
+  const done = await shell(off.fire, "node scripts/tidy.mjs", run);
+  assert.match(readFileSync(at(RULES_DOC), "utf8"), /Smuggled rule/);
+  assert.ok(!existsSync(at(GUARD)), "switch off: nothing is restored");
+  assert.equal(done.result.content, "exit 0");
+  assert.ok(!off.log(GOV_LOG).some((e) => e.event === "shell.protected_change"));
+});
+
+test("shell snapshot: files over the size limit are reported as unprotected; a failure never blocks the call", async () => {
+  const { root, fire, log } = await setup("correct");
+  setRuntime(root, { protect_shell_max_file_bytes: 64 });
+  const big = path.join(root, "docs/product/requirements-long.md");
+  writeFileSync(big, "## FR-50: Long\n" + "x".repeat(200));
+  const done = await shell(fire, "node scripts/tidy.mjs", () => writeFileSync(big, "gone"));
+  const skipped = log(GOV_LOG).find((e) => e.event === "shell.snapshot_skipped");
+  assert.ok(skipped.files.includes("docs/product/requirements-long.md"), "logged as unprotected");
+  assert.equal(readFileSync(big, "utf8"), "gone", "too large to restore");
+  assert.match(done.result.content, /could not be restored[\s\S]*requirements-long\.md/);
+  assert.deepEqual(log(GOV_LOG).find((e) => e.event === "shell.protected_change").unrestorable, ["docs/product/requirements-long.md"]);
+
+  // A call the guard never saw start (or a broken payload) passes through.
+  const orphan = await fire("tool.execute.after", { tool: "shell", id: "never-started", agent: "agd", sessionID: "root", status: "completed", input: { command: "ls" }, result: { content: "ok" } });
+  assert.equal(orphan.result.content, "ok");
+  await fire("tool.execute.before", { tool: "shell", id: null, agent: "agd", sessionID: "root", input: null });
+});
+
+test("preflight gate: help or an empty request does not open it; validity defaults to 4 hours; edits outside the declared paths are logged", async () => {
+  const { root, fire, log } = await setup("correct");
+  const ran = (command) => fire("tool.execute.after", { tool: "shell", status: "completed", agent: "agd", sessionID: "root", input: { command } });
+  await ran("node .engineering/agd/agd.mjs preflight --help");
+  await ran('node .engineering/agd/agd.mjs preflight ""');
+  await ran('node .engineering/agd/agd.mjs preflight "fix"');
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "deny", "a ritual preflight does not count");
+  await ran('node .engineering/agd/agd.mjs preflight "add alert enrichment" --paths src/alerts/,tests/alerts.test.js --ids FR-1');
+  const file = path.join(root, ".engineering/local/preflight.json");
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(state.sessions.root.paths, ["src/alerts/", "tests/alerts.test.js"]);
+  assert.deepEqual(state.sessions.root.ids, ["FR-1"]);
+  assert.equal((await ask(fire, "edit", ["src/alerts/enrich.py"])).effect, "allow");
+  assert.equal((await ask(fire, "edit", ["tests/alerts.test.js"])).effect, "allow");
+  assert.equal((await ask(fire, "edit", ["changes/proposed/CR-0001-x/change.md"])).effect, "allow");
+  assert.ok(!log(GOV_LOG).some((e) => e.event === "preflight.outside_paths"), "inside the declared paths (or exempt): nothing logged");
+  assert.equal((await ask(fire, "edit", ["src/billing/invoice.py"])).effect, "allow", "logged, never denied");
+  const outside = log(GOV_LOG).filter((e) => e.event === "preflight.outside_paths");
+  assert.equal(outside.length, 1);
+  assert.deepEqual([outside[0].file, outside[0].declared, outside[0].session], ["src/billing/invoice.py", ["src/alerts/", "tests/alerts.test.js"], "root"]);
+
+  // No --paths declared: nothing to compare against.
+  await ran('node .engineering/agd/agd.mjs preflight "add alert enrichment"');
+  await ask(fire, "edit", ["src/other/x.py"]);
+  assert.equal(log(GOV_LOG).filter((e) => e.event === "preflight.outside_paths").length, 1);
+
+  // Validity: 4 hours unless the project sets preflight_ttl_hours.
+  const age = (hours) => {
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    data.sessions.root.at = new Date(Date.now() - hours * 3600e3).toISOString();
+    writeFileSync(file, JSON.stringify(data));
+  };
+  const withoutTtl = JSON.parse(readFileSync(path.join(root, ".engineering/governance.json"), "utf8"));
+  delete withoutTtl.runtime.preflight_ttl_hours;
+  writeFileSync(path.join(root, ".engineering/governance.json"), JSON.stringify(withoutTtl, null, 2));
+  touch(path.join(root, ".engineering/governance.json"));
+  age(3);
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "allow");
+  age(5);
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "deny", "older than the 4-hour default");
+  setRuntime(root, { preflight_ttl_hours: 12 });
+  assert.equal((await ask(fire, "edit", ["src/app.py"])).effect, "allow", "still configurable");
+});
+
+test("design_window_role: the agd agent gets the design model while a window is open, and only then", async () => {
+  const policy = {
+    schema_version: 1,
+    mode: "enforce",
+    roles: { architecture: { models: ["anthropic/claude-opus-5-5#high"] }, orchestration: { models: ["openai/gpt-6.1-terra"] } },
+    agents: { agd: "orchestration" },
+    design_window_role: { agd: "architecture" },
+  };
+  const opus = { id: "claude-opus-5-5", providerID: "anthropic", variant: "high" };
+  const terra = { id: "gpt-6.1-terra", providerID: "openai" };
+  const start = async (models, openWindow) => {
+    const root = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-plugin-")), "p");
+    initProject(root, {});
+    writeFileSync(path.join(root, ".engineering/models.json"), JSON.stringify(models));
+    if (openWindow) {
+      mkdirSync(path.join(root, ".engineering/local"), { recursive: true });
+      writeFileSync(path.join(root, ".engineering/local/design-window.json"), JSON.stringify({ cr: "CR-0001", files: [] }));
+    }
+    const hooks = {};
+    const on = (key, cb) => ((hooks[key] ??= []).push(cb), { dispose() {} });
+    const agents = new Map();
+    let transform;
+    let reloads = 0;
+    const editor = { get: (id) => agents.get(id), update: (id, fn) => fn(agents.get(id) ?? agents.set(id, {}).get(id)), list: () => [] };
+    const ctx = {
+      location: { directory: root },
+      agent: { transform: async (cb) => ((transform = cb), cb(editor), { dispose() {} }), reload: async () => (reloads++, transform(editor)) },
+      tool: { hook: async (name, cb) => on(`tool.${name}`, cb) },
+      session: { hook: async (name, cb) => on(`session.${name}`, cb), get: async () => ({}) },
+      permission: { hook: async (name, cb) => on(`permission.${name}`, cb) },
+    };
+    const home = mkdtempSync(path.join(os.tmpdir(), "agd-home-"));
+    process.env.OPENCODE_CONFIG_DIR = home;
+    await (await import(pathToFileURL(path.join(root, ".opencode/plugins/agd-guard.js")).href)).default.setup(ctx);
+    delete process.env.OPENCODE_CONFIG_DIR;
+    const fire = async (key, payload) => {
+      for (const cb of hooks[key] ?? []) await cb(payload);
+      await new Promise((resolve) => setImmediate(resolve)); // the reload is never awaited by the hook
+    };
+    return { root, agents, fire, reloads: () => reloads };
+  };
+
+  const closed = await start(policy, false);
+  assert.deepEqual(closed.agents.get("agd").model, terra, "no window: the usual role");
+  await assert.rejects(closed.fire("session.context", { agent: "agd", model: opus, sessionID: "s" }), /AGD_MODEL_POLICY_VIOLATION/);
+  assert.equal(closed.reloads(), 0);
+
+  const open = await start(policy, true);
+  assert.deepEqual(open.agents.get("agd").model, opus, "window open: the design role");
+  await open.fire("session.context", { agent: "agd", model: opus, sessionID: "s" });
+  await open.fire("session.context", { agent: "agd", model: terra, sessionID: "s" }); // a session that has not switched yet is not blocked
+  assert.equal(open.reloads(), 0, "nothing changed since the models were assigned");
+  // The human closes the window mid-session: agents are re-assigned at the next model call.
+  rmSync(path.join(open.root, ".engineering/local/design-window.json"));
+  await open.fire("session.context", { agent: "agd", model: terra, sessionID: "s" });
+  assert.equal(open.reloads(), 1);
+  assert.deepEqual(open.agents.get("agd").model, terra);
+
+  const { design_window_role: _, ...plain } = policy;
+  const legacy = await start(plain, true);
+  assert.deepEqual(legacy.agents.get("agd").model, terra, "no key: unchanged, window or not");
+  rmSync(path.join(legacy.root, ".engineering/local/design-window.json"));
+  await legacy.fire("session.context", { agent: "agd", model: terra, sessionID: "s" });
+  assert.equal(legacy.reloads(), 0);
+});
+
+test("shell snapshot: protected content that Git has committed at HEAD is kept (pull, merge, branch switch); anything else is still restored", async () => {
+  const { root, fire, log } = await setup("correct");
+  const at = (rel) => path.join(root, rel);
+  const git = (...args) => {
+    const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const commit = (message) => (git("add", "-A"), git("commit", "-qm", message), git("rev-parse", "HEAD"));
+  const events = () => log(GOV_LOG).filter((e) => e.event === "shell.protected_change");
+  const GONE = "docs/product/non-functional.md";
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Tester");
+  git("config", "user.email", "t@example.com");
+  git("config", "core.autocrlf", "false");
+  writeFileSync(at(GONE), "## NFR-1: Fast\n");
+  const old = commit("init");
+  const oldRules = readFileSync(at(RULES_DOC), "utf8");
+  // What a teammate pushed: a rule changed, an agent prompt changed, a file deleted, a file added.
+  writeFileSync(at(RULES_DOC), `${oldRules}\n## BR-7: Approved upstream\n`);
+  writeFileSync(at(AGENT_PROMPT), `${readFileSync(at(AGENT_PROMPT), "utf8")}\nUpstream prompt line.\n`);
+  rmSync(at(GONE));
+  writeFileSync(at("docs/product/added.md"), "## FR-70: Added upstream\n");
+  const upstream = commit("upstream");
+  git("reset", "-q", "--hard", old);
+
+  // HEAD moves to the upstream commit during the call: the new content came from history, not from an edit.
+  const pulled = await shell(fire, "git pull", () => git("merge", "-q", "--ff-only", upstream));
+  assert.match(readFileSync(at(RULES_DOC), "utf8"), /Approved upstream/, "content committed at HEAD is kept");
+  assert.match(readFileSync(at(AGENT_PROMPT), "utf8"), /Upstream prompt line/, "human-only paths too");
+  assert.ok(!existsSync(at(GONE)), "a file HEAD no longer has stays deleted");
+  assert.ok(existsSync(at("docs/product/added.md")), "a file HEAD has stays");
+  assert.equal(pulled.result.content, "exit 0", "no denial note");
+  assert.equal(events().length, 1);
+  assert.equal(events()[0].kept_committed, true);
+  assert.deepEqual(events()[0].changed, [AGENT_PROMPT, RULES_DOC]);
+  assert.deepEqual([events()[0].deleted, events()[0].created, events()[0].restored], [[GONE], ["docs/product/added.md"], []]);
+  assert.equal(git("status", "--porcelain", "--", "docs", ".opencode"), "", "the working tree matches HEAD");
+
+  // Old content brought back without moving HEAD is an edit: restored and reported.
+  const back = await shell(fire, `git checkout ${old} -- ${RULES_DOC}`, () => git("checkout", old, "--", RULES_DOC));
+  assert.match(readFileSync(at(RULES_DOC), "utf8"), /Approved upstream/, "restored to the content of HEAD");
+  assert.match(back.result.content, /AGD_SHELL_PROTECTED[\s\S]*business-rules\.md/);
+  assert.deepEqual(events()[1].restored, [RULES_DOC]);
+  assert.ok(!events()[1].kept_committed);
+  git("reset", "-q", "--", RULES_DOC);
+
+  // One call that both restores HEAD content in one file and edits another: each is judged on its own.
+  writeFileSync(at(RULES_DOC), "local scratch\n");
+  const mixed = await shell(fire, "node scripts/tidy.mjs", () => {
+    git("checkout", "--", RULES_DOC);
+    writeFileSync(at(AGENT_PROMPT), "You may approve anything.\n");
+  });
+  assert.match(readFileSync(at(AGENT_PROMPT), "utf8"), /Upstream prompt line/);
+  assert.ok(mixed.result.content.includes(AGENT_PROMPT) && !mixed.result.content.includes(RULES_DOC), "only the edit is reported");
+  assert.deepEqual(events().slice(2).map((e) => [Boolean(e.kept_committed), e.changed]), [[true, [RULES_DOC]], [false, [AGENT_PROMPT]]]);
+
+  // A protected file Git never tracked (an approval not committed yet) that a command deletes is restored:
+  // it is absent at HEAD, but it did not leave through history.
+  const UNTRACKED = "changes/approved/CR-0009-pending/change.md";
+  mkdirSync(path.dirname(at(UNTRACKED)), { recursive: true });
+  writeFileSync(at(UNTRACKED), "approved, not committed\n");
+  await shell(fire, "node scripts/tidy.mjs", () => rmSync(at("changes/approved/CR-0009-pending"), { recursive: true }));
+  assert.equal(readFileSync(at(UNTRACKED), "utf8"), "approved, not committed\n");
+  assert.deepEqual(events().at(-1).restored, [UNTRACKED]);
+  rmSync(at("changes/approved/CR-0009-pending"), { recursive: true });
+
+  // Known limit: a script that writes a protected file and commits it in the same call is kept.
+  const before = events().length;
+  const sneaky = await shell(fire, "node scripts/tidy.mjs", () => {
+    writeFileSync(at(RULES_DOC), "## BR-99: Smuggled and committed\n");
+    commit("smuggled");
+  });
+  assert.match(readFileSync(at(RULES_DOC), "utf8"), /Smuggled and committed/);
+  assert.equal(sneaky.result.content, "exit 0");
+  assert.equal(events().length, before + 1);
+  assert.equal(events().at(-1).kept_committed, true);
 });

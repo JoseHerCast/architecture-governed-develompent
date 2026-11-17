@@ -9,8 +9,10 @@
 //    (agd-analyst, agd-architect and the BMAD skills they run); other agents are denied edits and shell writes
 //    there. Human-only paths (approvals, governance config, gates, the window state) are denied to every agent.
 //
-// 3. Mandatory preflight: implementation agents cannot edit files until `agd preflight` ran in their root
-//    session (subagents inherit their parent's preflight).
+//    Around every agent shell call the protected trees are snapshotted: what the command changed there is
+//    restored (inside a design window, baseline changes are recorded for its CR instead).
+// 3. Mandatory preflight: implementation agents cannot edit files until a real `agd preflight` (not --help,
+//    not an empty request) ran in their root session (subagents inherit their parent's preflight).
 // 4. Executable architecture rules (docs/architecture/rules.json): edits that add forbidden imports are blocked.
 // 5. Usage: tokens and cost of every model step, with its agent, role and model, in .engineering/local/usage.jsonl.
 // 6. Subscription limits: the 5-hour and weekly windows that Claude and ChatGPT report in their responses,
@@ -27,27 +29,33 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_GOVERNANCE, DEFAULT_MODELS, PATHS, loadGovernance, loadModels } from "../../.engineering/agd/lib/config.mjs";
 import { discoverAgentIds } from "../../.engineering/agd/lib/agents.mjs";
 import { checkContent, formatViolation, languageOf, loadRules } from "../../.engineering/agd/lib/archrules.mjs";
+import { git } from "../../.engineering/agd/lib/git.mjs";
 import { matchAny } from "../../.engineering/agd/lib/glob.mjs";
 import { activeChange, designWindow, recordDesignEdit } from "../../.engineering/agd/lib/changes.mjs";
 import {
   agentRule,
   changeIsApproved,
+  changedProtected,
   classifyRoute,
+  committedAtHead,
   evaluateEdit,
   evaluateShell,
   formatModelRef,
   isDesignAgent,
   isEditAction,
   isShellAction,
+  mayEditBaseline,
   modelMatches,
   parseModelRef,
-  runsPreflight,
+  preflightDeclaration,
+  restoreProtected,
   shouldBlock,
+  snapshotProtected,
 } from "../../.engineering/agd/lib/policy.mjs";
 import { WORK_ORDER_MARKER, workOrderBlock } from "../../.engineering/agd/lib/plan.mjs";
 import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
 import { cooldownUntil, parseLimitHeaders, parseRateLimitFrame, providerStatus, readLimits, recordCooldown, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
-import { chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
+import { agentRole, chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -100,6 +108,19 @@ export default {
     };
     const registrations = [];
 
+    // Design window and models: an agent with a `design_window_role` in models.json runs on that role while
+    // a window is open. Models are assigned when agents load, so when the window opens or closes afterwards
+    // the agents are reloaded at the next model call (never awaited: routing must not stall a request).
+    let assignedWindow = null;
+    const syncDesignWindow = (m, window) => {
+      const now = window?.cr ?? null;
+      if (now === assignedWindow || m.mode === "observe" || !Object.keys(m.design_window_role ?? {}).length) return;
+      assignedWindow = now;
+      Promise.resolve()
+        .then(() => ctx.agent.reload?.())
+        .catch((error) => log(PATHS.routingLog, { event: "guard.error", message: `agents not reloaded after the design window changed: ${error?.message ?? error}` }));
+    };
+
     // --- 1a. Assign role models to agents in memory (never rewrites Gentle AI's files) -------------
     registrations.push(
       await ctx.agent.transform((editor) => {
@@ -109,7 +130,10 @@ export default {
         const applied = [];
         const missing = [];
         const available = availability(m);
-        for (const [agent, role] of Object.entries(m.agents ?? {})) {
+        const window = designWindow(root);
+        assignedWindow = window?.cr ?? null;
+        for (const agent of Object.keys(m.agents ?? {})) {
+          const { role } = agentRole(m, agent, { designWindow: window });
           // The first link of the role's chain whose provider has quota left (the preferred model normally).
           const preferred = toRef(pickAvailable(m.roles?.[role]?.models ?? [], available));
           if (!preferred) continue;
@@ -134,7 +158,7 @@ export default {
           });
           applied.push(`${agent}=${formatModelRef(model)}`);
         }
-        log(PATHS.routingLog, { event: "policy.applied", mode: m.mode, applied, missing });
+        log(PATHS.routingLog, { event: "policy.applied", mode: m.mode, applied, missing, ...(window ? { design_window: window.cr } : {}) });
       }),
     );
 
@@ -144,7 +168,7 @@ export default {
         if (call.tool !== "subagent" || !call.input || typeof call.input !== "object") return;
         const m = models();
         if (m.mode === "observe") return;
-        const rule = agentRule(m, call.input.agent);
+        const rule = agentRule(m, call.input.agent, { designWindow: designWindow(root) });
         if (!rule || !rule.models.length) return;
         const requested = call.input.model ? toRef(call.input.model) : null;
         const available = availability(m);
@@ -187,7 +211,9 @@ export default {
     registrations.push(
       await ctx.session.hook("context", (call) => {
         const m = models();
-        const route = classifyRoute(m, { agent: call.agent, model: call.model, kind: "primary" });
+        const window = designWindow(root);
+        syncDesignWindow(m, window);
+        const route = classifyRoute(m, { agent: call.agent, model: call.model, kind: "primary", designWindow: window });
         if (!shouldBlock(m, route)) return;
         const actual = formatModelRef(call.model);
         log(PATHS.routingLog, { event: "model.request", kind: "primary", agent: call.agent, role: route.role, model: actual, expected: route.expected, status: route.status, blocked: true, mode: m.mode, session: call.sessionID, cr: cr() });
@@ -203,7 +229,7 @@ export default {
     registrations.push(
       await ctx.session.hook("model.request", (call) => {
         const m = models();
-        const route = classifyRoute(m, { agent: call.agent, model: call.model, kind: call.kind });
+        const route = classifyRoute(m, { agent: call.agent, model: call.model, kind: call.kind, designWindow: designWindow(root) });
         if (call.kind === "primary" || !lastRoute.has(call.sessionID)) lastRoute.set(call.sessionID, { agent: call.agent, role: route.role, model: formatModelRef(call.model) });
         log(PATHS.routingLog, {
           event: "model.request",
@@ -280,7 +306,7 @@ export default {
             // the pause is an optimisation; the switch below still happens
           }
           if (m.mode === "observe") return;
-          const { role, chain } = chainFor(m, call.agent);
+          const { role, chain } = chainFor(m, call.agent, { designWindow: designWindow(root) });
           const next = nextAvailable(chain, (ref) => modelMatches(call.model, ref), availability(m));
           if (!next) return;
           try {
@@ -325,20 +351,25 @@ export default {
         return { sessions: {} };
       }
     };
-    const preflightDone = (sid, g) => {
+    /** The session's preflight while it is still valid (`runtime.preflight_ttl_hours`, 4 hours by default), or null. */
+    const validPreflight = (sid, g) => {
       const entry = readPreflight().sessions?.[sid];
-      if (!entry) return false;
-      const ttl = (g.runtime?.preflight_ttl_hours ?? 12) * 3600e3;
-      return Date.now() - Date.parse(entry.at) < ttl;
+      if (!entry) return null;
+      const ttl = (g.runtime?.preflight_ttl_hours ?? 4) * 3600e3;
+      return Date.now() - Date.parse(entry.at) < ttl ? entry : null;
     };
+    const declares = (paths, rel) => paths.some((p) => rel === p || rel.startsWith(`${p.replace(/\/$/, "")}/`) || matchAny(rel, [p]));
+    const outsideLogged = new Set();
     registrations.push(
       await ctx.tool.hook("execute.after", async (call) => {
         if (call.tool !== "shell" || call.status !== "completed") return;
         const command = typeof call.input === "object" ? call.input?.command : null;
-        if (!command || !runsPreflight(command)) return;
+        // `preflight --help` or an empty request consults nothing: only a real request opens the gate.
+        const declared = command ? preflightDeclaration(command) : null;
+        if (!declared) return;
         const sid = await rootSession(call.sessionID);
         const data = readPreflight();
-        data.sessions = { ...(data.sessions ?? {}), [sid]: { at: nowIso(), agent: call.agent, command: command.slice(0, 300) } };
+        data.sessions = { ...(data.sessions ?? {}), [sid]: { at: nowIso(), agent: call.agent, command: command.slice(0, 300), paths: declared.paths, ids: declared.ids } };
         try {
           mkdirSync(path.join(root, PATHS.local), { recursive: true });
           writeFileSync(preflightFile, JSON.stringify(data, null, 2));
@@ -386,6 +417,128 @@ export default {
       }),
     );
 
+    // --- Protected trees around agent shell calls ------------------------------------------------------
+    // The shell policy reads the text of a command; a script, `git apply` or a glob can still change protected
+    // files. So they are snapshotted (content in memory, bounded) before every agent shell call and compared
+    // afterwards. Human-only paths are always restored; the baseline too, unless it is open to this agent
+    // (design window: the change is recorded for its CR). Content equal to what Git has committed at HEAD is
+    // kept (it came from history: pull, merge, branch switch). What the command wrote is moved to
+    // .engineering/local/reverted/, never destroyed. The host cannot fail a call that already completed
+    // (only execute.before may reject), so the agent is told through the result of the call.
+    const snapshotCache = new Map();
+    const shellSnapshots = new Map(); // call id → { snapshot, at }
+    let skippedReported = "";
+    const callKey = (call) => String(call.id ?? call.sessionID ?? "");
+    const humanCommandSince = (at) => {
+      try {
+        return Date.parse(JSON.parse(readFileSync(path.join(root, PATHS.cliActivity), "utf8")).at) >= at;
+      } catch {
+        return false;
+      }
+    };
+    const appendToResult = (call, note) => {
+      try {
+        if (call.status === "error") {
+          if (call.error && typeof call.error.message === "string") call.error.message = `${call.error.message}\n\n${note}`;
+          return;
+        }
+        const r = call.result ?? {};
+        if (Array.isArray(r.content)) call.result = { ...r, content: [...r.content, { type: "text", text: note }] };
+        else {
+          const text = typeof r.content === "string" ? r.content : typeof r.output === "string" ? r.output : r.output === undefined ? "" : JSON.stringify(r.output);
+          call.result = { ...r, content: text ? `${text}\n\n${note}` : note };
+        }
+      } catch (error) {
+        log(PATHS.governanceLog, { event: "guard.error", message: `restored files not reported to the agent: ${error?.message ?? error}` });
+      }
+    };
+    registrations.push(
+      await ctx.tool.hook("execute.before", (call) => {
+        if (!isShellAction(call.tool)) return;
+        try {
+          const g = gov();
+          if (g.runtime?.protect_shell_writes === false) return;
+          const maxFileBytes = g.runtime?.protect_shell_max_file_bytes ?? 1048576;
+          const snapshot = snapshotProtected(root, g, snapshotCache, { maxFileBytes });
+          shellSnapshots.set(callKey(call), { snapshot, at: Date.now(), head: git(root, ["rev-parse", "--verify", "-q", "HEAD"], { allowFail: true }) || null });
+          while (shellSnapshots.size > 32) shellSnapshots.delete(shellSnapshots.keys().next().value); // calls that never reported back
+          const skipped = snapshot.skipped.join("\n");
+          if (skipped && skipped !== skippedReported) {
+            log(PATHS.governanceLog, { event: "shell.snapshot_skipped", files: snapshot.skipped, max_file_bytes: maxFileBytes, message: "too large to keep in memory: changes are reported but cannot be restored" });
+          }
+          skippedReported = skipped;
+        } catch (error) {
+          log(PATHS.governanceLog, { event: "guard.error", message: `protected files not snapshotted before the shell call: ${error?.message ?? error}` });
+        }
+      }),
+    );
+    registrations.push(
+      await ctx.tool.hook("execute.after", (call) => {
+        if (!isShellAction(call.tool)) return;
+        const taken = shellSnapshots.get(callKey(call));
+        if (!taken) return;
+        shellSnapshots.delete(callKey(call));
+        try {
+          const g = gov();
+          const diff = changedProtected(root, g, taken.snapshot);
+          if (!diff.changed.length && !diff.deleted.length && !diff.created.length) return;
+          const window = designWindow(root);
+          const open = mayEditBaseline(g, { agent: call.agent, designWindow: window });
+          const allowed = (rel) => open && matchAny(rel, g.normative_paths) && !matchAny(rel, g.human_only_paths);
+          if (window) {
+            for (const rel of [...diff.changed, ...diff.deleted, ...diff.created].filter(allowed)) {
+              recordDesignEdit(root, rel);
+              log(PATHS.governanceLog, { event: "design.edit", cr: window.cr, file: rel, via: "shell", agent: call.agent ?? null, session: call.sessionID });
+            }
+          }
+          const split = (keep) => Object.fromEntries(Object.entries(diff).map(([kind, files]) => [kind, files.filter((rel) => !allowed(rel) && keep(rel))]));
+          const some = (set) => set.changed.length + set.deleted.length + set.created.length > 0;
+          const command = typeof call.input === "object" ? String(call.input?.command ?? "").slice(0, 300) : "";
+          const base = { event: "shell.protected_change", agent: call.agent ?? null, session: call.sessionID, command };
+          // Content that is exactly what Git has committed at HEAD came from history (pull, merge, branch switch,
+          // or simply back to the committed state), not from an edit: restoring the old content would leave the
+          // tree reversing HEAD, and a later `git add -A` would commit that reversal. Kept and logged.
+          // Known limit: a command that writes a protected file and commits it in the same call is kept too;
+          // the fingerprint gate in CI (`agd verify --diff`) is what catches a baseline commit nobody approved.
+          // A deleted file counts only when the commit HEAD was at before the call had it (history removed it);
+          // a file Git never tracked, such as an approval not committed yet, is restored.
+          const atHead = committedAtHead(root, [...diff.changed, ...diff.deleted, ...diff.created].filter((rel) => !allowed(rel)), { previousHead: taken.head });
+          const committed = split((rel) => atHead.has(rel));
+          if (some(committed)) log(PATHS.governanceLog, { ...base, ...committed, restored: [], removed: [], unrestorable: [], kept_committed: true });
+          const denied = split((rel) => !atHead.has(rel));
+          if (!some(denied)) return;
+          const entry = { ...base, ...denied };
+          // A human-only agd command (an approval typed in another terminal) ran meanwhile: those files are the human's.
+          if (humanCommandSince(taken.at)) {
+            log(PATHS.governanceLog, { ...entry, restored: [], removed: [], unrestorable: [], kept_human_command: true });
+            return;
+          }
+          const kept = `${PATHS.reverted}/${nowIso().replace(/[:.]/g, "-")}`;
+          const done = restoreProtected(root, taken.snapshot, denied, path.join(root, kept));
+          // Calls still running were snapshotted with these changes in place: give them the restored state.
+          for (const other of shellSnapshots.values()) {
+            for (const rel of done.restored) other.snapshot.files.set(rel, taken.snapshot.files.get(rel));
+            for (const rel of done.removed) other.snapshot.files.delete(rel);
+          }
+          log(PATHS.governanceLog, { ...entry, ...done, kept });
+          const parts = [];
+          if (done.restored.length) parts.push(`restored to their previous content: ${done.restored.join(", ")}`);
+          if (done.removed.length) parts.push(`removed (created by the command): ${done.removed.join(", ")}`);
+          if (done.unrestorable.length) parts.push(`could not be restored (over the snapshot size limit, or in use): ${done.unrestorable.join(", ")}`);
+          appendToResult(
+            call,
+            `AGD_SHELL_PROTECTED: this command changed protected files, and AGD undid it. Files ${parts.join("; ")}. ` +
+              `What the command wrote is kept in ${kept}. Do not repeat it. The baseline (docs/) changes only inside a change request's design window: ` +
+              `create the change request ("node ${PATHS.vendoredCli} change new …") and ask the user to type "!agd change design CR-XXXX". ` +
+              `Approvals, governance files, agent prompts, skills, the guard and CI workflows are human-only: ask the user to make that change. ` +
+              `Content that Git has committed at HEAD (after a pull, merge or branch switch) is never undone; uncommitted or older content is.`,
+          );
+        } catch (error) {
+          log(PATHS.governanceLog, { event: "guard.error", message: `protected files not checked after the shell call: ${error?.message ?? error}` });
+        }
+      }),
+    );
+
     // --- 2. Governance over file edits and shell commands --------------------------------------------
     registrations.push(
       await ctx.permission.hook("evaluate", async (request) => {
@@ -408,7 +561,13 @@ export default {
             // Mandatory preflight: implementation agents read the baseline before touching files.
             if (rel !== null && g.runtime?.require_preflight !== false && !isDesignAgent(g, request.agent) && !matchAny(rel, g.runtime?.preflight_exempt_paths ?? [])) {
               const sid = await rootSession(request.sessionID);
-              if (!preflightDone(sid, g)) {
+              const done = validPreflight(sid, g);
+              // Declared paths are a statement of intent, not a fence: an edit outside them is logged, never denied.
+              if (done?.paths?.length && !declares(done.paths, rel) && !outsideLogged.has(`${sid}\n${done.at}\n${rel}`)) {
+                outsideLogged.add(`${sid}\n${done.at}\n${rel}`);
+                log(PATHS.governanceLog, { event: "preflight.outside_paths", file: rel, declared: done.paths, ids: done.ids ?? [], agent: request.agent ?? null, session: sid });
+              }
+              if (!done) {
                 decision = {
                   code: "AGD_PREFLIGHT_REQUIRED",
                   message:

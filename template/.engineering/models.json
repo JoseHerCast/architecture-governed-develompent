@@ -165,5 +165,10 @@
     "review-resilience": "review",
     "review-refuter": "verification",
     "review-validator": "verification"
+  },
+
+  "$comment_design_window_role": "Optional. While a human keeps a design window open (agd change design <CR>), these agents run on this role instead of their usual one: agd designs with the architecture model and returns to orchestration when the window closes. Remove the key to keep one role always.",
+  "design_window_role": {
+    "agd": "architecture"
   }
 }
