@@ -53,6 +53,32 @@ test("ci defaults reach projects whose governance.json predates the key", () => 
   assert.ok(!gov.ci.tolerated_warnings.includes("OWNERS_PLACEHOLDER"));
 });
 
+test("ci.tolerated_warnings is additive: new default codes reach old projects; ci.strict_warnings removes codes", () => {
+  // A governance.json written by an older agd init lists the full old array, without SUPPRESSION_ADDED.
+  const oldList = DEFAULT_GOVERNANCE.ci.tolerated_warnings.filter((c) => c !== "SUPPRESSION_ADDED");
+  const old = parseGovernance(JSON.stringify({ schema_version: 1, project: "old", ci: { tolerated_warnings: [...oldList, "RULE_UNSUPPORTED_FILES"] } }));
+  assert.ok(old.ci.tolerated_warnings.includes("SUPPRESSION_ADDED"), "a new default code is tolerated without editing the project");
+  assert.ok(old.ci.tolerated_warnings.includes("RULE_UNSUPPORTED_FILES"), "a code the project adds stays tolerated");
+  assert.deepEqual(old.ci.strict_warnings, []);
+  const strict = parseGovernance(JSON.stringify({ schema_version: 1, project: "s", ci: { strict_warnings: ["SUPPRESSION_ADDED"] } }));
+  assert.ok(!strict.ci.tolerated_warnings.includes("SUPPRESSION_ADDED"));
+  assert.ok(strict.ci.tolerated_warnings.includes("HUMAN_ONLY_CHANGED"));
+
+  // End to end, with the governance of the base ref: --strict fails only when the project made the code strict.
+  const run = (ci) => {
+    const { root } = project({ ci });
+    git(root, "checkout", "-qb", "feature");
+    write(root, "src/a.ts", "// @ts-ignore\nexport const a = 1;\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "feat: a");
+    return verifyDiff(root, loadGovernance(root), { base: "main", branch: "feature", strict: true }).report;
+  };
+  const tolerated = run({ tolerated_warnings: oldList });
+  assert.ok(codes(tolerated.warnings).includes("SUPPRESSION_ADDED"));
+  assert.ok(!codes(tolerated.errors).includes("SUPPRESSION_ADDED"));
+  assert.ok(codes(run({ tolerated_warnings: oldList, strict_warnings: ["SUPPRESSION_ADDED"] }).errors).includes("SUPPRESSION_ADDED"));
+});
+
 test("strict mode promotes project warnings except the tolerated ones", () => {
   const { root } = project({ owners: ["@your-github-user"] });
   const gov = loadGovernance(root);
@@ -71,10 +97,10 @@ test("strict mode promotes project warnings except the tolerated ones", () => {
 });
 
 test("strict mode covers the warnings of the diff, judged with the tolerated list of the base ref", () => {
-  const { root, gov } = project({ ci: { tolerated_warnings: [] } });
+  const { root, gov } = project({ ci: { strict_warnings: ["HUMAN_ONLY_CHANGED", "GOVERNANCE_CHANGED"] } });
   git(root, "checkout", "-qb", "feature");
-  // The pull request tolerates its own warning: it must not count.
-  setGovernance(root, { ci: { tolerated_warnings: ["HUMAN_ONLY_CHANGED", "GOVERNANCE_CHANGED"] } });
+  // The pull request tolerates its own warning again: it must not count.
+  setGovernance(root, { ci: { strict_warnings: [] } });
   git(root, "commit", "-qam", "relax the gate");
   const run = (strict) => verifyDiff(root, loadGovernance(root), { base: "main", branch: "feature", strict }).report;
   assert.deepEqual(codes(run(false).errors), []);
@@ -96,7 +122,7 @@ test("strict mode covers the warnings of the diff, judged with the tolerated lis
   const report = verifyDiff(d.root, d.gov, { base: "main", branch: "feature", strict: true }).report;
   assert.deepEqual(report.errors, []);
   assert.deepEqual(codes(report.warnings), ["HUMAN_ONLY_CHANGED"]);
-  assert.ok(gov.ci.tolerated_warnings.length === 0);
+  assert.ok(!gov.ci.tolerated_warnings.includes("HUMAN_ONLY_CHANGED"));
 });
 
 const exits = (code) => `node -e "process.exit(${code})"`;

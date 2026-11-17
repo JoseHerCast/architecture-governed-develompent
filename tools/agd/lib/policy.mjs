@@ -181,7 +181,7 @@ export const BOOLEAN_FLAGS = new Set([
   "check", "checks", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync", "no-skill-registry",
 ]);
 
-const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan"]);
+const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan", "garden"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase", "digest", "diff"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 // Human-only: they approve, open design windows, or write human-only files (installs, managed files, policy).

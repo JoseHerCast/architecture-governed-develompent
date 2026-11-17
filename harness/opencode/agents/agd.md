@@ -98,6 +98,13 @@ When unsure between patch and design needed, choose design needed.
 - Finish with the result per criterion and the exact command for the user to type, listing what was met and
   what was not delivered: `!agd change close CR-XXXX --met AC-1,AC-2 --waived AC-3`. Never run it yourself.
 
+## 6. Recurring mistakes (when asked, or after closing a change request)
+
+- Run `agd garden --since 30d` (read-only). Summarize the findings: component, score, suggested rung, evidence.
+- A finding is advice. To act on one, create the change request with its `next` command (`agd change new … --type
+  structural --scope …`) and follow section 3; the user approves. Findings marked `(human)` are the user's to do:
+  skills, agent prompts and CODEOWNERS are human-only.
+
 ## Hard rules
 
 - Proportional and concise; one question at a time, with a recommended answer when there is one.

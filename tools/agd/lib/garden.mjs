@@ -1,0 +1,315 @@
+// The gardener: aggregate, per component, the mistakes agd already records (guard denials, restored files,
+// acknowledged acceptances, waived criteria, exceptions to architecture rules, reverts, lint suppressions) and
+// suggest the rung of the correction ladder that would turn each recurring mistake into a rule.
+// Read-only and deterministic: same inputs, same output. It suggests; a human approves any rule it leads to.
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { loadRules } from "./archrules.mjs";
+import { DEFAULT_GOVERNANCE, PATHS, loadBaseline, loadComponents } from "./config.mjs";
+import { changeScope, listChanges } from "./changes.mjs";
+import { isGovernedImplementation } from "./docsplan.mjs";
+import { git, isGitRepo } from "./git.mjs";
+import { literalPrefix, matchAny } from "./glob.mjs";
+import { isEditAction } from "./policy.mjs";
+import { parseSince } from "./routing.mjs";
+import { AgdError, relPath } from "./util.mjs";
+
+export const UNMAPPED = "(unmapped)";
+export const DEFAULT_SUPPRESSION_PATTERNS = DEFAULT_GOVERNANCE.garden.suppression_patterns;
+
+/**
+ * Every signal, its weight in the score and where it comes from. "local": .engineering/local/ (not versioned,
+ * this clone only). "repository": versioned files and Git history, the same on every clone.
+ * score = Σ weight × count. Heavier weights mark mistakes that already cost a human decision or a rework.
+ */
+export const SIGNALS = [
+  { key: "denied", weight: 1, source: "local", label: "guard denials (governance.jsonl, event denied)" },
+  { key: "restored", weight: 2, source: "local", label: "protected files the guard restored after a shell command" },
+  { key: "outside", weight: 1, source: "local", label: "edits outside the paths declared in the preflight" },
+  { key: "routing", weight: 1, source: "local", label: "model requests outside the agent's role (routing.jsonl)" },
+  { key: "ack", weight: 2, source: "repository", label: "acceptances that needed --ack (baseline.json history)" },
+  { key: "waived", weight: 3, source: "repository", label: "acceptance criteria waived when the change request closed" },
+  { key: "dropped", weight: 1, source: "repository", label: "change requests closed as rejected or withdrawn" },
+  { key: "except", weight: 3, source: "repository", label: "except entries of the architecture rules" },
+  { key: "revert", weight: 3, source: "repository", label: "revert commits" },
+  { key: "suppression", weight: 2, source: "repository", label: "lint suppressions added to code" },
+];
+
+/** The correction ladder: from the narrowest deterministic check to a human. */
+export const RUNGS = {
+  architecture: { name: "architecture rule", where: "docs/architecture/rules.json (forbid_*, allow_only_*, fewer except)" },
+  lint: { name: "lint/static check", where: "the project's linter or type checker, run by ci.verification_command" },
+  contract: { name: "contract", where: "a CT-n contract (docs/contracts/) and acceptance criteria that cite it" },
+  skill: { name: "skill/prompt", where: ".opencode/skills/** or .opencode/agents/** (human-only)" },
+  review: { name: "human review", where: ".github/CODEOWNERS (human-only)" },
+};
+
+// Dominant signal -> rung. A denial of the architecture guard is a contested boundary; any other denial,
+// a restored file or an edit outside the declared paths means the agent does not know the rule.
+const RUNG_BY_SIGNAL = {
+  denied: "skill",
+  restored: "skill",
+  outside: "skill",
+  routing: "review",
+  ack: "review",
+  waived: "contract",
+  dropped: "review",
+  except: "architecture",
+  revert: "contract",
+  suppression: "lint",
+};
+
+const MAX_PATHS = 5;
+
+function readJsonl(file) {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+const hasWildcard = (glob) => /[*?{[]/.test(glob);
+/** Two globs can match a common path: one literal prefix extends the other. */
+const globsOverlap = (a, b) => {
+  const pa = literalPrefix(String(a));
+  const pb = literalPrefix(String(b));
+  return pa.startsWith(pb) || pb.startsWith(pa);
+};
+
+/**
+ * Lint suppressions in the added lines of a unified diff (`git diff`/`git log -p`), in governed code files only.
+ * Patterns are literal, case-sensitive substrings (garden.suppression_patterns). Returns [{ file, pattern, line }].
+ */
+export function suppressionsInDiff(gov, diffText) {
+  const patterns = gov.garden?.suppression_patterns ?? DEFAULT_SUPPRESSION_PATTERNS;
+  const out = [];
+  let file = null;
+  let header = false;
+  for (const line of String(diffText).split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      header = true;
+      file = null;
+      continue;
+    }
+    if (header) {
+      if (line.startsWith("+++ ")) {
+        const target = line.slice(4).trim();
+        file = target === "/dev/null" ? null : target.replace(/^b\//, "");
+        header = false;
+      }
+      continue;
+    }
+    if (!file || !line.startsWith("+") || !isGovernedImplementation(gov, file)) continue;
+    const text = line.slice(1).trim();
+    for (const pattern of patterns) if (text.includes(pattern)) out.push({ file, pattern, line: text });
+  }
+  return out;
+}
+
+/** Suppressions added between two refs (the CI gate). */
+export function suppressionsAdded(root, gov, base, head = "HEAD") {
+  const diff = git(root, ["-c", "core.quotePath=false", "diff", "--no-renames", "--no-color", "-U0", base, head], { allowFail: true }) ?? "";
+  return suppressionsInDiff(gov, diff);
+}
+
+/**
+ * The gardener's report. options: { since: "30d" | "2026-10-01" | ISO, component, threshold }.
+ * Returns { period, threshold, weights, sources, components[], findings[] }; nothing is written.
+ */
+export function gardenReport(root, gov, { since, component, threshold } = {}) {
+  const from = since ? parseSince(String(since)) : 0;
+  if (since && !from) throw new AgdError(`Invalid --since "${since}": use a duration (7d, 12h, 2w) or a date (2026-10-01)`);
+  const inPeriod = (ts) => !from || Date.parse(ts) >= from;
+  const components = loadComponents(root, gov).components.filter((c) => c?.id);
+  const names = [...components.map((c) => c.id), UNMAPPED];
+  if (component && !names.includes(component)) throw new AgdError(`Unknown component "${component}". Components: ${names.join(", ")}`);
+
+  const rows = new Map(names.map((id) => [id, { component: id, counts: Object.fromEntries(SIGNALS.map((s) => [s.key, 0])), paths: new Map(), codes: new Map(), crs: new Set() }]));
+  const add = (id, signal, { file, code, cr } = {}) => {
+    const r = rows.get(id);
+    r.counts[signal]++;
+    if (file) r.paths.set(file, (r.paths.get(file) ?? 0) + 1);
+    if (code) r.codes.set(code, (r.codes.get(code) ?? 0) + 1);
+    if (cr) r.crs.add(cr);
+  };
+  const ofFile = (file) => components.find((c) => matchAny(file, [c.paths ?? []].flat()))?.id ?? UNMAPPED;
+  const ofGlobs = (globs) => {
+    const hit = components.filter((c) => [c.paths ?? []].flat().some((p) => globs.some((g) => globsOverlap(p, g)))).map((c) => c.id);
+    return hit.length ? hit : [UNMAPPED];
+  };
+  const ofPattern = (glob) => (hasWildcard(glob) ? ofGlobs([glob]) : [ofFile(glob)]);
+  const changes = listChanges(root, gov);
+  const scopeOf = new Map(changes.map((c) => [c.id, changeScope(c.meta)]));
+  const ofChange = (id) => ofGlobs(scopeOf.get(id) ?? []);
+
+  // Local machine: the guard's audit logs.
+  for (const e of readJsonl(path.join(root, PATHS.governanceLog))) {
+    if (!inPeriod(e.ts)) continue;
+    if (e.event === "denied") {
+      const files = e.file ? [e.file] : isEditAction(e.action) ? [e.resources ?? []].flat().map((r) => relPath(root, String(r))).filter((r) => r && r !== ".") : [];
+      const ids = files.length ? [...new Set(files.map(ofFile))] : [UNMAPPED];
+      for (const id of ids) add(id, "denied", { file: files.find((f) => ofFile(f) === id), code: e.code ?? "denied" });
+    } else if (e.event === "shell.protected_change" && !e.kept_committed && !e.kept_human_command) {
+      for (const file of [...(e.restored ?? []), ...(e.removed ?? []), ...(e.unrestorable ?? [])]) add(ofFile(file), "restored", { file });
+    } else if (e.event === "preflight.outside_paths" && e.file) {
+      add(ofFile(e.file), "outside", { file: e.file });
+    }
+  }
+  for (const e of readJsonl(path.join(root, PATHS.routingLog))) {
+    if (e.event !== "model.request" || !inPeriod(e.ts) || !(e.status === "violation" || e.blocked)) continue;
+    for (const id of e.cr ? ofChange(e.cr) : [UNMAPPED]) add(id, "routing", { code: e.agent ? `agent ${e.agent}` : undefined, cr: e.cr });
+  }
+
+  // Repository: baseline history, closed change requests, rules.json.
+  const history = loadBaseline(root).history ?? [];
+  const exceptAddedAt = new Map();
+  for (const h of history) {
+    for (const x of h.rules?.except_added ?? []) exceptAddedAt.set(`${x.rule}\n${x.pattern}`, h.at);
+    if (h.acknowledged?.length && inPeriod(h.at)) for (const id of ofChange(h.change)) add(id, "ack", { cr: h.change });
+  }
+  for (const cr of changes.filter((c) => c.state === "archived")) {
+    if (!inPeriod(cr.meta.closed_at)) continue;
+    const ids = ofChange(cr.id);
+    if (cr.meta.status === "rejected" || cr.meta.status === "withdrawn") for (const id of ids) add(id, "dropped", { cr: cr.id, code: cr.meta.status });
+    for (const criterion of [cr.meta.criteria_waived ?? []].flat()) for (const id of ids) add(id, "waived", { cr: cr.id, code: `${cr.id}/${criterion}` });
+  }
+  let rules = [];
+  try {
+    rules = loadRules(root, gov).rules;
+  } catch {
+    // An unreadable rules.json is reported by "agd verify"; the gardener counts what it can read.
+  }
+  for (const rule of rules) {
+    for (const pattern of [rule.except ?? []].flat().map(String)) {
+      const at = exceptAddedAt.get(`${rule.id}\n${pattern}`);
+      if (from && !(at && inPeriod(at))) continue; // with a period, only exceptions whose acceptance is in it
+      for (const id of ofPattern(pattern)) add(id, "except", { file: pattern, code: rule.id });
+    }
+  }
+
+  // Repository: Git history (committer date for the period).
+  const git_ = isGitRepo(root);
+  if (git_) {
+    const period = from ? [`--since=${new Date(from).toISOString()}`] : [];
+    const log = git(root, ["-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--name-only", "--format=%x01%H%x02%B%x03", ...period], { allowFail: true }) ?? "";
+    const trailer = new RegExp(`^\\s*${gov.change_control?.cr_trailer ?? "Change-Request"}\\s*:\\s*(CR-\\d{4})`, "gim");
+    for (const chunk of log.split("\x01").filter(Boolean)) {
+      const [, rest = ""] = chunk.split("\x02");
+      const [message = "", names = ""] = rest.split("\x03");
+      const reverted = /This reverts commit ([0-9a-f]{7,40})/.exec(message)?.[1];
+      if (!reverted && !/^Revert "/.test(message)) continue;
+      const original = reverted ? (git(root, ["log", "-1", "--format=%B", reverted], { allowFail: true }) ?? "") : "";
+      const crs = [...new Set([...`${message}\n${original}`.matchAll(trailer)].map((m) => m[1]))];
+      const files = names.split("\n").map((l) => l.trim()).filter((f) => f && isGovernedImplementation(gov, f));
+      const ids = [...new Set(files.map(ofFile))];
+      for (const id of ids) add(id, "revert", { file: files.find((f) => ofFile(f) === id), cr: crs[0] });
+      for (const cr of crs.slice(1)) for (const id of ids) rows.get(id).crs.add(cr);
+    }
+    const patch = git(root, ["-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--no-color", "-p", "-U0", "--format=%x01%H", ...period], { allowFail: true }) ?? "";
+    for (const s of suppressionsInDiff(gov, patch.replace(/\x01[0-9a-f]+\n/g, ""))) add(ofFile(s.file), "suppression", { file: s.file, code: s.pattern });
+  }
+
+  const weights = Object.fromEntries(SIGNALS.map((s) => [s.key, s.weight]));
+  const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const list = [...rows.values()]
+    .filter((r) => !component || r.component === component)
+    .map((r) => ({
+      component: r.component,
+      score: SIGNALS.reduce((n, s) => n + s.weight * r.counts[s.key], 0),
+      counts: r.counts,
+      evidence: {
+        paths: [...r.paths].map(([p, count]) => ({ path: p, count })).sort((a, b) => b.count - a.count || byName(a.path, b.path)),
+        codes: Object.fromEntries([...r.codes].sort(([a], [b]) => byName(a, b))),
+        crs: [...r.crs].sort(),
+      },
+    }))
+    .sort((a, b) => b.score - a.score || byName(a.component, b.component));
+  const min = Number(threshold ?? gov.garden?.min_score ?? DEFAULT_GOVERNANCE.garden.min_score);
+  const findings = list.filter((c) => c.score > 0 && c.score >= min).map((c) => finding(c, components, gov));
+  return {
+    period: { since: from ? new Date(from).toISOString() : null },
+    threshold: min,
+    weights,
+    sources: {
+      repository: [`${PATHS.baseline} (history)`, `${gov.changes_dir}/archived/ (closed change requests)`, `${gov.normative?.architecture_rules ?? "rules.json"} (except)`, git_ ? "Git history (reverts, suppressions)" : "Git history (absent: not a Git repository)"],
+      local: [PATHS.governanceLog, PATHS.routingLog].map((f) => (existsSync(path.join(root, f)) ? f : `${f} (absent)`)),
+    },
+    components: list,
+    findings,
+  };
+}
+
+/** The rung a component's evidence points to, why, and the exact next step. Advice only. */
+function finding(c, components, gov) {
+  // Weighted evidence per rung; the largest wins, ties in ladder order (the narrowest deterministic check first).
+  const weight = Object.fromEntries(SIGNALS.map((s) => [s.key, s.weight]));
+  const archDenials = c.evidence.codes.AGD_ARCHITECTURE_VIOLATION ?? 0;
+  const evidence = Object.fromEntries(Object.keys(RUNGS).map((k) => [k, []]));
+  for (const s of SIGNALS) {
+    const n = s.key === "denied" ? c.counts.denied - archDenials : c.counts[s.key];
+    if (n > 0) evidence[RUNG_BY_SIGNAL[s.key]].push({ n, w: s.weight, text: `${n} × ${s.label}` });
+  }
+  if (archDenials > 0) evidence.architecture.unshift({ n: archDenials, w: weight.denied, text: `${archDenials} × denials of the architecture guard (AGD_ARCHITECTURE_VIOLATION)` });
+  const total = (k) => evidence[k].reduce((sum, e) => sum + e.n * e.w, 0);
+  const key = Object.keys(RUNGS).reduce((best, k) => (total(k) > total(best) ? k : best));
+  const rung = RUNGS[key];
+  const comp = components.find((x) => x.id === c.component);
+  const paths = comp ? [comp.paths ?? []].flat() : c.evidence.paths.slice(0, MAX_PATHS).map((p) => p.path);
+  const scope = paths.join(",");
+  let next;
+  if (key === "skill") next = `(human) update the skill or agent prompt that covers ${c.component} with this evidence: agd garden --component "${c.component}" --json`;
+  else if (key === "review") next = `(human) require review of ${scope || c.component} in .github/CODEOWNERS (${(gov.owners ?? [])[0] ?? "@owner"})`;
+  else next = `agd change new "Garden: ${rung.name} for ${c.component}" --type structural --scope "${scope}"`;
+  return {
+    component: c.component,
+    score: c.score,
+    rung: rung.name,
+    where: rung.where,
+    why: evidence[key].map((e) => e.text).join("; "),
+    evidence: { ...c.evidence, paths: c.evidence.paths.slice(0, MAX_PATHS) },
+    next,
+    ...(comp ? {} : { note: `These paths belong to no component: map them in ${gov.normative?.components ?? "components.json"} so they are measured.` }),
+  };
+}
+
+/** Plain-text report: the table, the score formula, and the findings. */
+export function renderGarden(report) {
+  const lines = ["agd garden: where agents fail, per component"];
+  lines.push(`Period: ${report.period.since ? `since ${report.period.since}` : "all recorded history"}`);
+  lines.push(`Repository (versioned, same on every clone): ${report.sources.repository.join(" · ")}`);
+  lines.push(`Local machine (not versioned, this clone only): ${report.sources.local.join(" · ")}`);
+  lines.push("");
+  const head = ["component", "score", ...SIGNALS.map((s) => s.key)];
+  const body = report.components.map((c) => [c.component, String(c.score), ...SIGNALS.map((s) => String(c.counts[s.key]))]);
+  const widths = head.map((h, i) => Math.max(h.length, ...body.map((r) => r[i].length)));
+  const fmt = (r) => r.map((x, i) => (i === 0 ? x.padEnd(widths[i]) : x.padStart(widths[i]))).join("  ").trimEnd();
+  lines.push(fmt(head), ...body.map(fmt));
+  lines.push("");
+  lines.push(`Score = ${SIGNALS.map((s) => `${s.weight}·${s.key}`).join(" + ")}`);
+  lines.push("");
+  if (!report.findings.length) lines.push(`No component reaches the threshold (score ≥ ${report.threshold}).`);
+  else {
+    lines.push(`Findings (score ≥ ${report.threshold}):`);
+    for (const f of report.findings) {
+      lines.push(`- ${f.component} (score ${f.score}): ${f.rung}, in ${f.where}`);
+      lines.push(`  why: ${f.why}`);
+      const codes = Object.entries(f.evidence.codes).map(([k, n]) => `${k} ×${n}`);
+      if (codes.length) lines.push(`  codes and patterns: ${codes.join(", ")}`);
+      if (f.evidence.crs.length) lines.push(`  change requests: ${f.evidence.crs.join(", ")}`);
+      if (f.evidence.paths.length) lines.push(`  paths: ${f.evidence.paths.map((p) => `${p.path} (${p.count})`).join(", ")}`);
+      if (f.note) lines.push(`  note: ${f.note}`);
+      lines.push(`  next: ${f.next}`);
+    }
+  }
+  lines.push("");
+  lines.push("Advice only: agd garden writes nothing. A finding becomes a rule only through a change request a human approves.");
+  return lines.join("\n");
+}

@@ -52,6 +52,16 @@ códigos se escriben en inglés, tal como están en el código.
 | **Perfil** | Una elección de con qué familia de modelos (Claude, GPT, OpenCode Go) empieza cada rol; el resto queda como cadena de reserva. | `profiles` y `profile` en `models.json`; `agd models profile` |
 | **Modos de enrutamiento** | `observe`: solo registra. `correct` (por defecto): asigna y corrige modelos, y registra. `enforce`: además bloquea al agente que corre fuera de su rol. | `mode` en `models.json` |
 
+## Medición y corrección
+
+| Término | Definición | Dónde vive |
+|---|---|---|
+| **Jardinero** (*gardener*) | El bucle que mide dónde fallan los agentes, por componente, y convierte cada error repetido en una regla aprobada por un humano. | `agd garden`; [governance.md](governance.md#del-error-a-la-regla) |
+| **Señal** | Un tipo de error que agd ya registra: negación del guard, archivo restaurado, edición fuera de lo declarado, modelo fuera de rol, aprobación con `--ack`, criterio dispensado, CR descartado, `except`, revert, supresión de lint. Cada una es del repositorio o de la máquina local. | Columnas de `agd garden` |
+| **Puntuación** (*score*) | Suma ponderada de las señales de un componente; ordena la tabla y decide qué componentes tienen hallazgo. | `agd garden`; umbral en `garden.min_score` |
+| **Escalera de corrección** | Los cinco peldaños con que se corrige un error repetido, del control más estrecho al más humano: regla de arquitectura, lint o comprobación estática, contrato (`CT-n`), skill o prompt, revisión humana. | Hallazgos de `agd garden` |
+| **Supresión** | Una marca en el código que apaga el linter o el verificador de tipos (`eslint-disable`, `@ts-ignore`, `# noqa`…). | `garden.suppression_patterns`; aviso `SUPPRESSION_ADDED` en el CI |
+
 ## Términos con otro significado en Gentle AI
 
 Los prompts propios de Gentle AI usan dos de estas palabras para otra cosa. Dentro de un proyecto gobernado, en

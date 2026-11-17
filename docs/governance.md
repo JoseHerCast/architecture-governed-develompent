@@ -509,16 +509,20 @@ un proyecto sano tiene legítimamente. Con `--diff`, la lista que vale es la de 
 | `DOC_MISSING`, `DOC_LEVEL_UP`, `UNMAPPED_IMPLEMENTATION`, `COMPONENTS_EMPTY` | Tienen su propio ajuste de severidad (`documentation.enforce`, `traceability.unmapped_implementation`) |
 | `COMPONENT_MATCHES_NOTHING`, `RULE_MATCHES_NOTHING` | El diseño precede al código: una regla puede aceptarse antes de que exista su primer archivo |
 | `ADR_WITHOUT_RULE` | ADR aceptados antes de que existiera la marca `enforcement: review-only` |
+| `SUPPRESSION_ADDED` | Una supresión de lint añadida queda a la vista del revisor, que decide; listarlo en `ci.strict_warnings` la hace bloqueante ([del error a la regla](#supresiones-de-lint-en-el-ci)) |
 
 Todo lo demás hace fallar el CI. Los primeros que suele encontrar un proyecto: `OWNERS_PLACEHOLDER` (no pusiste
 revisores reales), `RULE_UNSUPPORTED_FILES` y `NO_MODEL_POLICY`.
 
-Para tolerar un código más, copia la lista completa y añádelo (una lista en `governance.json` **sustituye** a la
-lista por defecto):
+La lista es **aditiva**: la que vale es la de por defecto más los códigos que liste tu `governance.json`. Un código
+que agd empiece a tolerar en una versión nueva llega solo a tu proyecto, aunque tu archivo tenga la lista antigua.
 
-```json
-{ "ci": { "tolerated_warnings": ["CR_ACCEPTANCE_MISSING", "…los demás de la tabla…", "RULE_UNSUPPORTED_FILES"] } }
-```
+| Quieres | Edición en `ci` de `governance.json` |
+|---|---|
+| Tolerar un código más | Añadirlo a `tolerated_warnings`: `{ "ci": { "tolerated_warnings": ["RULE_UNSUPPORTED_FILES"] } }` |
+| Que un código tolerado por defecto haga fallar el CI | Añadirlo a `strict_warnings`: `{ "ci": { "strict_warnings": ["SUPPRESSION_ADDED"] } }` |
+
+`strict_warnings` gana: un código que está en las dos listas no se tolera.
 
 Es una edición solo humana y aplica a partir del PR siguiente a su merge.
 
@@ -760,7 +764,8 @@ al PR siguiente a su merge. Relaja solo lo que falla, y vuelve a activarlo despu
 | `change_control.cr_trailer` | `"Change-Request"` | Nombre de la línea que cita el CR en commits y PR |
 | `change_control.branch_pattern` | `(?:^\|/)(CR-\d{4})(?:\b\|-)` | Cómo se lee el CR del nombre de la rama |
 | `ci.verification_command` | `""` | El comando que ejecuta `agd verify --checks` |
-| `ci.tolerated_warnings` | [lista](#modo-estricto-y-avisos-tolerados) | Avisos que el modo estricto no convierte en error. La lista sustituye a la de por defecto |
+| `ci.tolerated_warnings` | [lista](#modo-estricto-y-avisos-tolerados) | Avisos que el modo estricto no convierte en error. Se suman a los de por defecto |
+| `ci.strict_warnings` | `[]` | Códigos que el modo estricto convierte en error aunque estén tolerados por defecto |
 
 Fuera de esos tres grupos también relajan el control `traceability.unmapped_implementation` (`"off"`),
 `documentation.enforce`, y las listas `normative_paths`, `human_only_paths`, `design_agents` e
@@ -809,6 +814,149 @@ corrige el diseño dentro de la ventana.
 | El archivo del workflow lo controla el PR | Revisión de CODEOWNERS; para cerrarlo, un *repository ruleset* de GitHub |
 | Los tests solo se exigen si defines `ci.verification_command` | Definirlo |
 | Todo lo del guard depende de que OpenCode lo cargue | `agd doctor`; y el CI, que no depende del guard |
+
+## Del error a la regla
+
+agd ya registra los errores de los agentes: negaciones del guard, archivos restaurados, aprobaciones con `--ack`,
+criterios dispensados, excepciones a reglas de arquitectura, reverts. `agd garden` los junta **por componente**, los
+ordena con una puntuación y, para cada componente que supera el umbral, sugiere qué corrección convertiría ese error
+repetido en una regla determinista. Es el bucle del jardinero: medir dónde fallan los agentes en lugar de suponerlo.
+
+`agd garden` solo lee y sugiere. Una regla existe cuando un humano aprueba el change request que la introduce.
+
+### Ruta rápida
+
+1. Mide: `agd garden --since 30d` (lo puede ejecutar el agente `agd` o tú).
+2. Lee los hallazgos (`Findings`): cada uno nombra el peldaño de la escalera, la evidencia y el comando siguiente.
+3. Abre el CR con ese comando (`agd change new "…" --type structural --scope …`), complétalo con sus criterios y
+   apruébalo tú con `agd change approve`.
+4. Vuelve a medir después: el componente debería bajar en la tabla.
+
+### Señales y de dónde salen
+
+Cada señal se atribuye a un componente. Las del repositorio son iguales en todos los clones; las locales salen de
+`.engineering/local/`, que no se versiona: solo cuentan lo que pasó **en esta máquina**.
+
+| Señal | Qué cuenta | Fuente | Origen | Peso |
+|---|---|---|---|---|
+| `denied` | Negaciones del guard (`event: denied`), con su código | `.engineering/local/governance.jsonl` | local | 1 |
+| `restored` | Archivos protegidos que el guard restauró o quitó tras un comando de shell (no cuenta lo conservado por estar en `HEAD` o por un comando humano) | `.engineering/local/governance.jsonl` (`shell.protected_change`) | local | 2 |
+| `outside` | Ediciones fuera de las rutas declaradas en el preflight | `.engineering/local/governance.jsonl` (`preflight.outside_paths`) | local | 1 |
+| `routing` | Peticiones de modelo fuera del rol del agente (`violation` o bloqueadas) | `.engineering/local/routing.jsonl` | local | 1 |
+| `ack` | Aceptaciones que necesitaron `--ack` | `history[].acknowledged` de `.engineering/baseline.json` | repositorio | 2 |
+| `waived` | Criterios dispensados al cerrar un CR | `criteria_waived` de los CR en `changes/archived/` | repositorio | 3 |
+| `dropped` | CR cerrados como `rejected` o `withdrawn` | `status` de los CR en `changes/archived/` | repositorio | 1 |
+| `except` | Entradas `except` de las reglas de arquitectura | `docs/architecture/rules.json`; la fecha, de `history[].rules.except_added` | repositorio | 3 |
+| `revert` | Commits de revert (`Revert "…"` o `This reverts commit …`) que tocan código gobernado | Historia de Git; el CR, del *trailer* `Change-Request:` del revert o del commit revertido | repositorio | 3 |
+| `suppression` | Supresiones de lint añadidas a código gobernado | Historia de Git (líneas añadidas) | repositorio | 2 |
+
+`design.edit` no es una señal: editar el baseline dentro de una ventana abierta es el trabajo esperado.
+
+**Atribución.**
+
+| Caso | Componente |
+|---|---|
+| Señal con archivo (negación, restauración, revert, supresión) | El primer componente de `docs/architecture/components.json` cuyo `paths` incluye el archivo |
+| Señal ligada a un CR (`ack`, `waived`, `dropped`, `routing` con CR activo) | Cada componente que el `scope` del CR alcanza (sus globs comparten prefijo literal) |
+| `except` | El componente del patrón: por archivo si es literal, por prefijo si es un glob |
+| Nada coincide (o el CR no tiene `scope`) | `(unmapped)`. Su hallazgo pide además mapear esas rutas en `components.json` |
+
+**Periodo.** `--since` acepta una duración (`12h`, `30d`, `2w`) o una fecha (`2026-10-01`). Cada señal se filtra por
+su propia fecha: `ts` de los registros, `at` de la historia del baseline, `closed_at` del CR, fecha del commit. Una
+entrada `except` sin fecha de aceptación conocida solo cuenta sin `--since`. Sin `--since`, todo lo registrado.
+
+### Puntuación
+
+```text
+score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived + 1·dropped + 3·except + 3·revert + 2·suppression
+```
+
+Pesan más los errores que ya costaron una decisión humana o un retrabajo (un criterio dispensado, un `except`, un
+revert). La tabla se ordena por puntuación descendente y, a igual puntuación, por nombre. Hay hallazgo para cada
+componente con puntuación mayor que 0 y al menos `garden.min_score` (5 por defecto). La misma entrada da siempre la
+misma salida: el único dato de tiempo del informe es el periodo.
+
+### La escalera de corrección
+
+Cada hallazgo sugiere un peldaño: el que acumula más evidencia ponderada. A igualdad, gana el primero de la tabla, el
+control determinista más estrecho.
+
+| Peldaño | Cuándo | Dónde se corrige | Evidencia que lo elige |
+|---|---|---|---|
+| `architecture rule` | Los agentes chocan una y otra vez con una frontera, o la frontera ya tiene agujeros | `docs/architecture/rules.json`: `forbid_*`, `allow_only_paths`/`allow_only_modules`, menos `except` | `AGD_ARCHITECTURE_VIOLATION`, `except` |
+| `lint/static check` | El código esquiva el linter o el verificador de tipos | La configuración del linter, ejecutada por `ci.verification_command` | `suppression` |
+| `contract` | Lo entregado no era lo esperado: se dispensan criterios o se revierte | Un contrato `CT-n` en `docs/contracts/` y criterios que lo citen | `waived`, `revert` |
+| `skill/prompt` | El agente no conoce la regla: se le niega, se le restaura o edita fuera de lo declarado | `.opencode/skills/**` o `.opencode/agents/**` (solo humano) | Otras negaciones, `restored`, `outside` |
+| `human review` | La decisión es humana y se repite: aprobaciones con `--ack`, CR descartados, modelos fuera de rol | `.github/CODEOWNERS` (solo humano) | `ack`, `dropped`, `routing` |
+
+### De hallazgo a regla aprobada
+
+1. El hallazgo trae el comando siguiente. Para los tres primeros peldaños es un CR, por ejemplo
+   `agd change new "Garden: architecture rule for billing" --type structural --scope "src/billing/**"`.
+2. El agente (o tú) completa el CR: qué regla, contrato o comprobación, y sus criterios de aceptación con la evidencia
+   del hallazgo (`agd garden --component billing --json`).
+3. Tú abres la ventana (`agd change design CR-XXXX`), revisas el digest y apruebas. Desde ese momento la regla la
+   aplican el guard y el CI.
+4. Para `skill/prompt` y `human review` el siguiente paso es tuyo, sin CR: son rutas solo humanas
+   (`.opencode/**`, `.github/CODEOWNERS`). El hallazgo lo dice con el prefijo `(human)`.
+
+### Ejemplo
+
+Proyecto de prueba con dos componentes (`billing`, `catalog`), un CR implementado, tres negaciones del guard por
+arquitectura en `billing`, dos supresiones añadidas, un revert y un archivo del baseline restaurado. Salida real de
+`agd garden`:
+
+```text
+agd garden: where agents fail, per component
+Period: all recorded history
+Repository (versioned, same on every clone): .engineering/baseline.json (history) · changes/archived/ (closed change requests) · docs/architecture/rules.json (except) · Git history (reverts, suppressions)
+Local machine (not versioned, this clone only): .engineering/local/governance.jsonl · .engineering/local/routing.jsonl (absent)
+
+component   score  denied  restored  outside  routing  ack  waived  dropped  except  revert  suppression
+billing        10       3         0        0        0    0       0        0       0       1            2
+(unmapped)      2       0         1        0        0    0       0        0       0       0            0
+catalog         1       1         0        0        0    0       0        0       0       0            0
+
+Score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived + 1·dropped + 3·except + 3·revert + 2·suppression
+
+Findings (score ≥ 5):
+- billing (score 10): lint/static check, in the project's linter or type checker, run by ci.verification_command
+  why: 2 × lint suppressions added to code
+  codes and patterns: @ts-ignore ×1, AGD_ARCHITECTURE_VIOLATION ×3, eslint-disable ×1
+  change requests: CR-0001
+  paths: src/billing/invoice.ts (4), src/billing/tax.ts (2)
+  next: agd change new "Garden: lint/static check for billing" --type structural --scope "src/billing/**"
+
+Advice only: agd garden writes nothing. A finding becomes a rule only through a change request a human approves.
+```
+
+Cómo leerlo: en `billing` pesan más las supresiones (2 × 2 = 4) que las tres negaciones de arquitectura (3 × 1) o el
+revert (1 × 3), así que el peldaño es una comprobación de lint. `catalog` no llega al umbral. El archivo restaurado
+(`docs/architecture/components.json`) no pertenece a ningún componente y queda en `(unmapped)`.
+
+### Supresiones de lint en el CI
+
+`agd verify --diff` avisa `SUPPRESSION_ADDED` cuando el PR añade una supresión a código gobernado, con cada archivo y
+sus patrones. Está en `ci.tolerated_warnings` por defecto: el revisor la ve, pero no bloquea. Para que bloquee, añade el código
+a `ci.strict_warnings`. Patrones por defecto (texto literal, distingue mayúsculas): `eslint-disable`, `@ts-ignore`,
+`@ts-expect-error`, `# noqa`, `# type: ignore`, `#[allow(`, `//nolint`, `@SuppressWarnings`, `// prettier-ignore`,
+`rubocop:disable`.
+
+### Configuración
+
+| Clave | Por defecto | Efecto |
+|---|---|---|
+| `garden.suppression_patterns` | La lista de arriba | Qué texto cuenta como supresión, en `agd garden` y en `SUPPRESSION_ADDED`. La lista sustituye a la de por defecto |
+| `garden.min_score` | `5` | Puntuación mínima para que un componente tenga hallazgo |
+
+### Qué no mide
+
+| Límite | Por qué |
+|---|---|
+| Los fallos del CI | agd no guarda los resultados del CI; viven en los registros del proveedor |
+| Lo local de otras máquinas | `.engineering/local/` no se versiona; cada clon ve solo lo suyo |
+| `ack` de aprobaciones anteriores a esta versión | `history[].acknowledged` se registra desde esta versión |
+| Lo que el guard no anotó | Con `AGD_GUARD_QUIET=1` el guard no escribe sus registros |
 
 ## Engram: memoria operativa, no fuente de verdad
 

@@ -37,6 +37,7 @@ import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
 import { BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
 import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
+import { gardenReport, renderGarden } from "./lib/garden.mjs";
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
 import { limitRows, limitsFile, readLimits, renderLimits } from "./lib/limits.mjs";
 import { FAMILY_LABELS, activeProfileName, checkProfiles, fallbackSettings, hasProfiles, primaryFamily, seedProfiles } from "./lib/profiles.mjs";
@@ -143,6 +144,11 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
                                          criterion (CR-XXXX/AC-n) with its governing IDs, components and code
                                          paths, architecture rules, required checks. Deterministic, read-only
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
+  garden  [--since 30d|2026-10-01] [--component <name>] [--json]
+                                         Where agents fail, per component: guard denials, restored files,
+                                         --ack approvals, waived criteria, except entries, reverts and lint
+                                         suppressions, with a weighted score and the correction each finding
+                                         suggests. Read-only; local logs count only on this machine
   docs [assess] [--expect has_ui,has_api,…] [--json]
                                          Documentation happy path: level, what is missing and why
                                          ("docs assess" is the same command)
@@ -562,6 +568,12 @@ async function main(argv) {
       if (flags.json) return out(JSON.stringify(summary, null, 2));
       if (!summary.total.steps) return out(`No usage recorded yet${flags.since ? ` in the last ${flags.since}` : ""}. The OpenCode guard writes ${PATHS.usageLog} as models answer.`);
       out(renderUsage(summary, { since: flags.since }));
+      return;
+    }
+    case "garden": {
+      const report = gardenReport(root, gov, { since: flags.since, component: typeof flags.component === "string" ? flags.component : undefined });
+      if (flags.json) return out(JSON.stringify(report, null, 2));
+      out(renderGarden(report));
       return;
     }
     default:

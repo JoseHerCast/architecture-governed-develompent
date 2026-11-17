@@ -10,7 +10,8 @@ import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, ruleCoverage, validateRules } from "./archrules.mjs";
-import { CODE_EXT, assessDocumentation } from "./docsplan.mjs";
+import { CODE_EXT, assessDocumentation, isGovernedImplementation } from "./docsplan.mjs";
+import { suppressionsAdded } from "./garden.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
 
@@ -330,16 +331,6 @@ function archivedStatus(root, gov, ref, id) {
 }
 
 /**
- * Governed implementation: anything under implementation_paths or with a code extension, except the
- * baseline, human-only paths, change requests and change_control.exempt_paths. Tests are governed.
- */
-function isGovernedImplementation(gov, file) {
-  const outside = [...(gov.normative_paths ?? []), ...(gov.human_only_paths ?? []), ...(gov.change_control?.exempt_paths ?? []), `${gov.changes_dir}/**`];
-  if (matchAny(file, outside)) return false;
-  return matchAny(file, gov.implementation_paths) || CODE_EXT.test(file);
-}
-
-/**
  * The governance a diff is judged with: the one at the base ref, so a change cannot relax its own gate.
  * Falls back to `working` when the base has no governance.json (first adoption).
  */
@@ -451,6 +442,19 @@ export function verifyDiff(root, working, options = {}) {
 
   if (human.length) {
     r.warn("HUMAN_ONLY_CHANGED", `Human-only paths changed (CODEOWNERS review required): ${human.map((f) => f.path).join(", ")}`);
+  }
+
+  // Lint suppressions added to governed code: visible to the reviewer (tolerated by default; see garden.suppression_patterns).
+  const suppressions = suppressionsAdded(root, gov, base, head);
+  if (suppressions.length) {
+    const byFile = new Map();
+    for (const s of suppressions) byFile.set(s.file, [...new Set([...(byFile.get(s.file) ?? []), s.pattern])]);
+    const listed = [...byFile].map(([file, patterns]) => `${file} (${patterns.join(", ")})`);
+    r.warn(
+      "SUPPRESSION_ADDED",
+      `${suppressions.length} lint suppression(s) added in ${byFile.size} file(s): ${listed.slice(0, MAX_LISTED_FILES).join(", ")}${listed.length > MAX_LISTED_FILES ? `, … (${listed.length - MAX_LISTED_FILES} more)` : ""}. Fix the cause, or justify each one to the reviewer.`,
+      { files: [...byFile].map(([file, patterns]) => ({ file, patterns })) },
+    );
   }
 
   // Normative content must equal the drafts of a change request promoted in this diff.

@@ -223,7 +223,19 @@ explicar el impacto y detenerse. Cualquier intento de editar `docs/` queda regis
 Por agente: llamadas, cumplimiento, bloqueos, modelos usados y correcciones de `subagent`. `agd models show` muestra
 qué modelo resuelve OpenCode para cada agente.
 
-## 6. Rendir las cuotas
+## 6. Convertir errores repetidos en reglas
+
+```text
+!agd garden --since 30d
+```
+
+Por componente: negaciones del guard, archivos restaurados, aprobaciones con `--ack`, criterios dispensados,
+`except`, reverts y supresiones de lint, con una puntuación. Cada hallazgo sugiere un peldaño (regla de
+arquitectura, lint, contrato, skill o revisión humana) y el comando siguiente, normalmente
+`agd change new "…" --type structural --scope …`. La regla entra solo cuando apruebas ese CR:
+[governance.md](governance.md#del-error-a-la-regla).
+
+## 7. Rendir las cuotas
 
 - Pasa contratos, no conversaciones: el *Preflight report* y la orden de trabajo del CR (`agd plan CR-XXXX`) son el
   contexto de los subagentes.

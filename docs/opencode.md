@@ -76,6 +76,7 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd change close CR-0007 --met AC-1 --waived AC-2    cerrar con un criterio dispensado
 !agd status                          estado rápido
 !agd docs                            qué documentación corresponde al proyecto ahora
+!agd garden --since 30d              dónde fallan los agentes, por componente, y qué corrección sugiere
 !agd routing report --since 7d       qué modelo corrió en cada fase
 !agd usage --since 7d                tokens y costo por modelo
 !agd limits                          límites de 5 h, semanal y mensual por proveedor
@@ -84,8 +85,8 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd update --check                  ¿hay versiones nuevas del stack?
 ```
 
-`agd change digest`, `agd change diff`, `agd plan` y `agd verify` son de solo lectura: también los ejecutan los
-agentes. El resto de los comandos `agd change …` de la lista son solo tuyos. La referencia completa de comandos y
+`agd change digest`, `agd change diff`, `agd plan`, `agd garden` y `agd verify` son de solo lectura: también los
+ejecutan los agentes. El resto de los comandos `agd change …` de la lista son solo tuyos. La referencia completa de comandos y
 opciones es `agd help`.
 
 `agd` queda en tu `PATH` con `./bootstrap/install.sh` (lanzador en `~/.local/bin`, o `%LOCALAPPDATA%\Programs\agd\bin`
@@ -129,6 +130,20 @@ Con agentes de diseño separados (solo si quieres un modelo concreto por fase):
 
 Si durante `/implementar` Gentle AI descubre que necesita otro diseño, no lo cambia: abre un CR, te explica por qué y
 te sugiere abrir su ventana de diseño (o `/arquitectura`, `/disenar`).
+
+## Rutina del jardinero
+
+Una vez por semana (o al cerrar cada CR), pide al agente `agd`:
+
+```text
+ejecuta agd garden --since 30d y resume los hallazgos
+  → agd ejecuta el comando (es de solo lectura), te muestra los componentes que superan el umbral, la evidencia
+    y el peldaño sugerido; si lo pides, abre el CR con el comando "next" del hallazgo
+!agd change design CR-XXXX           (tú decides si la regla entra)
+```
+
+Las negaciones y restauraciones del guard solo cuentan en la máquina donde ocurrieron (`.engineering/local/` no se
+versiona). Detalle de señales, puntuación y escalera: [governance.md](governance.md#del-error-a-la-regla).
 
 ## Qué te protege mientras trabajas así
 

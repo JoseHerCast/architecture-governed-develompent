@@ -203,21 +203,11 @@ base aún no tiene el gate estricto). Es lo esperado una sola vez.
 | `NO_MODEL_POLICY` | Falta `.engineering/models.json` | Restaurarlo |
 | `ONE_WAY_SUPERSESSION`, `ADR_FILENAME`, `UNKNOWN_CHANGE_REF`, `COMPONENT_PATHS` | Avisos antiguos que nadie atendió | Corregirlos en un CR |
 
-Para tolerar un código mientras lo corriges, añade `ci.tolerated_warnings` a `governance.json` con la **lista
-completa** (la tuya sustituye a la de por defecto):
+Para tolerar un código mientras lo corriges, añádelo a `ci.tolerated_warnings` en `governance.json`. Desde la
+versión de `agd garden` la lista se suma a la de por defecto, así que basta con el código:
 
 ```json
-{
-  "ci": {
-    "tolerated_warnings": [
-      "CR_ACCEPTANCE_MISSING", "CR_ACCEPTANCE_MALFORMED", "CR_SCOPE_MISSING", "CR_OPEN_QUESTIONS",
-      "CR_UNKNOWN_AFFECTS", "CR_DRAFT_STALE", "CR_WITHOUT_SCOPE", "HUMAN_ONLY_CHANGED", "GOVERNANCE_CHANGED",
-      "BASELINE_NOT_ACCEPTED", "DOC_MISSING", "DOC_LEVEL_UP", "UNMAPPED_IMPLEMENTATION", "COMPONENTS_EMPTY",
-      "COMPONENT_MATCHES_NOTHING", "RULE_MATCHES_NOTHING", "ADR_WITHOUT_RULE",
-      "RULE_UNSUPPORTED_FILES"
-    ]
-  }
-}
+{ "ci": { "tolerated_warnings": ["RULE_UNSUPPORTED_FILES"] } }
 ```
 
 El gate usa la lista de la rama base: el cambio aplica a partir del PR siguiente a su merge. Significado de cada
@@ -236,6 +226,31 @@ código: [error-codes.md](error-codes.md).
 
 Si una ventana de diseño estaba abierta durante la actualización, su aprobación puede fallar con
 `DESIGN_WINDOW_NO_SNAPSHOT`: [qué hacer](governance.md#recuperación).
+
+## Proyectos instalados antes de `agd garden`
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Comando `agd garden` | Lo pueden ejecutar tú y los agentes; solo lee ([governance.md](governance.md#del-error-a-la-regla)) |
+| Clave nueva `garden` (`suppression_patterns`, `min_score`) | Se aplican los valores por defecto aunque tu `governance.json` no la tenga |
+| `agd change approve --ack` y `agd change promote --ack` registran `acknowledged` en la historia de `baseline.json` | `agd garden` cuenta las aprobaciones con `--ack` desde esta versión; las anteriores no se pueden contar |
+| Aviso nuevo `SUPPRESSION_ADDED` en `agd verify --diff` | Tolerado: el revisor lo ve y el CI no falla, aunque tu `governance.json` liste la lista antigua (ver abajo) |
+| `ci.tolerated_warnings` es aditiva y aparece `ci.strict_warnings` | Ver abajo |
+
+**Avisos tolerados: la lista ahora se suma.** La lista efectiva de `ci.tolerated_warnings` es la de por defecto más
+la de tu `governance.json`. La lista completa que escribió `agd init` sigue siendo válida y no hace falta editarla:
+los códigos nuevos de agd, como `SUPPRESSION_ADDED`, quedan tolerados solos.
+
+| Quieres | Edición en `.engineering/governance.json` |
+|---|---|
+| Que el revisor vea las supresiones sin bloquear (lo que trae cualquier proyecto) | Nada |
+| Que una supresión nueva bloquee el PR | Añadir `"strict_warnings": ["SUPPRESSION_ADDED"]` dentro de `ci` |
+| Que un código que quitaste de tu lista para hacerlo estricto siga siéndolo | Listarlo en `ci.strict_warnings`: quitarlo de `tolerated_warnings` ya no basta |
+
+El gate juzga cada PR con el agd y el `governance.json` de la rama base: el comportamiento nuevo aplica cuando esta
+versión de agd ya está en la rama base, y un cambio de `ci.strict_warnings`, a partir del PR siguiente a su merge.
 
 ## Verificado (2026-11-05, Linux, binarios reales)
 

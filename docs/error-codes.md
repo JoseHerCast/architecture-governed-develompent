@@ -1,6 +1,6 @@
 # Códigos de error, aviso y nota
 
-Catálogo completo de los códigos que agd puede emitir: 105 códigos distintos. Busca el código que te salió
+Catálogo completo de los códigos que agd puede emitir: 106 códigos distintos. Busca el código que te salió
 (Ctrl+F) y lee su fila: cuándo aparece y qué hacer. Una prueba (`tests/unit/error-codes.test.mjs`) extrae los
 códigos del código fuente y falla si aquí falta alguno o sobra alguno.
 
@@ -20,7 +20,7 @@ OpenCode). Sin prefijo, el código lo emite el CLI: `agd verify`, el gate de CI 
 | Nivel en este catálogo | Significado |
 |---|---|
 | error | Hace fallar el comando o el gate |
-| aviso · tolerado | Aviso que `--strict` deja como aviso: está en `ci.tolerated_warnings` por defecto |
+| aviso · tolerado | Aviso que `--strict` deja como aviso: está en `ci.tolerated_warnings` por defecto (un proyecto lo hace estricto con `ci.strict_warnings`) |
 | aviso · falla en `--strict` | Aviso que `--strict` (el modo del CI) convierte en error |
 | nota | Información; solo se ve su código con `--json` |
 | negación | El guard impide la acción del agente |
@@ -174,6 +174,7 @@ como errores y no escriben nada.
 |---|---|---|---|
 | `GOVERNANCE_CHANGED` | aviso · tolerado | El PR modifica `.engineering/governance.json`; se juzga con el de la rama base | Revisión humana del cambio |
 | `HUMAN_ONLY_CHANGED` | aviso · tolerado | El PR toca rutas solo humanas (todo commit de aprobación lo hace) | Revisión de CODEOWNERS |
+| `SUPPRESSION_ADDED` | aviso · tolerado | El PR añade a código gobernado una supresión de lint o de tipos (`eslint-disable`, `@ts-ignore`, `# noqa`…; lista en `garden.suppression_patterns`). El mensaje da cada archivo con sus patrones | Corregir la causa, o justificar cada supresión ante el revisor. Para que bloquee, añadir el código a `ci.strict_warnings` |
 | `NORMATIVE_WITHOUT_PROMOTION` | error | `docs/` cambió y el PR no contiene ninguna aprobación nueva | Hacer el cambio dentro de un CR y aprobarlo |
 | `NORMATIVE_NOT_IN_PROMOTION` | error | Un archivo de `docs/` cambió y no figura en la aprobación del PR | Llevar esa edición a un CR nuevo, o revertirla |
 | `NORMATIVE_CHANGED_AFTER_APPROVAL` | error | Un archivo aceptado ya no coincide con la huella registrada al aprobar | Revertir la edición posterior, o llevarla a un CR nuevo |

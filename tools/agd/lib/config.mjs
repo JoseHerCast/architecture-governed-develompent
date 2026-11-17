@@ -145,7 +145,10 @@ export const DEFAULT_GOVERNANCE = {
     // Human-set command the gate runs from the project root ("agd verify --checks"): tests, linters, a build.
     // Empty: nothing runs. On a pull request the command of the base ref is the one that runs.
     verification_command: "",
-    // Warnings "agd verify --strict" leaves as warnings: states a healthy project legitimately carries.
+    // Codes a project makes strict on purpose: removed from the tolerated list below.
+    strict_warnings: [],
+    // Warnings "agd verify --strict" leaves as warnings: states a healthy project legitimately carries. A project's
+    // own list is added to this one (see withDefaults); it never replaces it.
     tolerated_warnings: [
       // A proposed change request still being written is normal work in progress.
       "CR_ACCEPTANCE_MISSING",
@@ -171,7 +174,27 @@ export const DEFAULT_GOVERNANCE = {
       "RULE_MATCHES_NOTHING",
       // ADRs accepted before the "enforcement: review-only" marker existed; adding it needs a change request.
       "ADR_WITHOUT_RULE",
+      // A lint suppression added by the diff: listed for the reviewer, who decides. Remove it to make it blocking.
+      "SUPPRESSION_ADDED",
     ],
+  },
+  garden: {
+    // Text that marks a lint or type-check suppression in a code line ("agd garden", SUPPRESSION_ADDED in CI).
+    // Matched literally and case-sensitively against added lines of governed code files.
+    suppression_patterns: [
+      "eslint-disable",
+      "@ts-ignore",
+      "@ts-expect-error",
+      "# noqa",
+      "# type: ignore",
+      "#[allow(",
+      "//nolint",
+      "@SuppressWarnings",
+      "// prettier-ignore",
+      "rubocop:disable",
+    ],
+    // "agd garden" lists findings for the components whose score reaches this value.
+    min_score: 5,
   },
 };
 
@@ -199,6 +222,14 @@ function withDefaults(data, source) {
   if (gov.schema_version !== 1) throw new AgdError(`${source}: unsupported schema_version ${gov.schema_version}`);
   // A project's own list replaces the default array; agd's protections over the agents' governance are added back.
   gov.human_only_paths = [...new Set([...(gov.human_only_paths ?? []), ...AGD_HUMAN_ONLY_PATHS])];
+  // Tolerated warnings are additive: the agd defaults plus the project's own codes, so a code agd starts tolerating
+  // reaches projects whose governance.json lists an older array. ci.strict_warnings takes codes out on purpose.
+  const strict = new Set([gov.ci?.strict_warnings ?? []].flat());
+  gov.ci = {
+    ...gov.ci,
+    strict_warnings: [...strict],
+    tolerated_warnings: [...new Set([...DEFAULT_GOVERNANCE.ci.tolerated_warnings, ...[gov.ci?.tolerated_warnings ?? []].flat()])].filter((c) => !strict.has(c)),
+  };
   return gov;
 }
 

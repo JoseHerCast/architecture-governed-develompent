@@ -713,7 +713,20 @@ function acceptBaseline(root, cr, by, files, plan) {
   } catch {
     // keep the previous value
   }
-  const entry = { version, change: cr.id, title: cr.meta.title, at, by, files, sha256: hashes(root, files), ids: plan.entry, ...(plan.rulesEntry ? { rules: plan.rulesEntry } : {}) };
+  // Attention items reach this point only when the human passed --ack: recorded so "agd garden" can count them.
+  const acknowledged = plan.digest?.attention ?? [];
+  const entry = {
+    version,
+    change: cr.id,
+    title: cr.meta.title,
+    at,
+    by,
+    files,
+    sha256: hashes(root, files),
+    ids: plan.entry,
+    ...(plan.rulesEntry ? { rules: plan.rulesEntry } : {}),
+    ...(acknowledged.length ? { acknowledged } : {}),
+  };
   writeJson(baselineFile, {
     ...baseline,
     schema_version: 1,

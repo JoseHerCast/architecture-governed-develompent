@@ -21,6 +21,16 @@ export function loadCatalog(root) {
 }
 
 export const CODE_EXT = /\.(py|ts|tsx|js|jsx|mjs|cjs|go|java|kt|kts|cs|rb|php|rs|swift|scala|c|cc|cpp|h|hpp|vue|svelte|ex|exs|dart)$/i;
+/**
+ * Governed implementation: anything under implementation_paths or with a code extension, except the
+ * baseline, human-only paths, change requests and change_control.exempt_paths. Tests are governed.
+ */
+export function isGovernedImplementation(gov, file) {
+  const outside = [...(gov.normative_paths ?? []), ...(gov.human_only_paths ?? []), ...(gov.change_control?.exempt_paths ?? []), `${gov.changes_dir}/**`];
+  if (matchAny(file, outside)) return false;
+  return matchAny(file, gov.implementation_paths) || CODE_EXT.test(file);
+}
+
 const UI_EXT = /\.(tsx|jsx|vue|svelte|html|css|scss|sass|less)$/i;
 
 // Signal → regexes over code contents. Kept deliberately conservative.
