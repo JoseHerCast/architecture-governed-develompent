@@ -146,14 +146,18 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
                                          criterion (CR-XXXX/AC-n) with its governing IDs, components and code
                                          paths, architecture rules, required checks. With a feature map
                                          (verification.feature_map_dir) or a control CLI, each criterion also
-                                         gets the "Driving it" recipe of its user journeys, verbatim.
+                                         gets the "Driving it" recipe of its user journeys, verbatim. Trust:
+                                         the level of each component the scope reaches (parallel, solo,
+                                         restricted) and "Parallel delegation: allowed | not allowed".
                                          Deterministic, read-only
   arch check [files...]                  Executable architecture rules (docs/architecture/rules.json)
   garden  [--since 30d|2026-10-01] [--component <name>] [--json]
                                          Where agents fail, per component: guard denials, restored files,
                                          --ack approvals, waived criteria, except entries, reverts and lint
                                          suppressions, with a weighted score and the correction each finding
-                                         suggests. Read-only; local logs count only on this machine
+                                         suggests; trust and level per component (repository data only) and
+                                         the narrowing steps for restricted ones. Read-only; local logs count
+                                         only on this machine
   docs [assess] [--expect has_ui,has_api,…] [--json]
                                          Documentation happy path: level, what is missing and why
                                          ("docs assess" is the same command)

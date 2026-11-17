@@ -252,6 +252,32 @@ los códigos nuevos de agd, como `SUPPRESSION_ADDED`, quedan tolerados solos.
 El gate juzga cada PR con el agd y el `governance.json` de la rama base: el comportamiento nuevo aplica cuando esta
 versión de agd ya está en la rama base, y un cambio de `ci.strict_warnings`, a partir del PR siguiente a su merge.
 
+## Proyectos instalados antes de la confianza por componente
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Claves nuevas `trust` (`window_days` 90, `min_crs` 3, `parallel_min` 0.8, `solo_min` 0.5) y `restricted_components` (`[]`) | Valores por defecto aunque tu `governance.json` no las tenga. Ningún componente queda restringido solo |
+| Claves nuevas `runtime.trust_gate` (`true`) y `runtime.trust_gate_timeout_minutes` (`30`) | El guard deja de permitir dos delegaciones simultáneas de la misma sesión cuando el CR que se implementa toca un componente por debajo de `parallel` (`AGD_PARALLEL_NOT_TRUSTED`). La delegación de uno en uno sigue igual |
+| `agd plan` y la orden de trabajo | Sección `## Trust` con el nivel de cada componente y la línea `Parallel delegation` |
+| `agd garden` | Columnas `trust` y `level`, y pasos para estrechar los componentes `restricted` |
+| Aviso nuevo `TRUST_RESTRICTED_COMPONENT` en `agd verify --diff` | Tolerado: el revisor lo ve y el CI no falla |
+| Aviso nuevo `RESTRICTED_COMPONENT_UNKNOWN` en `agd verify` | Solo si `restricted_components` nombra un componente que no existe |
+
+**Qué esperar.** Un componente con menos de tres CR implementados tiene confianza `unknown` y nivel `solo`: todo funciona,
+de uno en uno. Para recuperar la delegación en paralelo en un componente hacen falta una palanca de verificación
+(`verification.control_cli` o `ci.verification_command`) y al menos `trust.min_crs` CR implementados, con al menos el 80 %
+limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición solo humana). Ver
+[governance.md](governance.md#confianza-antes-que-paralelismo).
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Nada obligatorio | Los valores por defecto aplican solos |
+| Si listas `restricted_components`: `agd configure` | Regenera `.opencode/opencode.jsonc` y `.claude/settings.json` con esas rutas como solo humanas |
+
 ## Proyectos instalados antes de la verificación contra la aplicación
 
 **Qué cambia solo, al ejecutar `agd upgrade`**

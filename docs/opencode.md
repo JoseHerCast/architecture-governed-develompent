@@ -31,7 +31,9 @@ aprobaciones van por ahí, y el guard impide que un agente las ejecute (ni direc
    `--ack`, y esa decisión es tuya. Sin ventana no puede editar `docs/`.
 4. Tras la aprobación hace primero el commit de aprobación (`docs/`, el CR y `baseline.json`). Después ejecuta
    `agd plan CR-0007` (la orden de trabajo), implementa con Gentle AI ODD (delega en sus subagentes, que reciben esa
-   orden de trabajo) y firma los commits con `Change-Request: CR-0007`.
+   orden de trabajo) y firma los commits con `Change-Request: CR-0007`. Delega en paralelo solo si la orden de trabajo
+   dice `Parallel delegation: allowed`; si no, un subagente cada vez (el guard niega el segundo simultáneo con
+   `AGD_PARALLEL_NOT_TRUSTED`).
 5. Termina con el resultado por criterio y el comando exacto de cierre para que lo escribas tú:
    `!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3`. El cierre es el último commit de la rama.
 
@@ -178,6 +180,9 @@ cambio (registrar la CLI), `agd` te da el JSON y lo editas tú. Detalle: [verifi
   exige que repitas la aprobación con `--ack`.
 - **El código queda dentro del alcance del CR:** cada subagente recibe la orden de trabajo del CR aprobado, y el CI
   rechaza código fuera de su `scope` (`IMPLEMENTATION_OUT_OF_SCOPE`).
+- **Confianza antes que paralelismo:** donde el CR toca un componente por debajo del nivel `parallel`, los subagentes
+  trabajan de uno en uno (`AGD_PARALLEL_NOT_TRUSTED`); en uno `restricted`, además, en pasos pequeños que revisas tú
+  ([detalle](governance.md#confianza-antes-que-paralelismo)).
 - **Cada agente en el modelo de su rol**, con registro en `!agd routing report`.
 - **Límites en la barra lateral:** la sección "Límites" muestra, por proveedor, barras de 0 a 100 % para la ventana de
   5 horas y la semanal, leídas de las respuestas de Claude y ChatGPT ([detalle](model-routing.md)).

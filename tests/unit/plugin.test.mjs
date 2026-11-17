@@ -204,6 +204,7 @@ test("delegation: the work order of the single approved CR is appended to the su
   assert.equal(prompt.split(WORK_ORDER).length, 2, "one marker");
   assert.ok(prompt.includes(`${cr.id}/AC-1`) && prompt.includes("Defect 1 no longer happens.") && prompt.includes("src/fix1/**"), prompt);
   assert.match(prompt, /outrank/);
+  await fire("tool.execute.after", { ...call, status: "completed", result: { content: "done" } }); // one at a time: the trust gate
   await fire("tool.execute.before", call);
   assert.equal(call.input.prompt, prompt, "appended at most once");
   const events = log(".engineering/local/governance.jsonl").filter((e) => e.event === "work_order.injected");
@@ -242,6 +243,83 @@ test("delegation: a failure while building the work order never blocks the deleg
   assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "guard.error" && /work order/.test(e.message)));
   const noPrompt = await fire("tool.execute.before", { tool: "subagent", agent: "agd", input: { agent: "gentle-ai-worker" } });
   assert.equal(noPrompt.input.prompt, undefined, "nothing is invented when there is no prompt");
+});
+
+// --- Trust before parallel delegation -------------------------------------------------------------------
+/**
+ * A component "fix" over src/fix1/** with three implemented change requests (`clean` of them clean, the others with a
+ * waived criterion), and one approved patch on it, so the delegation's change request reaches "fix".
+ */
+async function trustSetup({ clean = 0, govPatch = {} } = {}) {
+  const env = await setup("observe");
+  const { root } = env;
+  writeFileSync(path.join(root, "docs/architecture/components.json"), JSON.stringify({ components: [{ id: "fix", description: "Fixes", paths: ["src/fix1/**"] }] }));
+  for (let i = 1; i <= 3; i++) {
+    const waived = i <= clean ? "" : 'criteria_waived: ["AC-2"]\n';
+    const dir = path.join(root, `changes/archived/CR-090${i}-old`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "change.md"), `---\nid: CR-090${i}\ntitle: Old ${i}\ntype: patch\nstatus: implemented\n${waived}scope: ["src/fix1/**"]\nclosed_at: ${new Date(Date.now() - i * 86400e3).toISOString()}\n---\n# Old\n`);
+  }
+  const file = path.join(root, ".engineering/governance.json");
+  const gov = JSON.parse(readFileSync(file, "utf8"));
+  for (const [k, v] of Object.entries(govPatch)) gov[k] = { ...gov[k], ...v };
+  writeFileSync(file, JSON.stringify(gov, null, 2));
+  await approvePatches(root, 1);
+  return env;
+}
+const delegateAs = (fire, id, sessionID = "root") => fire("tool.execute.before", { id, tool: "subagent", agent: "agd", sessionID, input: { agent: "gentle-ai-worker", description: "implement", prompt: "IMPLEMENT" } });
+const finish = (fire, id, sessionID = "root") => fire("tool.execute.after", { id, tool: "subagent", agent: "agd", sessionID, status: "completed", input: { agent: "gentle-ai-worker" }, result: { content: "done" } });
+
+test("trust gate: below parallel, a second concurrent delegation from the same session is denied; sequential ones pass", async () => {
+  const { fire, log } = await trustSetup({ clean: 0 });
+  await delegateAs(fire, "d1");
+  await assert.rejects(delegateAs(fire, "d2"), (error) => {
+    assert.match(error.message, /^AGD_PARALLEL_NOT_TRUSTED: /);
+    assert.match(error.message, /"fix"/);
+    assert.match(error.message, /restricted/);
+    assert.match(error.message, /trust 0\.00/);
+    assert.match(error.message, /one at a time/);
+    return true;
+  });
+  await delegateAs(fire, "other", "elsewhere"); // another parent session is independent
+  await finish(fire, "d1");
+  await delegateAs(fire, "d3"); // sequential: allowed
+  const denied = log(".engineering/local/governance.jsonl").filter((e) => e.event === "denied" && e.code === "AGD_PARALLEL_NOT_TRUSTED");
+  assert.equal(denied.length, 1);
+  assert.equal(denied[0].component, "fix");
+  assert.equal(denied[0].level, "restricted");
+  // A host that gives no call id: the oldest delegation of the session ends with the next "after".
+  await finish(fire, "d3");
+  await fire("tool.execute.before", { tool: "subagent", agent: "agd", sessionID: "anon", input: { agent: "gentle-ai-worker", prompt: "x" } });
+  await fire("tool.execute.after", { tool: "subagent", agent: "agd", sessionID: "anon", status: "completed", input: {}, result: { content: "" } });
+  await fire("tool.execute.before", { tool: "subagent", agent: "agd", sessionID: "anon", input: { agent: "gentle-ai-worker", prompt: "y" } });
+});
+
+test("trust gate: a parallel component allows concurrent delegations; the switch turns the gate off", async () => {
+  const trusted = await trustSetup({ clean: 3, govPatch: { ci: { verification_command: "npm test" } } });
+  await delegateAs(trusted.fire, "a");
+  await delegateAs(trusted.fire, "b");
+  assert.ok(!trusted.log(".engineering/local/governance.jsonl").some((e) => e.code === "AGD_PARALLEL_NOT_TRUSTED"));
+
+  const off = await trustSetup({ clean: 0, govPatch: { runtime: { trust_gate: false } } });
+  await delegateAs(off.fire, "a");
+  await delegateAs(off.fire, "b");
+});
+
+test("trust gate: delegations that never report back expire after runtime.trust_gate_timeout_minutes", async () => {
+  const { fire } = await trustSetup({ clean: 0, govPatch: { runtime: { trust_gate_timeout_minutes: 0.05 } } }); // 3 s
+  await delegateAs(fire, "lost");
+  await assert.rejects(delegateAs(fire, "early"), /AGD_PARALLEL_NOT_TRUSTED/);
+  await new Promise((resolve) => setTimeout(resolve, 3100));
+  await delegateAs(fire, "later");
+});
+
+test("trust gate: a failure while computing trust never blocks the delegation", async () => {
+  const { root, fire, log } = await trustSetup({ clean: 0 });
+  writeFileSync(path.join(root, "docs/architecture/components.json"), "{ not json");
+  await delegateAs(fire, "a");
+  await delegateAs(fire, "b");
+  assert.ok(log(".engineering/local/governance.jsonl").some((e) => e.event === "guard.error" && /trust/.test(e.message)));
 });
 
 // --- Protected trees around shell calls ----------------------------------------------------------------

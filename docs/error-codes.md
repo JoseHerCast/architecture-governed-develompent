@@ -1,6 +1,6 @@
 # Códigos de error, aviso y nota
 
-Catálogo completo de los códigos que agd puede emitir: 110 códigos distintos. Busca el código que te salió
+Catálogo completo de los códigos que agd puede emitir: 113 códigos distintos. Busca el código que te salió
 (Ctrl+F) y lee su fila: cuándo aparece y qué hacer. Una prueba (`tests/unit/error-codes.test.mjs`) extrae los
 códigos del código fuente y falla si aquí falta alguno o sobra alguno.
 
@@ -93,6 +93,7 @@ Los emite la lectura de `docs/`. Aparecen en `agd verify` y bloquean `agd change
 | `COMPONENTS_EMPTY` | aviso · tolerado | El baseline está aceptado, hay código gobernado y `components.json` no mapea ningún componente | Añadir componentes en un CR |
 | `COMPONENT_MATCHES_NOTHING` | aviso · tolerado | Las rutas de un componente no coinciden con ningún archivo versionado | Nada si el código aún no existe; corregir la ruta si la carpeta se renombró |
 | `UNMAPPED_IMPLEMENTATION` | aviso · tolerado (error con `traceability.unmapped_implementation: "error"`) | Hay código gobernado que ningún componente cubre | Mapearlo en `components.json`, o poner el ajuste en `"off"` |
+| `RESTRICTED_COMPONENT_UNKNOWN` | aviso · falla en `--strict` | `restricted_components` nombra algo que no es un componente de `components.json`: ninguna ruta queda solo humana por él | Corregir el nombre en `.engineering/governance.json` (edición solo humana) |
 
 ## Reglas de arquitectura
 
@@ -203,6 +204,7 @@ Solo aparecen en proyectos que usan la verificación: existe el directorio `veri
 | `CR_OK` | nota | El CR citado autoriza la implementación | — |
 | `CR_WITHOUT_SCOPE` | aviso · tolerado | El CR citado no tiene `scope` (aprobado antes de que fuera obligatorio): autoriza cualquier ruta | Nada; los CR nuevos lo declaran |
 | `IMPLEMENTATION_OUT_OF_SCOPE` | error | Archivos de código fuera del `scope` de los CR citados | Citar el CR que los autoriza o abrir uno nuevo |
+| `TRUST_RESTRICTED_COMPONENT` | aviso · tolerado | El PR cambia código de un componente con nivel `restricted` (confianza por debajo de `trust.solo_min`). El mensaje da cada componente con su confianza y sus archivos | Revisar esos archivos paso a paso; `agd garden` propone cómo estrechar el componente. Para que bloquee, añadir el código a `ci.strict_warnings` |
 | `VERIFICATION_FAILED` | error | `agd verify --checks`: `ci.verification_command` terminó con salida distinta de 0 | Corregir lo que reporta ese comando (tests, linters, build) |
 
 ## Política de modelos
@@ -219,11 +221,12 @@ Solo aparecen en proyectos que usan la verificación: existe el directorio `veri
 
 | Código | Nivel | Cuándo aparece | Qué hacer |
 |---|---|---|---|
-| `AGD_HUMAN_ONLY` | negación | Un agente intenta editar una ruta solo humana | El cambio lo hace un humano |
+| `AGD_HUMAN_ONLY` | negación | Un agente intenta editar una ruta solo humana. Si la ruta es de un componente de `restricted_components`, el mensaje lo dice | El cambio lo hace un humano; en un componente restringido, el agente propone la edición y el humano la escribe |
 | `AGD_NORMATIVE` | negación | Un agente intenta editar `docs/` sin ventana de diseño abierta | Crear el CR y pedir al humano `!agd change design CR-XXXX` |
 | `AGD_NO_ACTIVE_CHANGE` | negación | Con `runtime.implementation_edits: "require-active-change"`, se edita código sin un CR aprobado e iniciado | El humano ejecuta `agd change start <CR>` |
 | `AGD_HUMAN_COMMAND` | negación | Un agente ejecuta un comando `agd` solo humano (directo, envuelto en otro comando o citado en su texto), o usa la API de shell de la sesión | El humano lo escribe con `!agd …` |
 | `AGD_SHELL_PROTECTED` | negación | Antes del comando: el texto de un comando de shell escribiría en rutas protegidas. Después: el comando cambió archivos protegidos y el guard los restauró (nota añadida al resultado) | No repetir el comando; el baseline se edita dentro de la ventana de diseño |
+| `AGD_PARALLEL_NOT_TRUSTED` | negación | Un agente delega en un subagente mientras otra delegación de la misma sesión sigue en curso, y el CR que se implementa alcanza un componente por debajo del nivel `parallel`. El mensaje nombra el componente, su nivel y su confianza | Esperar a que termine el subagente en curso y delegar de uno en uno. Para ganar confianza: una palanca de verificación (`verification.control_cli` o `ci.verification_command`) y reglas para los errores repetidos (`agd garden`). Interruptor: `runtime.trust_gate` |
 | `AGD_PREFLIGHT_REQUIRED` | negación | Un agente de implementación edita sin un `agd preflight` vigente en su sesión | Ejecutar el preflight con una petición real y reintentar |
 
 `AGD_ARCHITECTURE_VIOLATION` y `AGD_MODEL_POLICY_VIOLATION` están en sus áreas, más arriba. Cuándo el guard se

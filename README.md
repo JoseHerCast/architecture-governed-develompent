@@ -259,7 +259,7 @@ resumen.
 | `agd change diff CR-0007` | agente / humano | El texto detrás del digest: diff de los archivos normativos que la aprobación aceptaría |
 | `agd change approve CR-0007 [--ack]` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs); `--ack` acepta los puntos de atención del digest |
 | `agd change reject CR-0007` | **humano** | Rechazar un CR que aún no está aprobado |
-| `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, cada criterio con sus IDs y rutas, reglas, verificaciones y, con mapa de funcionalidades, la receta para verificarlo contra la aplicación |
+| `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, nivel de confianza de cada componente y si se permite delegar en paralelo, cada criterio con sus IDs y rutas, reglas, verificaciones y, con mapa de funcionalidades, la receta para verificarlo contra la aplicación |
 | `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2 --reason "AC-2=…"` · `--evidence "AC-1=<comando>: <resultado>"` | **humano** | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado, con su evidencia o su razón (obligatorias con `verification.require_evidence`) |
 | `agd verify` · `agd verify --strict --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR, como lo ejecuta el CI |
 | `agd verify --checks` | CI / humano | Ejecutar el comando de verificación del proyecto (`ci.verification_command`: tests, linters) |
@@ -268,7 +268,7 @@ resumen.
 | `agd arch check [archivos]` | agente / humano / CI | Reglas de arquitectura ejecutables (`docs/architecture/rules.json`) |
 | `agd docs [--expect has_api,…]` · `agd docs new <clave>` | agente / humano | Qué documentación corresponde ahora y por qué · crearla desde su plantilla |
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
-| `agd garden [--since 30d] [--component <nombre>] [--json]` | agente / humano | Dónde fallan los agentes, por componente: negaciones del guard, archivos restaurados, aprobaciones con `--ack`, criterios dispensados, `except`, reverts y supresiones de lint; sugiere la corrección. Solo lectura |
+| `agd garden [--since 30d] [--component <nombre>] [--json]` | agente / humano | Dónde fallan los agentes, por componente: negaciones del guard, archivos restaurados, aprobaciones con `--ack`, criterios dispensados, `except`, reverts y supresiones de lint; sugiere la corrección. Confianza y nivel (`parallel`, `solo`, `restricted`) por componente, y cómo estrechar los restringidos ([detalle](docs/governance.md#confianza-antes-que-paralelismo)). Solo lectura |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
 | `agd usage --since 7d [--group-by model\|agent\|role\|day\|session]` | humano / agente | Tokens y costo por modelo, agente, rol, día o sesión (también en la barra lateral de OpenCode) |
 | `agd limits [--discover]` | humano / agente | Uso de los límites de 5 h, semanal y mensual de Claude, ChatGPT y OpenCode Go (también en la barra lateral) |

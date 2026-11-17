@@ -61,6 +61,10 @@ códigos se escriben en inglés, tal como están en el código.
 | **Puntuación** (*score*) | Suma ponderada de las señales de un componente; ordena la tabla y decide qué componentes tienen hallazgo. | `agd garden`; umbral en `garden.min_score` |
 | **Escalera de corrección** | Los cinco peldaños con que se corrige un error repetido, del control más estrecho al más humano: regla de arquitectura, lint o comprobación estática, contrato (`CT-n`), skill o prompt, revisión humana. | Hallazgos de `agd garden` |
 | **Supresión** | Una marca en el código que apaga el linter o el verificador de tipos (`eslint-disable`, `@ts-ignore`, `# noqa`…). | `garden.suppression_patterns`; aviso `SUPPRESSION_ADDED` en el CI |
+| **Confianza** (*trust*) | Por componente, la fracción de CR implementados limpios (sin criterios dispensados, sin `--ack`, sin revert) entre los implementados que lo alcanzaron en la ventana; los rechazados y retirados no cuentan. Solo datos del repositorio, para que el CI calcule lo mismo. Con pocos CR, `unknown`. | `agd garden` (columna `trust`); claves `trust.*`; [governance.md](governance.md#confianza-antes-que-paralelismo) |
+| **Nivel de confianza** | `parallel` (confianza ≥ `trust.parallel_min` y palanca de verificación): subagentes en paralelo. `solo` (o confianza `unknown`): uno cada vez. `restricted` (< `trust.solo_min`): uno cada vez y en pasos pequeños revisados por el humano. | `agd plan` (sección `## Trust`); el guard (`AGD_PARALLEL_NOT_TRUSTED`) |
+| **Palanca de verificación** | Lo que permite demostrar el comportamiento: `verification.control_cli` o `ci.verification_command`. Sin ella ningún componente llega a `parallel`. | `.engineering/governance.json` |
+| **Componente restringido** | Un componente que un humano lista en `restricted_components`: sus rutas son solo humanas, los agentes proponen y el humano escribe. Distinto del nivel `restricted`, que solo avisa. | `restricted_components` en `.engineering/governance.json` |
 
 ## Verificación de la aplicación
 

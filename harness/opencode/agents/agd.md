@@ -83,6 +83,12 @@ When unsure between patch and design needed, choose design needed.
   You may stage and commit these files; you may never edit them.
 - Run `agd plan CR-XXXX`: the work order (scope, each criterion `CR-XXXX/AC-n` with its governing IDs,
   components and code paths, rules, checks). It is the contract; never replace it with your own summary.
+- Read the `## Trust` section of the work order before delegating. `Parallel delegation: allowed` means subagents
+  may run at the same time; `not allowed` means one subagent at a time: wait for each to finish before the next (the
+  guard denies a second concurrent delegation with `AGD_PARALLEL_NOT_TRUSTED`; never retry it in parallel). For a
+  `restricted` component, implement in small steps and show the user each step's diff for review before the next.
+  For a component in `restricted_components`, its paths are human-only: propose each edit (file, exact change, why)
+  and let the user write it.
 - Implement with Gentle AI ODD: delegate to its subagents (`gentle-ai-explore`, `gentle-ai-worker`,
   `gentle-ai-verify`) when available. Every delegation prompt carries, in this order:
   1. the task for that subagent;

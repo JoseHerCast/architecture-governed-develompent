@@ -128,6 +128,12 @@ export const DEFAULT_GOVERNANCE = {
     protect_shell_writes: true,
     // Larger protected files are not kept in memory: a change to them is reported but cannot be restored.
     protect_shell_max_file_bytes: 1048576,
+    // Deny a second concurrent subagent delegation from the same session when the change request being
+    // implemented reaches a component below the "parallel" trust level (see trust.*). Sequential delegation is
+    // always allowed.
+    trust_gate: true,
+    // A delegation whose end the host never reported stops counting as running after this many minutes.
+    trust_gate_timeout_minutes: 30,
   },
   documentation: {
     // "auto" or a fixed level 1 | 2 | 3. "high" criticality (security, finance, health…) means level 3.
@@ -181,6 +187,8 @@ export const DEFAULT_GOVERNANCE = {
       "FEATURE_MAP_MISSING",
       "FEATURE_MAP_UNKNOWN_JOURNEY",
       "FEATURE_MAP_INCOMPLETE",
+      // Code in a component whose trust is below trust.solo_min: listed for the reviewer, who decides.
+      "TRUST_RESTRICTED_COMPONENT",
     ],
   },
   verification: {
@@ -213,6 +221,21 @@ export const DEFAULT_GOVERNANCE = {
     // "agd garden" lists findings for the components whose score reaches this value.
     min_score: 5,
   },
+  // Trust per component: clean / implemented change requests that reached it (rejected and withdrawn ones are design
+  // decisions and do not count), from repository data
+  // only (agd garden, agd plan, the guard, the CI). Below min_crs in the sample, trust is unknown (level solo).
+  trust: {
+    // Change requests closed in the last window_days count; when fewer than min_crs, the last min_crs count.
+    window_days: 90,
+    min_crs: 3,
+    // parallel: trust >= parallel_min and a verification lever (verification.control_cli or ci.verification_command).
+    parallel_min: 0.8,
+    // restricted: trust < solo_min. In between (or unknown): solo.
+    solo_min: 0.5,
+  },
+  // Components (ids from components.json) whose paths are human-only for agents: agents propose, the human writes.
+  // The last step of narrowing a component where agents keep failing; added to human_only_paths (see withDefaults).
+  restricted_components: [],
 };
 
 export const DEFAULT_MODELS = {
@@ -234,11 +257,16 @@ function merge(base, override) {
   return out;
 }
 
-function withDefaults(data, source) {
+function withDefaults(data, source, components = []) {
   const gov = merge(DEFAULT_GOVERNANCE, data);
   if (gov.schema_version !== 1) throw new AgdError(`${source}: unsupported schema_version ${gov.schema_version}`);
   // A project's own list replaces the default array; agd's protections over the agents' governance are added back.
   gov.human_only_paths = [...new Set([...(gov.human_only_paths ?? []), ...AGD_HUMAN_ONLY_PATHS])];
+  // restricted_components: the paths of each listed component become human-only too (agents propose, the human writes).
+  const restricted = new Set([gov.restricted_components ?? []].flat().map(String));
+  gov.restricted_components = [...restricted];
+  gov.restricted_paths = components.filter((c) => restricted.has(String(c?.id))).flatMap((c) => [c.paths ?? []].flat().map((p) => ({ component: String(c.id), path: String(p) })));
+  gov.human_only_paths = [...new Set([...gov.human_only_paths, ...gov.restricted_paths.map((r) => r.path)])];
   // Tolerated warnings are additive: the agd defaults plus the project's own codes, so a code agd starts tolerating
   // reaches projects whose governance.json lists an older array. ci.strict_warnings takes codes out on purpose.
   const strict = new Set([gov.ci?.strict_warnings ?? []].flat());
@@ -255,12 +283,25 @@ function withDefaults(data, source) {
 export function loadGovernance(root) {
   const file = path.join(root, PATHS.governance);
   if (!existsSync(file)) throw new AgdError(`Missing ${PATHS.governance}`, { code: "NO_GOVERNANCE" });
-  return withDefaults(readJsonc(file), PATHS.governance);
+  const data = readJsonc(file);
+  // Components are read only to resolve restricted_components; an unreadable components.json is reported by verify.
+  let components = [];
+  if ([data.restricted_components ?? []].flat().length) {
+    try {
+      components = loadComponents(root, merge(DEFAULT_GOVERNANCE, data)).components;
+    } catch {
+      components = [];
+    }
+  }
+  return withDefaults(data, PATHS.governance, components);
 }
 
-/** Governance from the text of a governance.json (e.g. read at a git ref), with the same defaults as loadGovernance. */
-export function parseGovernance(text, source = PATHS.governance) {
-  return withDefaults(parseJsonc(text, source), source);
+/**
+ * Governance from the text of a governance.json (e.g. read at a git ref), with the same defaults as loadGovernance.
+ * restricted_components resolve only with the given components (none by default).
+ */
+export function parseGovernance(text, source = PATHS.governance, { components = [] } = {}) {
+  return withDefaults(parseJsonc(text, source), source, components);
 }
 
 /** The model policy. With profiles, the active profile is resolved into roles[role].models fallback chains. */

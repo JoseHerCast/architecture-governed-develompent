@@ -774,6 +774,8 @@ al PR siguiente a su merge. Relaja solo lo que falla, y vuelve a activarlo despu
 | `runtime.enforce_architecture_rules` | `true` | `false`: el guard no bloquea ediciones que violan `rules.json` (el CI las sigue rechazando) |
 | `runtime.inject_work_order` | `true` | `false`: las delegaciones no reciben la orden de trabajo |
 | `runtime.work_order_max_chars` | `8000` | Tamaño máximo del bloque añadido |
+| `runtime.trust_gate` | `true` | `false`: el guard deja de negar una segunda delegación simultánea en componentes por debajo de `parallel` ([confianza](#confianza-antes-que-paralelismo)) |
+| `runtime.trust_gate_timeout_minutes` | `30` | Minutos tras los que una delegación sin final deja de contar como en curso |
 | `runtime.implementation_edits` | `"allow"` | `"require-active-change"` es más estricto: editar código exige `agd change start <CR>` |
 | `change_control.trivial_max_changed_lines` | `40` | Líneas de código que un PR puede cambiar sin CR |
 | `change_control.require_prior_approval` | `false` | `true` es más estricto: el CR debe estar aprobado en la rama base |
@@ -952,7 +954,9 @@ Advice only: agd garden writes nothing. A finding becomes a rule only through a 
 
 Cómo leerlo: en `billing` pesan más las supresiones (2 × 2 = 4) que las tres negaciones de arquitectura (3 × 1) o el
 revert (1 × 3), así que el peldaño es una comprobación de lint. `catalog` no llega al umbral. El archivo restaurado
-(`docs/architecture/components.json`) no pertenece a ningún componente y queda en `(unmapped)`.
+(`docs/architecture/components.json`) no pertenece a ningún componente y queda en `(unmapped)`. Desde la confianza por
+componente, la tabla trae además las columnas `trust` y `level` tras `score` (ver
+[Confianza antes que paralelismo](#confianza-antes-que-paralelismo)); este ejemplo es anterior y no las muestra.
 
 ### Supresiones de lint en el CI
 
@@ -1010,6 +1014,189 @@ de diseño, el mapa quedaría desfasado y dejaría de servir. Por eso agd lo tra
   OpenCode añade una regla `allow` tras la de `docs/**`; regenera con `agd configure`).
 - Si `feature_map_dir` cae bajo una ruta solo humana, sigue siendo solo humana.
 - Nunca manda sobre el baseline: cita IDs, no copia requisitos. Si contradice al baseline, gana el baseline.
+
+## Confianza antes que paralelismo
+
+Donde los agentes se equivocan más es donde deben escribir menos código, y de uno en uno. agd mide la **confianza**
+de cada componente con datos del repositorio y le asigna un **nivel**: `parallel`, `solo` o `restricted`. El nivel
+decide si un agente puede delegar en varios subagentes a la vez sobre ese componente. Paralelizar viene después de
+demostrar que el trabajo de los agentes se cierra limpio, no antes.
+
+### Ruta rápida
+
+1. Mira el nivel de cada componente: columna `level` de `agd garden`.
+2. Antes de implementar, lee la sección `## Trust` de `agd plan CR-XXXX`: un nivel por componente y una línea
+   `Parallel delegation: allowed | not allowed`.
+3. Para subir de nivel: configura una palanca de verificación (`verification.control_cli` o
+   `ci.verification_command`), convierte los errores repetidos en reglas (`agd garden`) y cierra los CR con todos sus
+   criterios cumplidos.
+
+### Fórmula
+
+```text
+trust = CR limpios / CR implementados que alcanzan el componente
+```
+
+| Pieza | Regla |
+|---|---|
+| CR que cuentan | Los archivados como `implemented` (`changes/archived/`) cuyo `scope` alcanza el componente (sus globs comparten prefijo literal con los `paths` del componente). Los `rejected` y `withdrawn` no cuentan, ni como limpios ni en el total: descartar una propuesta es una decisión de diseño, no un resultado de implementación. `agd garden` los sigue contando en su señal `dropped` |
+| Ventana | Los implementados con `closed_at` en los últimos `trust.window_days` días. Si en la ventana hay menos de `trust.min_crs`, cuentan los últimos `trust.min_crs` implementados |
+| Desconocida | Con menos de `trust.min_crs` CR implementados en total, la confianza es `unknown`: no baja |
+| CR limpio | Sin criterios dispensados (`criteria_waived`), su aprobación no necesitó `--ack` (`history[].acknowledged` de `baseline.json`) y ningún commit de revert lo cita (*trailer* `Change-Request:` del revert o del commit revertido) |
+| Con `verification.require_evidence: true` | Además, cada criterio cumplido tiene evidencia (`criteria_evidence`). Con `false`, la evidencia no cuenta |
+
+Cada CR que no es limpio lleva su motivo (`waived AC-2`, `its acceptance needed --ack`,
+`reverted (commit abc1234)`, `AC-1 met without evidence`). `agd garden --json` los da en
+`components[].trust.evidence`. Las funciones de biblioteca son `trustReport` (todos los componentes) y `changeTrust`
+(los de un CR), en `tools/agd/lib/trust.mjs`.
+
+**Por qué solo datos del repositorio.** La confianza decide lo que el guard permite y lo que el CI avisa, así que
+tiene que dar el mismo valor en cada clon y en el CI. Las señales locales de `agd garden` (negaciones del guard,
+archivos restaurados, ediciones fuera de lo declarado, modelos fuera de rol) viven en `.engineering/local/`, que no
+se versiona: cada máquina vería una confianza distinta. Siguen en la puntuación del jardinero, no en la confianza.
+`--since` de `agd garden` tampoco la cambia: la confianza usa su propia ventana.
+
+### Niveles y umbrales
+
+| Nivel | Condición | Qué implica |
+|---|---|---|
+| `parallel` | `trust ≥ trust.parallel_min` **y** una palanca de verificación (`verification.control_cli` o `ci.verification_command` no vacíos) | Los subagentes pueden trabajar a la vez sobre el componente |
+| `solo` | `trust ≥ trust.solo_min`, o confianza `unknown`, o confianza alta sin palanca | Un subagente cada vez: el guard niega una segunda delegación simultánea |
+| `restricted` | `trust < trust.solo_min` | Un subagente cada vez y, además, el código se escribe en pasos pequeños que el humano revisa uno a uno |
+
+`unknown` nunca baja de `solo`: un proyecto nuevo funciona desde el primer día, de uno en uno.
+
+### Qué hace cada nivel
+
+| Dónde | Qué hace |
+|---|---|
+| `agd plan <CR>` y la orden de trabajo | Sección `## Trust`: cada componente que alcanza el `scope`, su nivel y su efecto, y una sola línea `Parallel delegation: allowed` o `Parallel delegation: not allowed (component X is solo)`. En `restricted`, la instrucción de pasos pequeños con revisión humana |
+| El guard, al delegar | Si el CR que se implementa alcanza un componente por debajo de `parallel` y otra delegación de la misma sesión sigue en curso, niega la nueva con `AGD_PARALLEL_NOT_TRUSTED`. La delegación secuencial siempre se permite |
+| `agd garden` | Columnas `trust` y `level`; para cada componente `restricted`, los pasos para estrecharlo (ver abajo) |
+| `agd verify --diff` | Aviso `TRUST_RESTRICTED_COMPONENT` si el PR cambia código de un componente `restricted`. Tolerado: el revisor lo ve y el CI no falla |
+
+**Qué CR mira el guard.** El mismo que recibe la orden de trabajo: el iniciado con `agd change start` si está
+aprobado; si no, el único aprobado. Sin ninguno (varios aprobados sin iniciar, o un parche sin CR), no hay
+comprobación.
+
+**Cómo sabe el guard que una delegación sigue en curso.** Cuenta las llamadas a la herramienta `subagent` por sesión
+padre: `tool.execute.before` la añade y `tool.execute.after` la quita. Si el host nunca avisa del final, la entrada
+caduca a los `runtime.trust_gate_timeout_minutes` (30 por defecto) y se registra `delegation.expired`, para que una
+llamada perdida no bloquee la sesión. Un fallo al calcular la confianza nunca bloquea: el guard deja pasar la
+delegación y registra `guard.error`. Una negación se registra como `denied` con su componente, y `agd garden` la
+cuenta en ese componente.
+
+### Estrechar un componente
+
+`agd garden` propone, para cada componente `restricted`, cuatro pasos en este orden. Cada uno es una decisión humana:
+
+| Orden | Paso | Qué consigue |
+|---|---|---|
+| 1 | Regla `allow_only` en `docs/architecture/rules.json` (`allow_only_paths`, `allow_only_modules`) | El mal patrón deja de poder escribirse: el guard y el CI lo rechazan |
+| 2 | CR con un `scope` más estrecho (un archivo o una carpeta, no todo el componente) | Menos código por cambio, cada uno revisable |
+| 3 | Un contrato `CT-n` en la frontera del componente y criterios que lo citen | Lo esperado queda escrito y verificable |
+| 4 | Último recurso: añadir el componente a `restricted_components` | Sus rutas pasan a ser solo humanas: los agentes proponen y el humano escribe |
+
+Los tres primeros salen como un comando `agd change new …` listo para copiar. El cuarto es una edición solo humana de
+`.engineering/governance.json`, y `agd garden` da el texto exacto:
+
+```jsonc
+// .engineering/governance.json (edición solo humana)
+"restricted_components": ["billing"]
+```
+
+Después, ejecuta `agd configure` para que la configuración generada de OpenCode y Claude Code niegue también esas
+rutas. agd nunca restringe un componente por su cuenta: el nivel `restricted` solo avisa y propone.
+
+**Qué cambia con `restricted_components`.** Las rutas (`paths`) de cada componente listado se suman a
+`human_only_paths` al cargar la gobernanza. El guard niega a los agentes editarlas (`AGD_HUMAN_ONLY`, con un mensaje
+que nombra el componente), y la instantánea de los comandos de shell las protege como al resto de rutas solo humanas.
+Un nombre que no está en `components.json` no protege nada y `agd verify` avisa `RESTRICTED_COMPONENT_UNKNOWN`. Si
+`components.json` no se puede leer, no se añade ninguna ruta.
+
+### Cómo subir la confianza
+
+| Acción | Efecto |
+|---|---|
+| Configurar `verification.control_cli` o `ci.verification_command` | Sin palanca de verificación ningún componente llega a `parallel` |
+| Cerrar los CR con todos sus criterios cumplidos, sin `--waived` | Cada CR limpio sube el numerador |
+| Convertir los errores repetidos en reglas (`agd garden`, [Del error a la regla](#del-error-a-la-regla)) | Menos aprobaciones con `--ack` y menos reverts |
+| Pedir CR más pequeños en el componente | Cada uno tiene menos riesgo de dispensar criterios o de revertirse |
+
+Los CR antiguos salen de la ventana con el tiempo: una mala racha deja de contar a los `trust.window_days` días, si
+desde entonces se han cerrado al menos `trust.min_crs` CR nuevos.
+
+### Configuración
+
+| Clave | Por defecto | Efecto |
+|---|---|---|
+| `trust.window_days` | `90` | Días de la ventana, contados desde hoy por `closed_at` |
+| `trust.min_crs` | `3` | CR mínimos para que la confianza no sea `unknown`; también, cuántos cuentan si la ventana tiene menos |
+| `trust.parallel_min` | `0.8` | Confianza mínima de `parallel` (además de la palanca de verificación) |
+| `trust.solo_min` | `0.5` | Por debajo, `restricted` |
+| `restricted_components` | `[]` | Componentes cuyas rutas son solo humanas para los agentes |
+| `runtime.trust_gate` | `true` | `false`: el guard deja de negar delegaciones simultáneas. `agd plan` lo indica en su línea de delegación |
+| `runtime.trust_gate_timeout_minutes` | `30` | Minutos tras los que una delegación sin final cuenta como terminada |
+
+### Ejemplo
+
+Proyecto de prueba con tres componentes y `ci.verification_command: "npm test"`. `billing` tiene tres CR
+implementados: uno limpio y dos con un criterio dispensado. `catalog` tiene tres limpios y uno retirado, que no cuenta
+en la confianza. `checkout` tiene uno. El CR aprobado `CR-0009` alcanza `billing` y `catalog`. Salida real de
+`agd garden` (sin las líneas de fuentes ni las notas finales):
+
+```text
+component   score    trust  level       denied  restored  outside  routing  ack  waived  dropped  except  revert  suppression
+billing         6     0.33  restricted       0         0        0        0    0       2        0       0       0            0
+catalog         1     1.00  parallel         0         0        0        0    0       0        1       0       0            0
+(unmapped)      0  unknown  solo             0         0        0        0    0       0        0       0       0            0
+checkout        0  unknown  solo             0         0        0        0    0       0        0       0       0            0
+
+Score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived + 1·dropped + 3·except + 3·revert + 2·suppression
+Trust = clean / implemented change requests that reached the component (last 90 days, at least the last 3; fewer: unknown). Level: parallel ≥ 0.8 with a verification lever (present), restricted < 0.5, otherwise solo.
+
+Findings (score ≥ 5):
+- billing (score 6): contract, in a CT-n contract (docs/contracts/) and acceptance criteria that cite it
+  why: 2 × acceptance criteria waived when the change request closed
+  codes and patterns: CR-0002/AC-2 ×1, CR-0003/AC-3 ×1
+  change requests: CR-0002, CR-0003
+  next: agd change new "Garden: contract for billing" --type structural --scope "src/billing/**"
+
+Narrow road (restricted: trust < 0.5; in this order, each one a human decision):
+- billing: restricted (trust 0.33, 1 of 3 change requests clean)
+  1. allow_only rule: in docs/architecture/rules.json, a rule from src/billing/** with allow_only_paths / allow_only_modules: what this code may depend on, so the wrong dependency cannot be written
+     next: agd change new "Narrow: allow_only rule for billing" --type structural --scope "src/billing/**"
+  2. narrower scope: change requests on billing with a --scope of one file or folder, not src/billing/**: less code per change, each one reviewable
+     next: agd change new "<title>" --scope "<one file or folder under src/billing/**>"
+  3. contract: a CT-n contract at the boundary of billing (docs/contracts/) and acceptance criteria that cite it
+     next: agd change new "Narrow: contract at the boundary of billing" --type structural --scope "src/billing/**"
+  4. restricted_components: last resort (human-only edit): agents may no longer write src/billing/**; they propose, the human writes
+     next: (human) edit .engineering/governance.json, then run agd configure
+     edit: "restricted_components": ["billing"]
+```
+
+Y la sección `## Trust` de `agd plan CR-0009`:
+
+```text
+## Trust (per component the scope reaches; repository data only, see agd garden)
+- billing: restricted (trust 0.33, 1 of 3 change requests clean): one subagent at a time; write its code in small steps and have the human review each step before the next
+- catalog: parallel (trust 1.00, 3 of 3 change requests clean): subagents may run in parallel on it
+Parallel delegation: not allowed (component billing is restricted)
+```
+
+Cómo leerlo: `catalog` sola permitiría delegar en paralelo, pero el CR también toca `billing`, y manda el componente
+de nivel más bajo. El CR retirado de `catalog` suma a su puntuación (`dropped`) pero no a su confianza. `checkout`
+tiene un solo CR, por debajo de `trust.min_crs`: confianza `unknown`, nivel `solo`. En `billing` coinciden las dos
+medidas: el hallazgo del jardinero (dos criterios dispensados: un contrato) y el camino estrecho por su confianza.
+
+### Límites conocidos
+
+| Límite | Por qué |
+|---|---|
+| La simultaneidad se detecta por llamadas a `subagent` en curso | Si el host devolviera la llamada antes de que el subagente termine, el guard no vería la simultaneidad. No está verificado con OpenCode en vivo |
+| La ventana depende de la fecha de hoy | El mismo día, cualquier máquina da el mismo valor; en días distintos puede cambiar |
+| Los CR implementados sin `scope` cuentan en `(unmapped)` | No se pueden atribuir a un componente |
+| `restricted_components` se resuelve con el `components.json` del árbol de trabajo | El gate de un PR no lo aplica; para el CI está `TRUST_RESTRICTED_COMPONENT` |
 
 ## Engram: memoria operativa, no fuente de verdad
 

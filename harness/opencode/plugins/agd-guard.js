@@ -52,7 +52,8 @@ import {
   shouldBlock,
   snapshotProtected,
 } from "../../.engineering/agd/lib/policy.mjs";
-import { WORK_ORDER_MARKER, workOrderBlock } from "../../.engineering/agd/lib/plan.mjs";
+import { WORK_ORDER_MARKER, currentChange, workOrderBlock } from "../../.engineering/agd/lib/plan.mjs";
+import { changeTrust, formatTrust } from "../../.engineering/agd/lib/trust.mjs";
 import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
 import { cooldownUntil, parseLimitHeaders, parseRateLimitFrame, providerStatus, readLimits, recordCooldown, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
 import { agentRole, chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
@@ -163,6 +164,67 @@ export default {
           applied.push(`${agent}=${formatModelRef(model)}`);
         }
         log(PATHS.routingLog, { event: "policy.applied", mode: m.mode, applied, missing, ...(window ? { design_window: window.cr } : {}) });
+      }),
+    );
+
+    // --- 1a'. Trust before parallelism: one subagent at a time where agents are not trusted yet ----------
+    // Delegations in flight are tracked per parent session (execute.before adds, execute.after removes). When the
+    // change request being implemented (the work order's selection) reaches a component below "parallel", a second
+    // delegation while another one runs is denied. A host that never reports the end of a call cannot block the
+    // session: entries expire after runtime.trust_gate_timeout_minutes. Any failure here allows the call.
+    const inflight = new Map(); // parent sessionID → Map(call key → started at, ms)
+    let anonymous = 0;
+    registrations.push(
+      await ctx.tool.hook("execute.before", (call) => {
+        if (call.tool !== "subagent") return;
+        let denial = null;
+        try {
+          const g = gov();
+          const session = String(call.sessionID ?? "");
+          const now = Date.now();
+          const ttl = Number(g.runtime?.trust_gate_timeout_minutes ?? DEFAULT_GOVERNANCE.runtime.trust_gate_timeout_minutes) * 60e3;
+          const running = inflight.get(session) ?? new Map();
+          for (const [key, at] of running) {
+            if (now - at < ttl) continue;
+            running.delete(key);
+            log(PATHS.governanceLog, { event: "delegation.expired", key, session, minutes: ttl / 60e3 });
+          }
+          if (g.runtime?.trust_gate !== false && running.size) {
+            const cr = currentChange(root, g);
+            const trust = cr ? changeTrust(root, g, cr) : null;
+            if (trust?.blocking) denial = { cr: cr.id, row: trust.blocking, settings: trust.settings, lever: trust.lever };
+          }
+          if (!denial) {
+            running.set(call.id === undefined || call.id === null ? `anonymous-${++anonymous}` : String(call.id), now);
+            inflight.set(session, running);
+          }
+        } catch (error) {
+          log(PATHS.governanceLog, { event: "guard.error", message: `trust gate not evaluated for the delegation (allowed): ${error?.message ?? error}` });
+          return;
+        }
+        if (!denial) return;
+        const { row, settings } = denial;
+        log(PATHS.governanceLog, { event: "denied", code: "AGD_PARALLEL_NOT_TRUSTED", agent: call.agent ?? null, tool: call.tool, cr: denial.cr, component: row.component, level: row.level, trust: row.trust, session: call.sessionID });
+        throw new Error(
+          `AGD_PARALLEL_NOT_TRUSTED: ${denial.cr} reaches component "${row.component}", which is ${row.level} (trust ${formatTrust(row.trust)}, ${row.clean} of ${row.total} implemented change requests clean), ` +
+            `and another subagent delegated from this session is still running. Parallel delegation needs trust >= ${settings.parallel_min} (trust.parallel_min) and a verification lever (${denial.lever ? "present" : "absent"}). ` +
+            `Run the subagents one at a time: wait for the running one, then delegate this task. To raise trust: set a verification lever (verification.control_cli or ci.verification_command), ` +
+            `turn recurring mistakes into rules (agd garden), and close change requests with every criterion met.`,
+        );
+      }),
+    );
+    registrations.push(
+      await ctx.tool.hook("execute.after", (call) => {
+        if (call.tool !== "subagent") return;
+        try {
+          const running = inflight.get(String(call.sessionID ?? ""));
+          if (!running?.size) return;
+          // Without a call id, the oldest delegation of the session is the one that ended (sequential use stays open).
+          const key = call.id === undefined || call.id === null ? running.keys().next().value : String(call.id);
+          running.delete(key);
+        } catch (error) {
+          log(PATHS.governanceLog, { event: "guard.error", message: `delegation end not recorded: ${error?.message ?? error}` });
+        }
       }),
     );
 

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { CHANGE_STATES, OPTIONAL_KIND_PREFIXES, PATHS, isNormativePath, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
+import { CHANGE_STATES, OPTIONAL_KIND_PREFIXES, PATHS, isNormativePath, loadBaseline, loadComponents, loadModels, parseGovernance } from "./config.mjs";
 import { FEATURE_MAP_SECTIONS, buildIndex, featureMap, isActive } from "./docs.mjs";
 import { CHANGE_TYPES, CRITERION_FORMAT, acceptedFingerprints, changeCriteria, changeScope, listChanges, openQuestions } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
@@ -12,6 +12,7 @@ import { parseModelRef } from "./policy.mjs";
 import { checkFiles, formatViolation, loadRules, ruleCoverage, validateRules } from "./archrules.mjs";
 import { CODE_EXT, assessDocumentation, isGovernedImplementation } from "./docsplan.mjs";
 import { suppressionsAdded } from "./garden.mjs";
+import { trustReport } from "./trust.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
 
@@ -151,6 +152,13 @@ export function verifyProject(root, gov, { strict = false } = {}) {
         r.warn("COMPONENT_MATCHES_NOTHING", `Component ${c.id} matches no tracked file (${paths.join(", ")}): a renamed folder, or code that does not exist yet`, { file: gov.normative.components });
       }
     }
+  }
+
+  // restricted_components: a name that is not a component protects nothing.
+  const componentIds = new Set(index.components.components.map((c) => c?.id).filter(Boolean));
+  const unknownRestricted = [gov.restricted_components ?? []].flat().filter((id) => !componentIds.has(id));
+  if (unknownRestricted.length) {
+    r.warn("RESTRICTED_COMPONENT_UNKNOWN", `restricted_components lists ${unknownRestricted.join(", ")}, not a component of ${gov.normative.components}: no path is human-only for it. Fix the name in ${PATHS.governance} (human-only)`, { file: PATHS.governance });
   }
 
   // Executable architecture rules.
@@ -388,6 +396,7 @@ function checkScope(r, impl, authorizing) {
 
 const MAX_LISTED_FILES = 10;
 
+
 /** Commits in base..head, parents before children, as [{ sha, message, files[] }] (one git call). */
 function rangeCommits(root, base, head) {
   const out = git(root, ["log", "--reverse", "--topo-order", "--no-renames", "--name-only", "--format=%x01%H%x02%B%x03", `${base}..${head}`], { allowFail: true }) ?? "";
@@ -477,6 +486,30 @@ export function verifyDiff(root, working, options = {}) {
       `${suppressions.length} lint suppression(s) added in ${byFile.size} file(s): ${listed.slice(0, MAX_LISTED_FILES).join(", ")}${listed.length > MAX_LISTED_FILES ? `, … (${listed.length - MAX_LISTED_FILES} more)` : ""}. Fix the cause, or justify each one to the reviewer.`,
       { files: [...byFile].map(([file, patterns]) => ({ file, patterns })) },
     );
+  }
+
+  // Code in a component agents keep getting wrong (trust < trust.solo_min): visible to the reviewer (tolerated by default).
+  if (impl.length) {
+    try {
+      const trust = trustReport(root, gov);
+      const restricted = new Map(trust.components.filter((c) => c.level === "restricted").map((c) => [c.component, c]));
+      const components = loadComponents(root, gov).components.filter((c) => c?.id);
+      const hits = new Map();
+      for (const f of impl) {
+        const id = components.find((c) => matchAny(f.path, [c.paths ?? []].flat()))?.id;
+        if (id && restricted.has(id)) hits.set(id, [...(hits.get(id) ?? []), f.path]);
+      }
+      if (hits.size) {
+        const listed = [...hits].map(([id, files]) => `${id} (trust ${restricted.get(id).trust.toFixed(2)}): ${files.slice(0, MAX_LISTED_FILES).join(", ")}${files.length > MAX_LISTED_FILES ? `, … (${files.length - MAX_LISTED_FILES} more)` : ""}`);
+        r.warn(
+          "TRUST_RESTRICTED_COMPONENT",
+          `This diff changes code in restricted component(s), where agents' changes often needed rework (trust below trust.solo_min ${trust.settings.solo_min}): ${listed.join("; ")}. Review these files step by step; see "agd garden" for the narrowing steps.`,
+          { components: [...hits].map(([component, files]) => ({ component, files })) },
+        );
+      }
+    } catch {
+      // Trust is advice for the reviewer; an unreadable components.json is reported by "agd verify".
+    }
   }
 
   // Normative content must equal the drafts of a change request promoted in this diff.

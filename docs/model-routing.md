@@ -20,7 +20,8 @@ runtime de OpenCode V2, todos verificados:
 | Hook | Qué hace |
 |---|---|
 | `agent.transform` | Asigna en memoria el modelo preferido del rol a cada agente de la política. No reescribe archivos de Gentle AI ni crea agentes que no existen. |
-| `tool.execute.before` (`subagent`) | Si la delegación pide un modelo fuera del rol (o ninguno), lo reemplaza por el preferido y lo registra como `subagent.corrected`. |
+| `tool.execute.before` (`subagent`) | Si la delegación pide un modelo fuera del rol (o ninguno), lo reemplaza por el preferido y lo registra como `subagent.corrected`. Antes, si otra delegación de la misma sesión sigue en curso y el CR que se implementa toca un componente por debajo del nivel `parallel`, la niega (`AGD_PARALLEL_NOT_TRUSTED`, [confianza](governance.md#confianza-antes-que-paralelismo)): corregir el modelo no cambia cuántos subagentes corren a la vez. |
+| `tool.execute.after` (`subagent`) | Marca la delegación como terminada, para que la siguiente no cuente como simultánea. |
 | `session.context` | En modo `enforce`, aborta antes de llamar al modelo si el agente corre fuera de su rol (`AGD_MODEL_POLICY_VIOLATION`). |
 | `session.model.request` | Registra **cada** petición (incluidas título y compactación) en `.engineering/local/routing.jsonl`. |
 | `event.subscribe` (`session.step.ended`) | Registra tokens y costo de cada paso en `.engineering/local/usage.jsonl`, con el agente, rol y modelo de la petición. |

@@ -122,6 +122,14 @@ export function evaluateEdit(gov, rel, ctx = {}) {
   if (rel === null) return PASS; // outside the project: not governed here
   const path_ = rel.replace(/^\.\//, "");
   if (matchAny(path_, gov.human_only_paths)) {
+    const restricted = (gov.restricted_paths ?? []).find((r) => matchAny(path_, [r.path]));
+    if (restricted && !matchAny(path_, gov.human_only_paths.filter((p) => !(gov.restricted_paths ?? []).some((r) => r.path === p)))) {
+      return DENY(
+        "AGD_HUMAN_ONLY",
+        `AGD: "${path_}" belongs to component "${restricted.component}", which a human listed in restricted_components: agents propose, the human writes. ` +
+          `Describe the change for the user (the file, the exact edit and why) instead of making it.`,
+      );
+    }
     return DENY(
       "AGD_HUMAN_ONLY",
       `AGD: "${path_}" is human-only (approvals, baseline, governance config and gates). ` +

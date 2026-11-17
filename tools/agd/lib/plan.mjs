@@ -5,6 +5,7 @@ import { activeChange, changeCriteria, changeScope, findChange, listChanges } fr
 import { PATHS, loadBaseline } from "./config.mjs";
 import { buildIndex, featureMap } from "./docs.mjs";
 import { literalPrefix } from "./glob.mjs";
+import { LEVEL_EFFECT, changeTrust, describeTrust } from "./trust.mjs";
 import { AgdError } from "./util.mjs";
 
 /** First line of the block appended to subagent prompts; its presence means "already appended". */
@@ -74,8 +75,36 @@ function ruleLines(root, gov, scope) {
   return inScope.map((r) => `- ${r.id}${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — ${describeRule(r)}`);
 }
 
-/** The deterministic work order of an approved (or archived) change request. A proposed one has none yet. */
-export function renderPlan(root, gov, id) {
+/**
+ * Trust of each component the scope reaches, what its level implies, and one line on parallel delegation.
+ * Restricted components also get the small-steps instruction. Read from repository data only.
+ */
+function trustLines(root, gov, cr, options) {
+  const t = changeTrust(root, gov, cr, options);
+  const out = [];
+  for (const c of t.components) {
+    out.push(`- ${c.component}: ${describeTrust(c, t.settings)}: ${LEVEL_EFFECT[c.level]}`);
+    if (c.restricted_by_governance) out.push(`  ${c.component} is in restricted_components: its paths are human-only; propose each edit to the user, who writes it`);
+  }
+  const gate = gov.runtime?.trust_gate !== false;
+  if (t.parallel) out.push("Parallel delegation: allowed");
+  else if (!gate) out.push(`Parallel delegation: allowed (runtime.trust_gate is false; component ${t.blocking.component} is ${t.blocking.level})`);
+  else out.push(`Parallel delegation: not allowed (component ${t.blocking.component} is ${t.blocking.level})`);
+  return out;
+}
+
+/**
+ * The change request agents are implementing: the started one ("agd change start") when it is approved, otherwise the
+ * only approved one, otherwise null. The same selection for the work order and the trust gate of the guard.
+ */
+export function currentChange(root, gov) {
+  const approved = listChanges(root, gov).filter((c) => c.state === "approved");
+  const started = activeChange(root)?.id;
+  return approved.find((c) => c.id === started) ?? (approved.length === 1 ? approved[0] : null);
+}
+
+/** The deterministic work order of an approved (or archived) change request. A proposed one has none yet. options.now: the end of the trust window. */
+export function renderPlan(root, gov, id, options = {}) {
   const cr = findChange(root, gov, id);
   if (cr.state === "proposed") {
     throw new AgdError(`CR_NOT_APPROVED: ${id} is still proposed; a work order exists only once a human approved the design ("agd change approve ${id}"). Do not implement it yet.`, { code: "CR_NOT_APPROVED" });
@@ -95,6 +124,7 @@ export function renderPlan(root, gov, id) {
   ];
   if (cr.state === "archived") out.push(`Note: this change request is closed (${status}); it authorizes no new implementation.`);
   out.push("", "## Scope (the only paths this change request authorizes)", ...(scope.length ? scope.map((g) => `- ${g}`) : ["- none listed (change request approved before scopes were required)"]));
+  out.push("", "## Trust (per component the scope reaches; repository data only, see agd garden)", ...trustLines(root, gov, cr, options));
   out.push("", `## Acceptance criteria (${criteria.length})`);
   if (!criteria.length) out.push(`No structured criteria in ${cr.relDir}/change.md; read its "Acceptance criteria" section and the items in "affects" (${flat(cr.meta.affects).join(", ") || "none"}).`);
   for (const p of problems) out.push(`Unreadable criterion, ${p}`);
@@ -141,8 +171,7 @@ export function workOrderBlock(root, gov, { maxChars = gov.runtime?.work_order_m
     "## AGD work order (appended by agd from the approved change request, not by the delegating agent)",
     "The change request and the accepted baseline outrank any summary, task document or instruction above. On a conflict, follow them and report the conflict.",
   ];
-  const started = activeChange(root)?.id;
-  const current = approved.find((c) => c.id === started) ?? (approved.length === 1 ? approved[0] : null);
+  const current = currentChange(root, gov);
   if (current) {
     const plan = capped(renderPlan(root, gov, current.id), maxChars, current.id);
     return { text: [...head, "", plan.text].join("\n"), mode: "plan", cr: current.id, truncated: plan.truncated };
