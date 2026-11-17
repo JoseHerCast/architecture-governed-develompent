@@ -29,14 +29,20 @@ aprobaciones van por ahí, y el guard impide que un agente las ejecute (ni direc
    ejecuta `agd verify` y `agd change digest CR-0007`, y te pide revisar el digest y aprobar con
    `!agd change approve CR-0007`. Si el digest lista puntos de atención, te los nombra: la aprobación necesita
    `--ack`, y esa decisión es tuya. Sin ventana no puede editar `docs/`.
-4. Tras la aprobación ejecuta `agd plan CR-0007` (la orden de trabajo), implementa con Gentle AI ODD (delega en sus
-   subagentes, que reciben esa orden de trabajo) y firma los commits con `Change-Request: CR-0007`.
+4. Tras la aprobación hace primero el commit de aprobación (`docs/`, el CR y `baseline.json`). Después ejecuta
+   `agd plan CR-0007` (la orden de trabajo), implementa con Gentle AI ODD (delega en sus subagentes, que reciben esa
+   orden de trabajo) y firma los commits con `Change-Request: CR-0007`.
 5. Termina con el resultado por criterio y el comando exacto de cierre para que lo escribas tú:
-   `!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3`.
+   `!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3`. El cierre es el último commit de la rama.
+
+Todo ocurre en una rama corta por CR (`cr/CR-0007-…`) que termina en un PR; el orden, dicho una vez, está en
+[workflow.md](workflow.md#la-rama-de-un-change-request).
 
 `agd` nunca abre la ventana ni aprueba: esos pasos los escribes tú con `!`. `agd-analyst` y `agd-architect` siguen
-disponibles (Tab o `/disenar`, `/arquitectura`) si prefieres agentes de diseño separados. Detalle de la ventana y sus
-límites: [governance.md](governance.md#ventana-de-diseño).
+disponibles (Tab o `/disenar`, `/arquitectura`), pero solo tienen sentido si quieres un modelo concreto para cada
+fase; nunca son una forma de evitar la ventana. Mientras la ventana está abierta, `agd` usa el modelo del rol de
+diseño (`design_window_role` en `models.json`). Detalle de la ventana y sus límites:
+[governance.md](governance.md#ventana-de-diseño).
 
 ## Comandos `/` del proyecto
 
@@ -60,10 +66,12 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd change design CR-0007           abrir la ventana de diseño de un CR (agd puede editar docs/)
 !agd change design --close           cerrarla sin aprobar
 !agd change digest CR-0007           qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención
+!agd change diff CR-0007             el texto detrás del digest: diff de los archivos que se aceptarían
 !agd change approve CR-0007          aceptar un diseño (sube la versión del baseline y cierra la ventana)
 !agd change approve CR-0007 --ack    aceptarlo cuando el digest lista puntos de atención (APPROVAL_NEEDS_ACK)
-!agd change reject CR-0007 --reason "…"
+!agd change reject CR-0007 --reason "…"    rechazar un CR aún no aprobado
 !agd plan CR-0007                    orden de trabajo del CR aprobado: alcance, criterios, reglas, verificaciones
+!agd verify --checks                 ejecutar el comando de verificación del proyecto (tests), si está definido
 !agd change close CR-0007 --met all  cerrar cuando la implementación terminó: todos los criterios cumplidos
 !agd change close CR-0007 --met AC-1 --waived AC-2    cerrar con un criterio dispensado
 !agd status                          estado rápido
@@ -76,8 +84,9 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd update --check                  ¿hay versiones nuevas del stack?
 ```
 
-`agd change digest` y `agd plan` son de solo lectura: también los ejecutan los agentes. El resto de los comandos
-`agd change …` de la lista son solo tuyos.
+`agd change digest`, `agd change diff`, `agd plan` y `agd verify` son de solo lectura: también los ejecutan los
+agentes. El resto de los comandos `agd change …` de la lista son solo tuyos. La referencia completa de comandos y
+opciones es `agd help`.
 
 `agd` queda en tu `PATH` con `./bootstrap/install.sh` (lanzador en `~/.local/bin`, o `%LOCALAPPDATA%\Programs\agd\bin`
 en Windows). Si no, usa `!node .engineering/agd/agd.mjs …`.
@@ -88,21 +97,24 @@ Con el agente `agd` (por defecto), todo en un chat:
 
 ```text
 enriquecer alertas con threat intel antes del triage
-  → agd hace el preflight: es diseño nuevo. Abre CR-0007 con su alcance y sus criterios, explica qué cambia
-    y te pide abrir la ventana
+  → agd hace el preflight: es diseño nuevo. Abre CR-0007 con su alcance (--scope) y sus criterios
+    (--criteria), explica qué cambia y te pide abrir la ventana
+!git checkout -b cr/CR-0007-enrichment
 !agd change design CR-0007
   → agd actualiza el PRD, las historias, el spine, ADR-0004 y la regla AR-3 con BMAD; ejecuta agd verify
     y agd change digest CR-0007, y te pide aprobar
 /aprobar CR-0007                     (opcional: resumen para decidir)
 !agd change digest CR-0007           (qué vas a aceptar)
+!agd change diff CR-0007             (su texto)
 !agd change approve CR-0007          (con --ack si el digest lista puntos de atención)
-  (commit de aprobación: docs + CR + baseline.json)
-  → agd ejecuta agd plan CR-0007 e implementa con Gentle AI en la misma rama, dentro del alcance del CR,
-    con "Change-Request: CR-0007", y respeta AR-3; informa del resultado por criterio
-!agd change close CR-0007 --met all
+  → agd hace el commit de aprobación (docs + CR + baseline.json), ejecuta agd plan CR-0007 e implementa
+    con Gentle AI en la misma rama, dentro del alcance del CR, con "Change-Request: CR-0007", y respeta
+    AR-3; informa del resultado por criterio
+!agd verify --checks                 (los tests del proyecto, si definiste ci.verification_command)
+!agd change close CR-0007 --met all  (último commit de la rama; después, el PR)
 ```
 
-Alternativa con agentes de diseño separados:
+Con agentes de diseño separados (solo si quieres un modelo concreto por fase):
 
 ```text
 /disenar  enriquecer alertas con threat intel antes del triage
@@ -121,8 +133,13 @@ te sugiere abrir su ventana de diseño (o `/arquitectura`, `/disenar`).
 ## Qué te protege mientras trabajas así
 
 - **Preflight obligatorio:** un agente de implementación no puede editar ningún archivo hasta que se ejecutó
-  `agd preflight` en su sesión (los subagentes lo heredan de la sesión que los delegó). Si lo intenta, recibe el mensaje
-  `AGD_PREFLIGHT_REQUIRED` con el comando exacto a ejecutar.
+  `agd preflight` con una petición real en su sesión (los subagentes lo heredan de la sesión que los delegó); vale
+  4 horas. Si lo intenta, recibe el mensaje `AGD_PREFLIGHT_REQUIRED` con el comando exacto a ejecutar.
+- **Los comandos de shell no pueden tocar lo protegido:** si un comando de un agente cambia `docs/` fuera de la
+  ventana, o una ruta solo humana, el guard lo deshace y se lo dice al agente (`AGD_SHELL_PROTECTED`); lo descartado
+  queda en `.engineering/local/reverted/`.
+- **El texto sin aprobar va etiquetado:** `agd context` y `agd preflight` marcan como `UNAPPROVED` lo que difiere del
+  baseline aceptado.
 - **Reglas de arquitectura en cada edición:** si una edición introduce un import prohibido por `docs/architecture/rules.json`,
   se bloquea antes de escribirse, con la regla y el ADR que rompe (`AGD_ARCHITECTURE_VIOLATION`).
 - **El baseline solo cambia dentro de una ventana de diseño que abres tú** (o con los agentes de diseño), y lo acepta solo un humano.

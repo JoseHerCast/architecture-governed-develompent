@@ -8,7 +8,7 @@ lanzan cada flujo y lo que es solo tuyo (aprobar, cerrar) lo escribes en modo sh
 
 | Fase | Agente (Tab en OpenCode) | Modelo (rol) | Escribe | Autoriza |
 |---|---|---|---|---|
-| Todo el flujo en un chat (por defecto) | `agd` + BMAD + Gentle AI | rol `orchestration` | `docs/` solo con la ventana de diseño abierta; código tras la aprobación | humano: `agd change design` y `agd change approve` |
+| Todo el flujo en un chat (por defecto) | `agd` + BMAD + Gentle AI | rol `orchestration`; rol `architecture` mientras hay una ventana de diseño abierta (`design_window_role`) | `docs/` solo con la ventana de diseño abierta; código tras la aprobación | humano: `agd change design` y `agd change approve` |
 | Producto, requisitos, UX, historias | `agd-analyst` + BMAD | Sol high (`requirements`) | `docs/design/` (brief, PRD, UX, épicas), `docs/product/business-rules.md` | humano: `agd change approve` |
 | Arquitectura, ADR, contratos | `agd-architect` + BMAD | Opus high (`architecture`) | `docs/design/architecture/`, `docs/architecture/`, `docs/contracts/` | humano |
 | Revisión independiente | `agd-reviewer` | Sol high (`design-review`) | `review.md` del CR | — |
@@ -16,14 +16,49 @@ lanzan cada flujo y lo que es solo tuyo (aprobar, cerrar) lo escribes en modo sh
 | Exploración / worker / verify | subagentes de Gentle AI | GLM Flash / GLM / Sol medium | código | — |
 
 Diseño escribe `docs/`. Implementación lo lee y lo respeta. Tú abres la ventana de diseño y apruebas. Con `agd` no
-hace falta cambiar de agente; los agentes de diseño separados siguen disponibles.
+hace falta cambiar de agente.
+
+**Cuándo usar los agentes de diseño separados** (`agd-analyst`, `agd-architect`): solo cuando quieres un modelo
+concreto para cada fase (por ejemplo, requisitos con un modelo y arquitectura con otro). Nunca como forma de evitar
+la ventana de diseño: la ventana es tu autorización, y el camino por defecto es `agd`.
+
+## La rama de un change request
+
+Todo cambio se hace en **una rama corta por change request**, que termina en un PR. Dentro de la rama, el orden es
+siempre el mismo:
+
+| # | Paso | Quién | Commit |
+|---|---|---|---|
+| 1 | Crear la rama desde la rama por defecto: `git checkout -b cr/CR-0007-titulo` | tú | — |
+| 2 | Diseño: `!agd change design CR-0007` y edición de `docs/` dentro de la ventana | tú abres; `agd` diseña | — |
+| 3 | Aprobación: `!agd change approve CR-0007` | tú | **Commit de aprobación** (`docs/`, el CR, `baseline.json`): lo hace `agd` como primer paso de la implementación, antes de tocar código |
+| 4 | Implementación dentro del alcance del CR | `agd` con Gentle AI | Commits con `Change-Request: CR-0007` |
+| 5 | Cierre: `!agd change close CR-0007 --met all` | tú | **Último commit de la rama**, antes del merge |
+| 6 | PR, CI (`governance`), revisión de CODEOWNERS, merge; se borra la rama | tú | — |
+
+- El nombre `cr/CR-0007-…` ya cita el CR ante el gate. El número lo da `agd` al crear el CR; crea la rama en ese
+  momento (la carpeta del CR aún no tiene commit y viaja contigo).
+- El gate exige el orden 3 → 4: un commit de implementación anterior al de aprobación falla con
+  `IMPLEMENTATION_BEFORE_APPROVAL`.
+- El commit de aprobación también lo puedes hacer tú, con el mismo comando que usa el agente:
+  `git add docs changes .engineering/baseline.json && git commit -m "docs: approve CR-0007" -m "Change-Request: CR-0007"`.
+- El commit del cierre contiene el traslado del CR a `changes/archived/`:
+  `git add changes && git commit -m "docs: close CR-0007" -m "Change-Request: CR-0007"`. Hazlo tú o pídeselo a `agd`
+  (puede hacer `git add` y `git commit` de esos archivos; no editarlos).
+- Si un CR se implementa en más de un PR, el cierre va en la rama que termina la implementación. Un CR ya archivado
+  en la rama por defecto no autoriza código nuevo (`CR_CLOSED`).
+- Un *patch* por debajo del umbral trivial no tiene CR, pero también va en una rama corta y un PR.
+
+Con `change_control.require_prior_approval: true`, los pasos 1 a 3 van en un PR de diseño que se integra antes, y los
+pasos 4 y 5 en otra rama.
 
 ## 1. Bootstrap del baseline (una vez por proyecto)
 
 Los pasos para un repositorio nuevo y para uno existente están en [getting-started.md](getting-started.md). Con el
 ejemplo SOC:
 
-1. `agd init <dir>` (instala BMAD) y commit en `main`. Rama de diseño: `git checkout -b cr/CR-0001-initial-baseline`.
+1. `agd init <dir>` (instala BMAD) y commit en la rama por defecto: es el único commit que va directo ahí.
+   Rama del CR: `git checkout -b cr/CR-0001-initial-baseline`.
 2. Pídeselo a `agd`: *"Bootstrap del baseline. Es una plataforma SOC que recibe alertas, las enriquece y abre
    incidentes."* Abre `CR-0001` (`--type structural --scope "src/**,tests/**"`), explica qué va a diseñar y te pide
    abrir la ventana. En un código existente, primero hace ingeniería inversa y marca lo inferido como supuesto.
@@ -38,15 +73,20 @@ ejemplo SOC:
 
    ```text
    !agd change digest CR-0001
+   !agd change diff CR-0001
    !agd change approve CR-0001
    ```
 
-   `digest` muestra qué se va a aceptar. `approve` valida que el baseline sea consistente (si no, no aprueba), lo
-   fija en `1.0.0 accepted`, registra los archivos con su huella y los IDs nuevos, y cierra la ventana. Commit, PR,
-   revisión de CODEOWNERS, merge.
+   `digest` muestra qué se va a aceptar y `diff` su texto. `approve` valida que el baseline sea consistente (si no,
+   no aprueba), lo fija en `1.0.0 accepted`, registra los archivos con su huella y los IDs nuevos, y cierra la
+   ventana.
+6. Dile a `agd` que continúe: hace el commit de aprobación y, si el primer código va en este mismo PR, lo implementa.
+   Después, el resto de [la rama](#la-rama-de-un-change-request): cierre, PR, revisión de CODEOWNERS, merge. Si
+   prefieres integrar primero solo el diseño, abre el PR tras el commit de aprobación y cierra `CR-0001` en la rama
+   que lo implemente.
 
-Con agentes separados (alternativa): `/bootstrap` (o Tab → `agd-analyst`) para producto e historias y
-`/arquitectura CR-0001` (`agd-architect`) para la arquitectura; luego el mismo `approve`.
+Con agentes separados (solo si quieres un modelo por fase): `/bootstrap` (o Tab → `agd-analyst`) para producto e
+historias y `/arquitectura CR-0001` (`agd-architect`) para la arquitectura; luego el mismo `approve`.
 
 ## 2. Un *feature* nuevo
 
@@ -54,13 +94,17 @@ Con agentes separados (alternativa): `/bootstrap` (o Tab → `agd-analyst`) para
 
 **Con `agd`, en un chat y una rama:**
 
-1. Rama `cr/CR-0002-enrichment`. Pídeselo a `agd`: hace el preflight, abre `CR-0002`, explica qué cambia y te pide
-   abrir la ventana. El CR nace con su alcance y sus criterios:
+1. Pídeselo a `agd`: hace el preflight, abre `CR-0002`, explica qué cambia y te pide abrir la ventana. Crea la rama:
+   `!git checkout -b cr/CR-0002-enrichment`. El CR nace con su alcance y sus criterios:
 
    ```text
    agd change new "Enrich alerts with threat intel" --type feature --introduces FR-7 \
-     --scope "src/enrichment/**,tests/enrichment/**"
+     --scope "src/enrichment/**,tests/enrichment/**" \
+     --criteria "FR-7: An alert is enriched with threat intel before triage." \
+     --criteria "FR-7,BR-1: An alert that cannot be enriched is still validated."
    ```
+
+   `--criteria` escribe estas líneas en `change.md`:
 
    ```markdown
    ## 6. Acceptance criteria
@@ -75,27 +119,40 @@ Con agentes separados (alternativa): `/bootstrap` (o Tab → `agd-analyst`) para
 
    ```text
    !agd change digest CR-0002
+   !agd change diff CR-0002
    !agd change approve CR-0002
    ```
 
-   Baseline `1.1.0`; la ventana se cierra. Si el digest lista puntos de atención (un ítem aceptado reescrito o con
-   otro título, una regla eliminada o modificada, un `except` nuevo), `approve` falla con `APPROVAL_NEEDS_ACK` y no
-   escribe nada. Si es lo que quieres aceptar: `!agd change approve CR-0002 --ack`.
-   Commit de aprobación: docs + CR + `baseline.json`.
-4. `agd` ejecuta `agd plan CR-0002` (la orden de trabajo: alcance, cada criterio `CR-0002/AC-n` con los IDs que lo
-   gobiernan, reglas y verificaciones) e implementa con Gentle AI en la misma rama; commits con
-   `Change-Request: CR-0002`. El guard añade esa orden de trabajo a cada delegación a un subagente. El gate exige que
-   el commit de aprobación preceda a los de implementación (`IMPLEMENTATION_BEFORE_APPROVAL`) y que el código quede
-   dentro del alcance del CR (`IMPLEMENTATION_OUT_OF_SCOPE`).
-5. `agd` informa del resultado por criterio. Un PR con todo; al terminar, declaras los criterios:
+   `digest` lista lo que se acepta; `diff` muestra su texto. Baseline `1.1.0`; la ventana se cierra. Si el digest
+   lista puntos de atención (un ítem aceptado reescrito o con otro título, una regla eliminada o modificada, un
+   `except` nuevo, una revisión que pide cambios), `approve` falla con `APPROVAL_NEEDS_ACK` y no escribe nada. Si es
+   lo que quieres aceptar: `!agd change approve CR-0002 --ack`. Si el CR tiene preguntas abiertas
+   (`open_questions`), falla con `CR_OPEN_QUESTIONS` hasta que se respondan.
+4. `agd` hace primero el commit de aprobación (docs + CR + `baseline.json`). Después ejecuta `agd plan CR-0002` (la
+   orden de trabajo: alcance, cada criterio `CR-0002/AC-n` con los IDs que lo gobiernan, reglas y verificaciones) e
+   implementa con Gentle AI en la misma rama; commits con `Change-Request: CR-0002`. El guard añade esa orden de
+   trabajo a cada delegación a un subagente. El gate exige que el commit de aprobación preceda a los de
+   implementación (`IMPLEMENTATION_BEFORE_APPROVAL`) y que el código quede dentro del alcance del CR
+   (`IMPLEMENTATION_OUT_OF_SCOPE`).
+5. `agd` informa del resultado por criterio y te da el comando de cierre. Antes de cerrar puedes ejecutar lo mismo
+   que ejecutará el CI:
+
+   ```text
+   !agd verify --strict --diff origin/main
+   !agd verify --checks
+   ```
+
+   `verify --checks` ejecuta el comando de verificación del proyecto (`ci.verification_command`, por ejemplo tus
+   tests); si no has definido ninguno, lo dice y no ejecuta nada.
+6. Declaras los criterios; es el último commit de la rama:
 
    ```text
    !agd change close CR-0002 --met all
    ```
 
-   Si alguno no se entregó a sabiendas: `--met AC-1 --waived AC-2`.
+   Si alguno no se entregó a sabiendas: `--met AC-1 --waived AC-2`. Después, PR y merge.
 
-**Con agentes de diseño separados (alternativa):**
+**Con agentes de diseño separados (solo si quieres un modelo por fase):**
 
 1. Rama `cr/CR-0002-enrichment`. `/disenar enriquecer alertas con threat intel`: abre `CR-0002` con su alcance y sus
    criterios, actualiza el PRD con `bmad-prd` (modo update, IDs estables: aparece `FR-7`), agrega historias.

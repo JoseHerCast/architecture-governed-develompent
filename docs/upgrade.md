@@ -166,6 +166,77 @@ En `.engineering/governance.json` (ruta solo humana), añade las claves que quie
 - El gate de CI juzga cada PR con el `governance.json` de la rama base. Un cambio de estas claves aplica a partir
   del PR siguiente a su merge; en el PR que lo introduce, el gate avisa `GOVERNANCE_CHANGED`.
 
+## Proyectos instalados antes del gate estricto y la protección de comandos de shell
+
+Aplica a todo proyecto cuyo último `agd upgrade` es anterior a esta versión. Después de `agd upgrade`, haz commit de
+lo que cambió en una rama y abre un PR: en ese PR el workflow avisa de que usa la copia de agd del propio PR (la rama
+base aún no tiene el gate estricto). Es lo esperado una sola vez.
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Más rutas solo humanas: `.opencode/agents/**`, `.opencode/skills/**`, `.opencode/plugins/**`, `.opencode/commands/**`, `.github/workflows/**` (antes solo el plugin y el workflow de agd) | Los agentes ya no pueden editar sus propios prompts, skills, comandos ni ningún workflow de CI. Se añaden aunque tu `governance.json` tenga su propia lista. `.opencode/opencode.jsonc` y `.claude/settings.json` se regeneran con las negaciones nuevas |
+| El CI ejecuta `agd verify --strict` con el agd de la rama base | Los avisos fuera de `ci.tolerated_warnings` hacen fallar el gate |
+| El workflow añade el paso `agd verify --checks` | No ejecuta nada hasta que definas `ci.verification_command` |
+| Instantánea alrededor de cada comando de shell (`runtime.protect_shell_writes`) | Lo que un comando de un agente cambie en rutas protegidas se restaura; lo descartado va a `.engineering/local/reverted/` |
+| `agd change reject` solo admite CR `proposed` | Sobre un CR aprobado falla con `CR_NOT_PROPOSED`; una aprobación se deshace en Git ([governance.md](governance.md#recuperación)) |
+| La aprobación acepta todo archivo normativo cambiado desde que se abrió la ventana, incluidos los que editas tú | El digest los lista como `Edited outside the agent` |
+| `open_questions` bloquea la aprobación | `CR_OPEN_QUESTIONS` |
+| Preflight: solo cuenta una petición real (tres palabras o más; `--help` no) | Un agente que "pasaba" el preflight con `agd preflight --help` ahora recibe `AGD_PREFLIGHT_REQUIRED` |
+| `agd change close --met` / `--waived` en un CR sin criterios es un error | `CR_CRITERIA_INVALID`: cerrar con `agd change close CR-XXXX` a secas |
+| Se indexan `UJ-N` y `AD-N` | Si tu baseline ya los define, entran al registro de IDs en la siguiente aprobación; una referencia a uno inexistente pasa a ser `UNKNOWN_REF` |
+
+**Opciones eliminadas del CLI**
+
+| Antes | Ahora |
+|---|---|
+| `--yes` (no hacía nada) | No existe. Quítala de tus scripts: como ya no es una opción conocida, toma como valor el argumento que la sigue (`agd update --yes opencode` ignoraría `opencode`) |
+| `agd init --dir <dir>` | El directorio es el argumento: `agd init <dir>` |
+
+**Qué fallará primero en el CI, y cómo arreglarlo**
+
+| Código | Por qué aparece ahora | Arreglo |
+|---|---|---|
+| `OWNERS_PLACEHOLDER` | `owners` sigue en `@your-github-user` | Poner revisores reales en `owners` de `governance.json` y en `.github/CODEOWNERS` |
+| `RULE_UNSUPPORTED_FILES` | Una regla cubre archivos de un lenguaje que agd no analiza | Acotar su `from` en un CR, o tolerar el código (abajo) |
+| `NO_MODEL_POLICY` | Falta `.engineering/models.json` | Restaurarlo |
+| `ONE_WAY_SUPERSESSION`, `ADR_FILENAME`, `UNKNOWN_CHANGE_REF`, `COMPONENT_PATHS` | Avisos antiguos que nadie atendió | Corregirlos en un CR |
+
+Para tolerar un código mientras lo corriges, añade `ci.tolerated_warnings` a `governance.json` con la **lista
+completa** (la tuya sustituye a la de por defecto):
+
+```json
+{
+  "ci": {
+    "tolerated_warnings": [
+      "CR_ACCEPTANCE_MISSING", "CR_ACCEPTANCE_MALFORMED", "CR_SCOPE_MISSING", "CR_OPEN_QUESTIONS",
+      "CR_UNKNOWN_AFFECTS", "CR_DRAFT_STALE", "CR_WITHOUT_SCOPE", "HUMAN_ONLY_CHANGED", "GOVERNANCE_CHANGED",
+      "BASELINE_NOT_ACCEPTED", "DOC_MISSING", "DOC_LEVEL_UP", "UNMAPPED_IMPLEMENTATION", "COMPONENTS_EMPTY",
+      "COMPONENT_MATCHES_NOTHING", "RULE_MATCHES_NOTHING", "ADR_WITHOUT_RULE",
+      "RULE_UNSUPPORTED_FILES"
+    ]
+  }
+}
+```
+
+El gate usa la lista de la rama base: el cambio aplica a partir del PR siguiente a su merge. Significado de cada
+código: [error-codes.md](error-codes.md).
+
+**Qué no se actualiza solo** (son archivos tuyos: semillas o baseline), con la edición exacta:
+
+| Qué | Dónde | Edición manual |
+|---|---|---|
+| CODEOWNERS no cubre `docs/design/` | `.github/CODEOWNERS` | Añadir la línea `/docs/design/ @tu-usuario` (los mismos revisores que `/docs/product/`) |
+| `ADR-0001` no lleva la marca de revisión humana; `agd verify` avisa `ADR_WITHOUT_RULE` (tolerado) | `docs/architecture/adr/ADR-0001-…md` | Es baseline: dentro de un CR `--type patch` con su ventana abierta, añadir `enforcement: review-only` al *front matter*, y aprobar. Sube la versión `x.y.z` en `z` y no pide `--ack` |
+| La vigencia del preflight sigue en 12 horas | `.engineering/governance.json` | Cambiar `"preflight_ttl_hours": 12` por `4` dentro de `runtime`, o borrar la línea |
+| `agd` no cambia al modelo de diseño al abrir una ventana | `.engineering/models.json` | Añadir al objeto raíz `"design_window_role": { "agd": "architecture" }` (el rol debe existir en `roles`) |
+| El comando de tests no se ejecuta en el CI | `.engineering/governance.json` | Añadir `"ci": { "verification_command": "<tu comando de tests>" }` |
+| La protección del archivo del workflow | GitHub | Opcional: un *repository ruleset* que exija el workflow desde la rama por defecto ([governance.md](governance.md#límites-conocidos-del-gate)) |
+
+Si una ventana de diseño estaba abierta durante la actualización, su aprobación puede fallar con
+`DESIGN_WINDOW_NO_SNAPSHOT`: [qué hacer](governance.md#recuperación).
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

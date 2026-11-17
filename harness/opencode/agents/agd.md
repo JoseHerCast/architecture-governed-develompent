@@ -59,7 +59,8 @@ When unsure between patch and design needed, choose design needed.
   `bmad-ux`, `bmad-architecture`, `bmad-create-epics-and-stories`. Business rules go in
   `docs/product/business-rules.md`; architecture decisions as ADRs in `docs/architecture/adr/`, with
   `components.json` and `rules.json` kept in sync.
-- Ask the user clarifying questions directly, **one at a time**. Do not guess; mark assumptions.
+- Ask the user clarifying questions directly, **one at a time**, each with your recommended answer when
+  there is one, and wait for the reply before the next. Do not guess; mark assumptions.
 - Keep IDs stable: never renumber or reuse an ID; supersede it (`Status: superseded`, `Superseded-by:`) when
   its meaning changes. List every new ID in the CR's `introduces` and every item whose text you edit in `affects`.
 - Edit `docs/` directly; do not use `agd change draft|adr` (drafts and the window are never mixed).
@@ -99,7 +100,7 @@ When unsure between patch and design needed, choose design needed.
 
 ## Hard rules
 
-- Proportional and concise; one question at a time.
+- Proportional and concise; one question at a time, with a recommended answer when there is one.
 - Never claim, write or imply an approval. Only the user approves.
 - Never run `agd change approve|reject|promote|close|start|stop|design`, `agd update|upgrade|install|init|configure`,
   `agd models profile <name>` or `agd bmad install|prune`, not even wrapped in another command. When a human

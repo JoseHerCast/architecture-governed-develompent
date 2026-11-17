@@ -1,0 +1,63 @@
+# Glosario
+
+Una definición por término, con el archivo o el comando donde vive. Los nombres de comandos, opciones, claves y
+códigos se escriben en inglés, tal como están en el código.
+
+## Diseño y aprobación
+
+| Término | Definición | Dónde vive |
+|---|---|---|
+| **Baseline** (línea base) | El diseño aprobado del producto: requisitos, reglas de negocio, arquitectura, decisiones y contratos. Manda sobre el código. Tiene versión (`x.y.z`) y estado (`draft` hasta la primera aprobación, luego `accepted`). | `docs/` y `.engineering/baseline.json` |
+| **ID** | Identificador estable de un ítem del baseline. Tipos: `FR` (requisito), `BR` (regla de negocio), `NFR` (no funcional), `CT` (contrato), `UJ` (*user journey*), `AD` (decisión del spine de arquitectura) y `ADR` (decisión, un archivo cada una). Nunca se renumera ni se reutiliza. | `docs/`; se consulta con `agd context <ID>` |
+| **Registro de IDs** | Lista de todos los IDs aceptados, con su título, estado, el CR y la versión que los definió y la huella de su texto. Impide borrar, reutilizar o reescribir un ítem sin declararlo. El código lo llama *ledger* o *registry*. | Clave `ids` de `.engineering/baseline.json` |
+| **Change request (CR)** | La unidad de cambio: una carpeta `CR-NNNN-título/` con `change.md` (análisis de impacto, alcance, criterios). Todo cambio de diseño, y todo cambio de código por encima del umbral trivial, pertenece a uno. | `changes/`; `agd change new`, `agd change list`, `agd change show` |
+| **Estados de un CR** | `proposed` (en redacción, sin autoridad) → `approved` (autoriza implementar) → archivado como `implemented`, `rejected` o `withdrawn`. El estado es la carpeta: `changes/proposed/`, `changes/approved/`, `changes/archived/`. | `agd change approve`, `reject`, `close` |
+| **Ventana de diseño** | Periodo, abierto y cerrado por un humano, en el que los agentes pueden editar `docs/` para un CR concreto. Solo puede haber una abierta. La aprobación acepta todo archivo del baseline que cambió desde que se abrió. | `agd change design <CR>` · `--close`; estado en `.engineering/local/design-window.json` |
+| **Alcance** (`scope`) | Las rutas de código que un CR autoriza, como globs. El CI rechaza código fuera de él. | *Front matter* de `change.md`; `agd change new --scope` |
+| **Criterio de aceptación** | Un enunciado verificable de qué significa "terminado": `- AC-1 [FR-3, BR-2]: texto`. Fuera del CR se cita como `CR-0007/AC-1`. | Sección "Acceptance criteria" de `change.md`; `agd change new --criteria` |
+| **Digest de aprobación** | Resumen determinista de lo que una aprobación aceptaría: IDs añadidos, cambiados y reescritos, cambios de reglas, archivos, veredicto de la revisión y puntos de atención. | `agd change digest <CR>`; el texto detrás, con `agd change diff <CR>` |
+| **Puntos de atención** | Los cambios del digest que debilitan o reescriben diseño ya aceptado (un ítem reescrito o con otro título, una regla eliminada o modificada, un `except` nuevo, una revisión con veredicto "changes required"). La aprobación los exige reconocidos con `--ack`. | Sección `Attention` del digest; `agd change approve <CR> --ack` |
+| **Commit de aprobación** | El commit que contiene lo que dejó `agd change approve`: `docs/`, la carpeta del CR en `changes/approved/` y `baseline.json`. Debe ir antes que los commits de implementación de ese CR. | Git; lo comprueba `agd verify --diff` |
+| **Orden de trabajo** | El contrato para el implementador, generado del CR aprobado y del baseline sin ningún modelo de por medio: alcance, cada criterio con sus IDs, reglas y verificaciones. | `agd plan <CR>`; el guard la añade a cada delegación |
+| **Patch** | Una corrección que hace que el código cumpla el baseline ya aceptado, sin cambiar el diseño. | Aparece en tres lugares, ver abajo |
+
+**Los tres lugares de "patch".** Es un solo concepto:
+
+| Lugar | Qué significa ahí |
+|---|---|
+| Clase de petición (`agd preflight`, agente `agd`) | La petición es una corrección, no diseño nuevo |
+| Umbral trivial (`change_control.trivial_max_changed_lines`, 40 líneas) | Una corrección que no lo supera no necesita CR |
+| Tipo de CR (`agd change new --type patch`) | Una corrección que lo supera necesita un CR con `scope`; es el único tipo que se aprueba sin cambiar el baseline. Si llega a cambiarlo, sube la versión `x.y.z` en `z` |
+
+## Rutas y código
+
+| Término | Definición | Dónde vive |
+|---|---|---|
+| **Rutas normativas** | Las rutas que forman el baseline. Por defecto `docs/**`. Solo se editan dentro de un CR. | `normative_paths` en `.engineering/governance.json` |
+| **Rutas solo humanas** | Rutas que ningún agente puede modificar: aprobaciones (`changes/approved/**`, `changes/archived/**`), `.engineering/**`, `.claude/settings.json` y el gobierno de los propios agentes (`.opencode/agents/**`, `skills/**`, `plugins/**`, `commands/**`, `.opencode/opencode.jsonc`, `.github/workflows/**`, `.github/CODEOWNERS`). | `human_only_paths` en `governance.json`; las de los agentes se añaden siempre |
+| **Código gobernado** | Lo que el gate de CI trata como implementación: todo lo que está bajo `implementation_paths` o tiene extensión de código, salvo las rutas normativas, las solo humanas, `changes/**` y `change_control.exempt_paths`. Los tests cuentan. | `agd verify --diff`; detalle en [governance.md](governance.md#qué-revisa-el-gate-de-un-pr-agd-verify---diff-originmain) |
+| **Componente** | Un grupo de rutas de código con los IDs que lo gobiernan. Permite pedir solo el diseño que aplica a un archivo. | `docs/architecture/components.json`; `agd context --paths <archivo>` |
+| **Regla de arquitectura** | Una restricción de dependencias ejecutable, derivada de un ADR: qué puede o no importar un área del código. | `docs/architecture/rules.json`; `agd arch check` |
+| **Huellas** (*fingerprints*) | Hashes SHA-256 que fijan lo aceptado: de cada archivo del baseline al aprobarlo, del texto de cada ID, de cada regla de arquitectura, y de cada archivo gestionado por agd. | `history[].sha256`, `ids`, `rules` en `baseline.json`; `.engineering/agd.lock.json` |
+
+## Agentes y controles
+
+| Término | Definición | Dónde vive |
+|---|---|---|
+| **Guard** (`agd-guard`) | El plugin de OpenCode que aplica las reglas mientras los agentes trabajan: asigna modelos, niega ediciones y comandos, exige el preflight, comprueba reglas de arquitectura y registra todo. | `.opencode/plugins/agd-guard.js`; registros en `.engineering/local/` |
+| **Preflight** | La consulta obligatoria del baseline antes de editar: qué ítems gobiernan la petición, qué CR abiertos la tocan, qué rutas están protegidas. | `agd preflight "<petición>" --paths …` |
+| **Gate de CI** | El workflow que juzga cada PR con el agd y el `governance.json` de la rama base, en modo estricto. | `.github/workflows/engineering-gates.yml`; `agd verify --strict --diff <base>` |
+| **Agente** | Un agente de OpenCode. `agd` es el agente por defecto y lleva todo el flujo; `agd-analyst` y `agd-architect` son agentes de diseño opcionales; `agd-reviewer` revisa; los de Gentle AI implementan. | `.opencode/agents/`; configuración global de Gentle AI |
+| **Rol** | Un tipo de trabajo con sus modelos permitidos (`architecture`, `orchestration`, `implementation`…). Cada agente se asigna a un rol. | `roles` y `agents` en `.engineering/models.json` |
+| **Perfil** | Una elección de con qué familia de modelos (Claude, GPT, OpenCode Go) empieza cada rol; el resto queda como cadena de reserva. | `profiles` y `profile` en `models.json`; `agd models profile` |
+| **Modos de enrutamiento** | `observe`: solo registra. `correct` (por defecto): asigna y corrige modelos, y registra. `enforce`: además bloquea al agente que corre fuera de su rol. | `mode` en `models.json` |
+
+## Términos con otro significado en Gentle AI
+
+Los prompts propios de Gentle AI usan dos de estas palabras para otra cosa. Dentro de un proyecto gobernado, en
+esta documentación y en los mensajes de `agd`, valen las definiciones de arriba.
+
+| Término | En agd | En los prompts de Gentle AI |
+|---|---|---|
+| *preflight* | Consultar el diseño aprobado antes de editar (`agd preflight`) | La comprobación previa de su propia revisión nativa (`gentle-ai review status`) |
+| *baseline* / *base* | El diseño aprobado (`docs/`) | El estado de Git anterior al cambio (por ejemplo, tests que ya fallaban antes) |

@@ -1,0 +1,232 @@
+# Códigos de error, aviso y nota
+
+Catálogo completo de los códigos que agd puede emitir: 105 códigos distintos. Busca el código que te salió
+(Ctrl+F) y lee su fila: cuándo aparece y qué hacer. Una prueba (`tests/unit/error-codes.test.mjs`) extrae los
+códigos del código fuente y falla si aquí falta alguno o sobra alguno.
+
+## Cómo leer un código
+
+| Dónde lo ves | Forma | Efecto |
+|---|---|---|
+| `agd verify` (también `--diff`, `--strict`) | `✗ CODE: mensaje` (error) · `⚠ CODE: mensaje` (aviso) · `ℹ mensaje` (nota, sin código) | Cualquier error termina con código de salida 1. Con `--json`, los tres niveles salen con su `code` |
+| Cualquier otro comando `agd …` | `agd: mensaje` en la salida de error; varios mensajes llevan el código entre paréntesis | Código de salida 1 y no se escribe nada |
+| El guard dentro de OpenCode | El agente recibe el mensaje `AGD: …` o `AGD_…: …` como resultado de la herramienta negada | La acción no se ejecuta; queda en `.engineering/local/governance.jsonl` como `denied` con su `code` |
+
+**Convención de nombres.** El prefijo `AGD_` significa negación en tiempo de ejecución por el guard (dentro de
+OpenCode). Sin prefijo, el código lo emite el CLI: `agd verify`, el gate de CI o un comando `agd change …`.
+
+**Niveles.**
+
+| Nivel en este catálogo | Significado |
+|---|---|
+| error | Hace fallar el comando o el gate |
+| aviso · tolerado | Aviso que `--strict` deja como aviso: está en `ci.tolerated_warnings` por defecto |
+| aviso · falla en `--strict` | Aviso que `--strict` (el modo del CI) convierte en error |
+| nota | Información; solo se ve su código con `--json` |
+| negación | El guard impide la acción del agente |
+
+El CI ejecuta `agd verify --strict`. Qué avisos se toleran es configurable:
+[governance.md](governance.md#modo-estricto-y-avisos-tolerados).
+
+## Códigos que describen el mismo problema
+
+Varios códigos nombran una misma situación vista desde comandos distintos. No se han renombrado (romperían scripts
+existentes; ver "Decisiones pendientes" en el [README](../README.md#decisiones-pendientes)). Cada uno tiene su fila
+más abajo.
+
+| Problema | Código | Quién lo emite |
+|---|---|---|
+| El change request no existe | `CR_NOT_FOUND` | Los comandos que reciben un CR como argumento (`agd change …`, `agd plan`, `agd bmad import`) |
+| | `CR_UNKNOWN` | `agd verify --diff`: un commit, el PR o la rama citan un CR inexistente |
+| | `UNKNOWN_CHANGE_REF` | `agd verify`: un ítem del baseline menciona un CR inexistente (aviso) |
+| Una dependencia que viola una regla de arquitectura | `ARCHITECTURE_VIOLATION` | `agd verify`, sobre el código ya escrito |
+| | `AGD_ARCHITECTURE_VIOLATION` | El guard, antes de que la edición se escriba |
+| El CR no declara alcance | `CR_SCOPE_MISSING` | `agd verify` (aviso) y `agd change approve` / `promote` (error): CR aún sin aprobar |
+| | `CR_WITHOUT_SCOPE` | `agd verify --diff`: CR ya aprobado y citado por código |
+| Un borrador quedó desfasado respecto al baseline | `CR_DRAFT_STALE` | `agd verify` (aviso) |
+| | `STALE_DRAFTS` | `agd change approve` |
+| | `PROMOTE_CONFLICT` | `agd change promote` |
+| Un archivo del baseline cambió después de la aprobación | `NORMATIVE_NOT_IN_PROMOTION` | `agd verify --diff`: el archivo no figura en ninguna aprobación del PR |
+| | `NORMATIVE_CHANGED_AFTER_APPROVAL` | `agd verify --diff`: figura, pero su contenido ya no coincide con la huella |
+| El CR citado no autoriza código | `CR_NOT_APPROVED` | `agd verify --diff` (el CR sigue `proposed`, o se rechazó o retiró) y `agd plan` (sigue `proposed`) |
+
+## Índice del baseline
+
+Los emite la lectura de `docs/`. Aparecen en `agd verify` y bloquean `agd change approve` (dentro de
+`BASELINE_INVALID`).
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `MISSING_ID` | error | Un documento con *front matter* (un ADR o un contrato) no tiene `id` | Añadir `id: ADR-NNNN` o `id: CT-N` |
+| `DUPLICATE_ID` | error | Un ID está definido dos veces (el mensaje da los dos archivos y líneas) | Dejar una sola definición; el otro ítem recibe un ID nuevo |
+| `ADR_NO_FRONTMATTER` | error | Un archivo de `docs/architecture/adr/` no tiene *front matter* | Añadirlo (formato en `docs/architecture/adr/README.md` del proyecto) |
+| `FRONTMATTER` | error | El *front matter* de un ADR o de un contrato usa una sintaxis no admitida (el mensaje indica la línea) | Dejar solo `clave: valor` y listas simples |
+| `BAD_STATUS` | error | Un ítem tiene un estado desconocido | Usar `draft`, `proposed`, `accepted`, `deprecated`, `superseded` o `rejected` |
+| `MISSING_SOURCE` | aviso · falla en `--strict` | No existe la carpeta de decisiones, o una fuente declarada en `normative.*` de `governance.json` | Crear la ruta o quitarla de `governance.json` |
+
+## Consistencia del baseline (`agd verify`)
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `NO_BASELINE` | error | Falta `.engineering/baseline.json` | Restaurarlo desde Git ([Recuperación](governance.md#recuperación)) |
+| `BASELINE_NOT_ACCEPTED` | aviso · tolerado | El baseline todavía no se ha aprobado (proyecto recién iniciado) | Hacer el bootstrap y aprobar `CR-0001` |
+| `BASELINE_UNTRACKED` | aviso · falla en `--strict` | Archivos del baseline aceptado sin commit | Hacer el commit de aprobación (el mensaje da el comando) |
+| `ID_REMOVED` | error | Un ID del registro de IDs ya no está en `docs/` | Restaurarlo y marcarlo `superseded` o `deprecated` |
+| `UNKNOWN_REF` | error | Un ítem vigente, o un componente, referencia un ID que no existe | Corregir la referencia o definir el ítem en un CR |
+| `STALE_REF` | error | Un ítem vigente, o un componente, depende de un ítem `superseded`, `deprecated` o `rejected` | Apuntar al sucesor que indica el mensaje |
+| `SUPERSEDED_WITHOUT_SUCCESSOR` | error | Un ítem `superseded` no nombra sucesor | Añadir `Superseded-by: <ID>` |
+| `UNKNOWN_SUCCESSOR` | error | El sucesor nombrado no existe | Corregir el ID del sucesor |
+| `INACTIVE_SUCCESSOR` | error | El sucesor nombrado tampoco está vigente | Apuntar al ítem vigente |
+| `ONE_WAY_SUPERSESSION` | aviso · falla en `--strict` | Un ADR sustituye a otro, pero no lo lista en `supersedes` | Añadirlo a `supersedes` del ADR sucesor |
+| `ADR_FILENAME` | aviso · falla en `--strict` | El archivo de un ADR no empieza por su `id` | Renombrar el archivo (`ADR-0002-…md`) |
+| `UNKNOWN_CHANGE_REF` | aviso · falla en `--strict` | Un ítem vigente menciona un CR que no existe | Corregir o quitar la mención |
+| `DESIGN_NOT_NORMATIVE` | aviso · falla en `--strict` | BMAD está instalado y `docs/design/` no está cubierto por `normative_paths` | Añadir `"docs/**"` a `normative_paths` y ejecutar `agd configure` |
+| `OWNERS_PLACEHOLDER` | aviso · falla en `--strict` | `owners` sigue en `@your-github-user` | Poner revisores reales en `owners` de `governance.json` y en `.github/CODEOWNERS` |
+| `NO_POLICY` | error | Falta `.engineering/policy/engineering-policy.md` | `agd upgrade` |
+
+## Componentes y trazabilidad (`agd verify`)
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `COMPONENT_ID` | error | Un componente de `components.json` no tiene `id` | Añadirlo |
+| `COMPONENT_PATHS` | aviso · falla en `--strict` | Un componente no tiene `paths` | Añadir sus rutas de código |
+| `COMPONENTS_EMPTY` | aviso · tolerado | El baseline está aceptado, hay código gobernado y `components.json` no mapea ningún componente | Añadir componentes en un CR |
+| `COMPONENT_MATCHES_NOTHING` | aviso · tolerado | Las rutas de un componente no coinciden con ningún archivo versionado | Nada si el código aún no existe; corregir la ruta si la carpeta se renombró |
+| `UNMAPPED_IMPLEMENTATION` | aviso · tolerado (error con `traceability.unmapped_implementation: "error"`) | Hay código gobernado que ningún componente cubre | Mapearlo en `components.json`, o poner el ajuste en `"off"` |
+
+## Reglas de arquitectura
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `ARCH_RULES_INVALID` | error | `rules.json` no se puede leer, o una regla no tiene `id`, está duplicada, no tiene `from`, no prohíbe ni permite nada, tiene un `except` que cubre todo su `from`, o apunta a un ADR inexistente o no vigente | Corregir la regla que indica el mensaje, dentro de un CR |
+| `ARCHITECTURE_VIOLATION` | error | `agd verify`: un archivo importa algo que una regla prohíbe o no permite | Usar el puerto que define la arquitectura; si el diseño debe cambiar, abrir un CR |
+| `AGD_ARCHITECTURE_VIOLATION` | negación | El guard: una edición de un agente introduciría ese import | Lo mismo; la edición no se escribió |
+| `RULE_MATCHES_NOTHING` | aviso · tolerado | El `from` de una regla no coincide con ningún archivo versionado | Nada si el código aún no existe; corregir el `from` si la carpeta se renombró |
+| `RULE_UNSUPPORTED_FILES` | aviso · falla en `--strict` | Una regla cubre archivos de un lenguaje que el verificador de imports no lee: sobre ellos no se aplica | Acotar el `from`, o declarar esos archivos en `except` (dentro de un CR, con `--ack`) |
+| `ADR_WITHOUT_RULE` | aviso · tolerado | Un ADR aceptado no tiene ninguna regla que lo cite ni la marca `enforcement: review-only` | Añadir una regla con `"adr": "ADR-NNNN"`, o la marca en su *front matter*, dentro de un CR |
+
+`agd arch check` imprime las mismas violaciones sin código y termina con salida 1.
+
+## Documentación (`agd verify`)
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `DOC_LEVEL_UP` | aviso · tolerado | El proyecto creció y pasó a un nivel de documentación mayor | `agd docs` y planificar los documentos nuevos |
+| `DOC_MISSING` | aviso · tolerado (error con `documentation.enforce: "error"`) | Falta un documento que el nivel actual exige | `agd docs` explica cómo crearlo |
+| `DOC_ASSESS_FAILED` | aviso · falla en `--strict` | La evaluación de documentación falló (el mensaje trae la causa) | Corregir la causa; suele ser `.engineering/policy/documentation.json` ausente o dañado: `agd upgrade` |
+
+## Change requests: estructura (`agd verify`)
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `DUPLICATE_CR` | error | Un mismo CR existe en dos carpetas | Dejar una; suele venir de un merge mal resuelto |
+| `CR_DIRNAME` | error | El `id` del *front matter* no coincide con el nombre de la carpeta | Corregir uno de los dos |
+| `CR_STATE_MISMATCH` | error | El `status` no corresponde a la carpeta (`proposed/`, `approved/`, `archived/`) | No mover carpetas a mano: usar `agd change approve` / `close` / `reject` |
+| `CR_TYPE` | error | `type` no es `feature`, `structural` ni `patch` | Corregirlo |
+| `CR_UNSIGNED` | error | Un CR en `approved/` sin `approved_by` | Lo movió alguien a mano: devolverlo a `proposed/` y aprobarlo con `agd change approve` |
+| `CR_UNKNOWN_AFFECTS` | aviso · tolerado | `affects` lista un ID que no está en el baseline | Si es nuevo, va en `introduces` |
+| `CR_DRAFT_NOT_NORMATIVE` | error | Un borrador apunta a una ruta que no es normativa | Quitar el borrador: el código no necesita borradores |
+| `CR_DRAFT_UNLOCKED` | error | Hay un archivo en `drafts/` sin entrada en `drafts.lock.json` | Crearlo con `agd change draft` |
+| `CR_DRAFT_STALE` | aviso · tolerado | El archivo original cambió después de hacer el borrador | `agd change rebase <CR>` y revisar de nuevo |
+
+## Change requests: qué impide aprobar
+
+`agd verify` los muestra como avisos mientras el CR sigue `proposed`; `agd change approve` y `promote` los emiten
+como errores y no escriben nada.
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `CR_SCOPE_MISSING` | aviso · tolerado en `verify`; error al aprobar | El CR no tiene `scope` | Añadir `scope: ["src/x/**", "tests/x/**"]` al *front matter* (o crearlo con `--scope`) |
+| `CR_ACCEPTANCE_MISSING` | aviso · tolerado en `verify`; error al aprobar | Un CR `feature` o `structural` no tiene criterios de aceptación | Añadir líneas `- AC-1 [FR-3]: …` (o crearlo con `--criteria`) |
+| `CR_ACCEPTANCE_MALFORMED` | aviso · tolerado en `verify`; error al aprobar y en `agd change new --criteria` | Una línea de la sección no es un criterio válido, no cita IDs o repite un `AC-N` | Corregir la línea que indica el mensaje |
+| `CR_ACCEPTANCE_UNKNOWN_ID` | error | Un criterio cita un ID que no existe o no está vigente una vez aceptado el cambio | Citar un ID vigente, o definirlo en el mismo CR |
+| `CR_OPEN_QUESTIONS` | aviso · tolerado en `verify`; error al aprobar | `open_questions` del *front matter* no está vacío | Responder las preguntas en el diseño y vaciar la lista |
+| `APPROVAL_NEEDS_ACK` | error | El digest tiene puntos de atención | Revisarlos y repetir el comando con `--ack` |
+| `BASELINE_INVALID` | error | `docs/` tiene errores de `agd verify` en el momento de aprobar | Corregir cada error que lista el mensaje |
+| `CR_EMPTY` | error | Un CR `feature` o `structural` no cambia ningún archivo ni ID; o `promote` de un CR sin borradores | Hacer el cambio de diseño; una corrección sin cambio de diseño es `--type patch` |
+| `INTRODUCED_MISSING` | error | Un ID de `introduces` no está definido en `docs/` | Definirlo o quitarlo de `introduces` |
+| `ID_REUSED` | error | Un ID de `introduces` ya estaba registrado | Usar un ID nuevo |
+| `ID_REMOVED` | error | El cambio borra un ID registrado | Restaurarlo y marcarlo `superseded` o `deprecated` |
+| `ID_CHANGED_WITHOUT_AFFECTS` | error | Cambió el título de un ID que el CR no lista en `affects` | Listarlo en `affects` |
+| `ID_REWRITTEN_WITHOUT_AFFECTS` | error | Cambió el texto de un ítem aceptado que el CR no lista en `affects` | Listarlo en `affects`, o restaurar el texto y sustituir el ítem por uno nuevo |
+| `ID_NOT_INTRODUCED` | aviso (lo imprime `approve` / `promote`; no bloquea) | Un ID nuevo que el CR no lista en `introduces` | Listarlo en `introduces` la próxima vez |
+
+## Change requests: ventana de diseño, borradores y cierre
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `CR_NOT_FOUND` | error | El CR dado como argumento no existe | `agd change list` |
+| `CR_NOT_PROPOSED` | error | `agd change reject` sobre un CR aprobado o archivado | Un CR aprobado se deshace en Git ([Recuperación](governance.md#recuperación)) |
+| `CR_NOT_APPROVED` | error | `agd plan` sobre un CR aún `proposed` | Esperar a la aprobación humana |
+| `DESIGN_WINDOW_OPEN` | error | `agd change design` con una ventana abierta para otro CR | Aprobar, rechazar o cerrar la abierta (`agd change design --close`) |
+| `DESIGN_WINDOW_OPEN_USE_DOCS` | error | `agd change draft` o `agd change adr` con una ventana abierta | Editar `docs/` directamente dentro de la ventana |
+| `DESIGN_WINDOW_NO_SNAPSHOT` | error | `approve` de una ventana abierta por un agd anterior, sin archivos registrados y con archivos normativos cambiados | Cerrar la ventana y aprobar de nuevo ([Recuperación](governance.md#recuperación)) |
+| `CR_MIXED_DRAFTS_AND_WINDOW` | error | `approve` de un CR con borradores y con archivos editados en su ventana | Quedarse con uno de los dos caminos |
+| `STALE_DRAFTS` | error | `approve`: el original cambió después de hacer el borrador | `agd change rebase <CR>` y revisar de nuevo |
+| `PROMOTE_CONFLICT` | error | `promote`: un borrador no es ruta normativa, no está en `drafts.lock.json` o su original cambió | Corregir el borrador o `agd change rebase <CR>` |
+| `PROMOTE_INVALID` | error | `promote`: el baseline resultante no pasa `agd verify`; la promoción se deshace sola | Corregir los borradores |
+| `CR_CRITERIA_UNSTATED` | error | `close` como `implemented` sin declarar todos los criterios | `--met all`, o `--met` / `--waived` por criterio |
+| `CR_CRITERIA_INVALID` | error | `close` declara un ID que no es criterio del CR, uno repetido, o usa `--met` / `--waived` en un CR sin criterios | Declarar cada criterio una vez; sin criterios, cerrar sin esas opciones |
+
+## Gate de un PR (`agd verify --diff <base>`)
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `GOVERNANCE_CHANGED` | aviso · tolerado | El PR modifica `.engineering/governance.json`; se juzga con el de la rama base | Revisión humana del cambio |
+| `HUMAN_ONLY_CHANGED` | aviso · tolerado | El PR toca rutas solo humanas (todo commit de aprobación lo hace) | Revisión de CODEOWNERS |
+| `NORMATIVE_WITHOUT_PROMOTION` | error | `docs/` cambió y el PR no contiene ninguna aprobación nueva | Hacer el cambio dentro de un CR y aprobarlo |
+| `NORMATIVE_NOT_IN_PROMOTION` | error | Un archivo de `docs/` cambió y no figura en la aprobación del PR | Llevar esa edición a un CR nuevo, o revertirla |
+| `NORMATIVE_CHANGED_AFTER_APPROVAL` | error | Un archivo aceptado ya no coincide con la huella registrada al aprobar | Revertir la edición posterior, o llevarla a un CR nuevo |
+| `NORMATIVE_DIFFERS_FROM_DRAFT` | error | Camino de borradores: el archivo no es igual al borrador aprobado | Volver a promover, o revertir la edición |
+| `PROMOTED_CR_NOT_APPROVED` | error | `baseline.json` registra una aprobación de un CR que no está aprobado en el PR | `baseline.json` se editó a mano: restaurarlo |
+| `PROMOTED` | nota | El PR contiene una aprobación nueva | — |
+| `TRIVIAL_IMPLEMENTATION` | nota | El código cambiado no supera `change_control.trivial_max_changed_lines` | — |
+| `IMPLEMENTATION_WITHOUT_CR` | error | Código gobernado por encima del umbral sin ningún CR citado | Citar el CR en un commit (`Change-Request: CR-XXXX`), en el PR o en el nombre de la rama |
+| `CR_UNKNOWN` | error | El CR citado no existe | Corregir la cita |
+| `CR_NOT_APPROVED` | error | El CR citado sigue `proposed`, o se archivó como rechazado o retirado | Aprobarlo antes de implementar, o citar otro |
+| `CR_CLOSED` | error | El CR citado ya estaba archivado en la rama base | Abrir un CR nuevo (cerrarlo en el mismo PR que lo implementa sí es válido) |
+| `CR_APPROVED_IN_SAME_CHANGE` | error | Con `require_prior_approval: true`, el CR se aprueba en el mismo PR que su código | Integrar primero el PR de diseño |
+| `IMPLEMENTATION_BEFORE_APPROVAL` | error | Hay commits de implementación anteriores al commit de aprobación | Reordenar: primero el commit de aprobación |
+| `CR_OK` | nota | El CR citado autoriza la implementación | — |
+| `CR_WITHOUT_SCOPE` | aviso · tolerado | El CR citado no tiene `scope` (aprobado antes de que fuera obligatorio): autoriza cualquier ruta | Nada; los CR nuevos lo declaran |
+| `IMPLEMENTATION_OUT_OF_SCOPE` | error | Archivos de código fuera del `scope` de los CR citados | Citar el CR que los autoriza o abrir uno nuevo |
+| `VERIFICATION_FAILED` | error | `agd verify --checks`: `ci.verification_command` terminó con salida distinta de 0 | Corregir lo que reporta ese comando (tests, linters, build) |
+
+## Política de modelos
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `NO_MODEL_POLICY` | aviso · falla en `--strict` | Falta `.engineering/models.json` | Restaurarlo desde Git o desde la plantilla del harness |
+| `MODEL_MODE` | error | `mode` no es `observe`, `correct` ni `enforce` | Corregirlo |
+| `MODEL_ROLE` | error | Un agente está asignado a un rol que no existe | Corregir `agents` o crear el rol |
+| `MODEL_REF` | error | Un modelo no tiene la forma `proveedor/modelo#variante` | Corregir la referencia |
+| `AGD_MODEL_POLICY_VIOLATION` | negación | Modo `enforce`: un agente corre en un modelo fuera de su rol | Elegir un modelo permitido, o cambiar la política (humano) |
+
+## Negaciones del guard (dentro de OpenCode)
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `AGD_HUMAN_ONLY` | negación | Un agente intenta editar una ruta solo humana | El cambio lo hace un humano |
+| `AGD_NORMATIVE` | negación | Un agente intenta editar `docs/` sin ventana de diseño abierta | Crear el CR y pedir al humano `!agd change design CR-XXXX` |
+| `AGD_NO_ACTIVE_CHANGE` | negación | Con `runtime.implementation_edits: "require-active-change"`, se edita código sin un CR aprobado e iniciado | El humano ejecuta `agd change start <CR>` |
+| `AGD_HUMAN_COMMAND` | negación | Un agente ejecuta un comando `agd` solo humano (directo, envuelto en otro comando o citado en su texto), o usa la API de shell de la sesión | El humano lo escribe con `!agd …` |
+| `AGD_SHELL_PROTECTED` | negación | Antes del comando: el texto de un comando de shell escribiría en rutas protegidas. Después: el comando cambió archivos protegidos y el guard los restauró (nota añadida al resultado) | No repetir el comando; el baseline se edita dentro de la ventana de diseño |
+| `AGD_PREFLIGHT_REQUIRED` | negación | Un agente de implementación edita sin un `agd preflight` vigente en su sesión | Ejecutar el preflight con una petición real y reintentar |
+
+`AGD_ARCHITECTURE_VIOLATION` y `AGD_MODEL_POLICY_VIOLATION` están en sus áreas, más arriba. Cuándo el guard se
+equivoca y cómo relajarlo: [governance.md](governance.md#recuperación).
+
+## CLI y entorno
+
+| Código | Nivel | Cuándo aparece | Qué hacer |
+|---|---|---|---|
+| `NO_PROJECT` | error | El comando se ejecuta fuera de un proyecto gobernado | Entrar al proyecto, usar `-C <dir>`, o `agd init` |
+| `NO_GOVERNANCE` | error | Falta `.engineering/governance.json` | Restaurarlo desde Git |
+| `INVALID_JSON` | error | Un archivo JSON (`governance.json`, `baseline.json`, `models.json`, `rules.json`…) no se puede leer | Corregirlo o restaurarlo desde Git; el mensaje da el archivo y la posición |
+| `GIT` | error | Un comando de Git que agd necesita falló (el mensaje trae la salida de Git) | Resolver el problema de Git; en CI, comprobar `fetch-depth: 0` y que la rama base exista |
+| `NOT_HARNESS` | error | `init` o `upgrade` ejecutados desde el CLI vendorizado del proyecto | Usar el lanzador `agd` del clon del harness |
+| `INIT_IN_HARNESS` | error | `agd init` dentro del clon de agd | Gobernar el proyecto en su propia carpeta (o `--in-harness`) |
+| `CHECKSUM` | error | Un binario descargado no coincide con el SHA-256 de `stack.lock.json` | No instalar; reintentar la descarga y, si persiste, revisar el lock |
+
+Los errores que no llevan código propio (por ejemplo, un uso incorrecto de un comando) muestran solo el mensaje
+`agd: …`. Un fallo inesperado termina con código de salida 2 y el mensaje `agd: unexpected error`.

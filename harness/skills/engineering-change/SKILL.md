@@ -45,8 +45,8 @@ lines for you (repeat the flag, or separate criteria with `;`). `agd verify` war
 request has malformed or missing criteria, no scope, or open questions.
 
 Questions only the user can answer go in the `open_questions` front-matter list, one item each
-(`open_questions: ["Which feed is the source of truth?"]`); ask them one at a time and remove each once
-answered. Approval is refused while the list is not empty (`CR_OPEN_QUESTIONS`). A `feature` or `structural` change request without one is
+(`open_questions: ["Which feed is the source of truth?"]`); ask them one at a time, each with a recommended
+answer when there is one, and remove each once answered. Approval is refused while the list is not empty (`CR_OPEN_QUESTIONS`). A `feature` or `structural` change request without one is
 not approved (`CR_ACCEPTANCE_MISSING`); an unknown or inactive ID fails with `CR_ACCEPTANCE_UNKNOWN_ID`,
 any other line in the section with `CR_ACCEPTANCE_MALFORMED`. After approval,
 `node .engineering/agd/agd.mjs plan CR-XXXX` prints the work order built from these lines
@@ -74,7 +74,8 @@ You cannot change `docs/` yet, and you must not work around the design. After wr
 
 ## 2b. Design window open for this CR (or you are agd-analyst / agd-architect)
 
-Edit the baseline directly, inside this change request; ask the user clarifying questions one at a time:
+Edit the baseline directly, inside this change request; ask the user clarifying questions one at a time, each
+with a recommended answer when there is one:
 
 - Requirements, journeys, stories, UX: BMAD `bmad-prd` (update mode, `docs/design/prd/prd.md`),
   `bmad-create-epics-and-stories` (`docs/design/epics.md`), `bmad-ux` (`docs/design/ux/`).

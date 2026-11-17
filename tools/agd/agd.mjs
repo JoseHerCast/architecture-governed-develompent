@@ -157,7 +157,7 @@ Change requests:
              [--scope "src/billing/**,tests/billing/**"]   Paths the CR authorizes for implementation
              [--criteria "FR-3,BR-2: one testable statement"]   Acceptance criterion; repeat the flag or
                                          separate several with ";". Written as "- AC-n [FR-3, BR-2]: text"
-                                         (required to approve a CR of any type, patch included)
+                                         (required to approve a feature or structural CR)
   change design <CR> | --close          (human only) open the design window: the agent edits docs/ for this CR
   change digest <CR>                     What approving would accept: IDs added/changed/rewritten, rule and
                                          except changes, files. Read-only; attention items need --ack
@@ -807,7 +807,7 @@ function changeCommand(root, gov, sub, rest, flags) {
     case "design": {
       if (flags.close) {
         const w = designWindow(root);
-        closeDesignWindow(root);
+        closeDesignWindow(root, { suspend: true });
         out(w ? `✓ design window closed for ${w.cr} (not approved; ${w.files.length} recorded file(s) stay as they are)` : "✓ no design window was open");
         return;
       }

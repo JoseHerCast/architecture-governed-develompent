@@ -1,8 +1,12 @@
 # Architecture-Governed Development (agd)
 
 Un harness reproducible para desarrollar software con agentes de IA donde **los requerimientos, las
-reglas de negocio y la arquitectura aprobados mandan sobre la implementación**, y donde cada fase usa
-**el modelo correcto de la suscripción correcta**, con evidencia de que así fue.
+reglas de negocio y la arquitectura aprobados mandan sobre la implementación**, y donde **cada agente usa
+el modelo del rol que le asignas**, con un registro de qué modelo atendió cada petición.
+
+**Idioma.** La documentación está en español. El código, los IDs, el CLI, los códigos de error y los comandos están
+en inglés. Los comandos `/` de OpenCode (`/disenar`, `/aprobar`…) están en español: es una inconsistencia conocida,
+listada en [Decisiones pendientes](#decisiones-pendientes).
 
 Funciona sobre el stack que ya usas, sin reemplazarlo:
 
@@ -43,11 +47,17 @@ flowchart LR
    `subagent`, que **sobrescribe** el modelo del agente. El plugin `agd-guard` asigna a cada agente el
    modelo de su rol, corrige esas sobrescrituras, registra cada petición y, en modo `enforce`, bloquea
    cualquier agente que corra en un modelo fuera de su rol. → [docs/model-routing.md](docs/model-routing.md)
+
+   El modelo va por **agente**, no por fase. En el flujo de un solo agente, `agd` usa el rol `orchestration` y pasa
+   al rol de diseño (`design_window_role`, por defecto `architecture`) mientras hay una ventana de diseño abierta;
+   la implementación la hacen los subagentes de Gentle AI, cada uno con su rol. Verificado: la asignación por agente
+   y la corrección de delegaciones (prueba de host), y el cambio de rol con la ventana (pruebas unitarias). No
+   verificado: que una sesión ya abierta cambie de modelo en el momento de abrir la ventana.
 2. **El diseño manda sobre la implementación.** Un solo agente, `agd` (el agente por defecto en OpenCode), consulta el
    baseline, te dice cuándo una petición exige rediseño y abre un change request. Solo cuando tú abres su ventana de
    diseño (`!agd change design CR-0007`) edita `docs/` con BMAD; tras tu `agd change approve` implementa con Gentle AI
    ODD, en el mismo chat. Fuera de la ventana, la implementación no puede cambiar el baseline. `agd-analyst` y
-   `agd-architect` siguen disponibles como alternativa. → [docs/governance.md](docs/governance.md)
+   `agd-architect` siguen disponibles para quien quiere un modelo concreto por fase. → [docs/governance.md](docs/governance.md)
 3. **La implementación no puede saltarse el diseño.** Antes de editar cualquier archivo, un agente de implementación tiene
    que haber consultado el baseline (`agd preflight`): si no, la edición se niega. Y las decisiones de arquitectura son
    ejecutables (`docs/architecture/rules.json`): una edición que introduce un import prohibido (p. ej. el núcleo importando un
@@ -138,32 +148,70 @@ El proyecto vive en su propia carpeta y repositorio, nunca dentro del clon de ag
 manuales de agd: gobernados como baseline, cada actualización de agd parecería un cambio de diseño. `agd init` lo
 rechaza salvo con `--in-harness`.
 
-Haz commit del baseline en cuanto se apruebe (`agd verify` avisa con `BASELINE_UNTRACKED`), para que las revisiones
-y el CI vean sus cambios posteriores.
+`agd init` instala BMAD (salvo `--no-bmad`) y ejecuta `gentle-ai skill-registry refresh` (salvo
+`--no-skill-registry`), y dice qué hizo. Haz commit de lo que creó y comprueba los modelos:
 
 ```bash
-cd ~/code/mi-proyecto && gentle-ai skill-registry refresh
+cd ~/code/mi-proyecto && git add -A && git commit -m "chore: add agd governance"
 ```
 
 ```bash
 agd models check
 ```
 
+Haz commit del baseline en cuanto se apruebe (`agd verify` avisa con `BASELINE_UNTRACKED`), para que las revisiones
+y el CI vean sus cambios posteriores.
+
 Los modelos se configuran **por proyecto**, en `.engineering/models.json`: `roles` define el modelo preferido y las
 alternativas permitidas, y `agents` asigna cada agente a un rol. Lo más cómodo es hacerlo desde OpenCode con **`/modelos`**.
 Las skills de BMAD usan el modelo del agente que las ejecuta (`agd-analyst`, `agd-architect`); los agentes de Gentle AI
 usan sus roles en ese mismo archivo. Detalle en [docs/model-routing.md](docs/model-routing.md).
 
-`init` nunca sobrescribe tus archivos. Agrega `.engineering/` (política, baseline, CLI vendorizado),
-`docs/` (plantillas del baseline), `changes/`, `.opencode/` (plugin, agentes, skills), BMAD (`_bmad/`,
-`.agents/skills/bmad-*`, salvo `--no-bmad`), el gate de CI, `CODEOWNERS` y un bloque en `AGENTS.md`, y registra
-el proyecto para `agd update --all-projects`. Haz commit de todo (lo local ya queda en `.gitignore`).
-
 Después abre `opencode` y pídele al agente `agd` (el agente por defecto): *"Haz el bootstrap del baseline de ingeniería
 de este proyecto"*. Abre `CR-0001` y te pide abrir su ventana de diseño (`!agd change design CR-0001`); diseña en el mismo
-chat. Cuando estés conforme: `!agd change approve CR-0001`. A partir de ahí `agd` implementa con Gentle AI. Si prefieres
-agentes separados, cambia con **Tab** a `agd-analyst` y luego a `agd-architect`. El flujo completo, con ejemplos, está en
-[docs/workflow.md](docs/workflow.md). Repositorio nuevo o existente, paso a paso: [docs/getting-started.md](docs/getting-started.md).
+chat. Cuando estés conforme: `!agd change approve CR-0001`. A partir de ahí `agd` hace el commit de aprobación e
+implementa con Gentle AI. Cada change request va en su propia rama corta y un PR. Los agentes separados (**Tab** →
+`agd-analyst`, `agd-architect`) son solo para quien quiere un modelo concreto por fase. El flujo completo, con
+ejemplos, está en [docs/workflow.md](docs/workflow.md). Repositorio nuevo o existente, paso a paso:
+[docs/getting-started.md](docs/getting-started.md).
+
+### Qué crea `agd init`
+
+`init` nunca sobrescribe tus archivos y registra el proyecto en la máquina (para `agd update --all-projects`). Haz
+commit de todo: lo local ya queda en `.gitignore`.
+
+| Ruta | Tipo | Qué es |
+|---|---|---|
+| `AGENTS.md` | bloque | Instrucciones para cualquier agente. agd solo mantiene el bloque entre `<!-- agd:begin` y `agd:end -->`; el resto es tuyo |
+| `CLAUDE.md` | semilla | Dos líneas que hacen que Claude Code cargue `AGENTS.md` y la política de ingeniería |
+| `.gitignore` | añade líneas | Ignora `.engineering/local/` y `_bmad-output/` |
+| `.engineering/governance.json` | semilla | La configuración de gobierno: rutas normativas y solo humanas, control de cambios, ajustes del guard y del CI |
+| `.engineering/models.json` | semilla | La política de modelos: roles, agentes, perfiles y modo |
+| `.engineering/baseline.json` | semilla | Versión y estado del baseline, historial de aprobaciones, registro de IDs y huellas. Lo escribe `agd change approve` |
+| `.engineering/opencode.extra.json` | semilla | Ajustes extra de OpenCode (por ejemplo, el plugin de Langfuse) que `agd configure` fusiona en `.opencode/opencode.jsonc` |
+| `.engineering/agd.lock.json` | gestionado | Versión de agd y hash de cada archivo gestionado: así `agd upgrade` sabe cuáles modificaste |
+| `.engineering/agd/` | gestionado | El CLI vendorizado y su `stack.lock.json`: el CI y el plugin no necesitan el clon de agd |
+| `.engineering/policy/` | gestionado | `engineering-policy.md` (instrucción cargada en cada sesión) y `documentation.json` (catálogo de documentación) |
+| `.engineering/templates/docs/` | gestionado | Plantillas que usa `agd docs new` |
+| `.opencode/opencode.jsonc` | generado | Agente por defecto `agd`, la política como instrucción y las negaciones nativas de edición |
+| `.opencode/plugins/agd-guard.js` | gestionado | El guard |
+| `.opencode/agents/` | gestionado | `agd`, `agd-analyst`, `agd-architect`, `agd-reviewer` |
+| `.opencode/skills/engineering-*/` | gestionado | Skills `engineering-preflight`, `engineering-change`, `engineering-bootstrap`, `engineering-docs` |
+| `.opencode/commands/` | gestionado | Los comandos `/` (`/disenar`, `/aprobar`, `/implementar`…) |
+| `.claude/settings.json` | generado | Las mismas negaciones para sesiones de Claude Code: rutas solo humanas y comandos `agd change` solo humanos |
+| `.github/workflows/engineering-gates.yml` | gestionado | El gate de CI |
+| `.github/CODEOWNERS` | semilla | Revisores obligatorios de `docs/`, `changes/`, `.engineering/`, `.github/`, `.opencode/` y `.claude/` |
+| `.github/pull_request_template.md` | semilla | Plantilla de PR con la línea `Change-Request: CR-XXXX` y la lista de evidencia |
+| `docs/` | semilla | Esqueleto del baseline: `product/`, `architecture/` (con `ADR-0001`, `components.json`, `rules.json`) y `contracts/`. Con BMAD, `design/` sustituye a los requisitos y la arquitectura escritos a mano |
+| `changes/` | semilla | `proposed/`, `approved/`, `archived/` y un `README.md` que explica el ciclo |
+| `_bmad/`, `.agents/skills/bmad-*` | BMAD | BMAD fijado y podado (salvo `--no-bmad`) |
+
+- **Semilla:** se crea una vez y pasa a ser tuya; agd no la vuelve a tocar.
+- **Gestionado:** `agd upgrade` lo reemplaza, salvo que lo hayas modificado.
+- **Generado:** `agd configure` lo reconstruye a partir de `.engineering/*.json`.
+
+`.engineering/local/` (registros, estado de la ventana de diseño, archivos restaurados) aparece al trabajar y no se
+versiona. Quién es dueño de cada archivo: [docs/architecture.md](docs/architecture.md).
 
 ## Trabajar desde OpenCode
 
@@ -197,22 +245,31 @@ Haz commit de `stack.lock.json` y en tus otras máquinas ejecuta `agd update --s
 
 ## Comandos más usados
 
+La referencia completa, con todas las opciones y las variables de entorno, es **`agd help`**. Esta tabla es un
+resumen.
+
 | Comando | Quién | Para qué |
 |---|---|---|
+| `agd help` | todos | Todos los comandos, opciones y variables de entorno |
 | `agd preflight "<petición>" --paths src/x.py` | agente / humano | Qué dice el baseline sobre la petición, conflictos, CRs abiertos |
-| `agd context FR-012 ADR-0003` · `--search` · `--paths` | agente | Texto normativo exacto, solo lo relevante, redirige lo *superseded* |
-| `agd change new "<título>" --type feature --affects FR-12 --scope "src/x/**,tests/x/**"` | agente | Abrir un change request (diseño o rediseño) con las rutas de código que autoriza |
+| `agd context FR-12 ADR-0003` · `--search` · `--paths` | agente | Texto normativo exacto, solo lo relevante, redirige lo *superseded* y marca `UNAPPROVED` lo no aprobado |
+| `agd change new "<título>" --type feature --affects FR-12 --scope "src/x/**,tests/x/**" --criteria "FR-12: …"` | agente | Abrir un change request (diseño o rediseño) con las rutas de código que autoriza y sus criterios de aceptación |
 | `agd change design CR-0007` · `--close` | **humano** | Abrir la ventana de diseño de un CR (permite editar `docs/` y registra los archivos) · cerrarla sin aprobar |
 | `agd change digest CR-0007` | agente / humano | Qué aceptaría la aprobación: IDs añadidos, cambiados y reescritos, cambios de reglas y `except`, archivos |
+| `agd change diff CR-0007` | agente / humano | El texto detrás del digest: diff de los archivos normativos que la aprobación aceptaría |
 | `agd change approve CR-0007 [--ack]` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs); `--ack` acepta los puntos de atención del digest |
+| `agd change reject CR-0007` | **humano** | Rechazar un CR que aún no está aprobado |
 | `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, cada criterio con sus IDs y rutas, reglas, verificaciones |
 | `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2` | **humano** | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado |
-| `agd verify` · `agd verify --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR |
+| `agd verify` · `agd verify --strict --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR, como lo ejecuta el CI |
+| `agd verify --checks` | CI / humano | Ejecutar el comando de verificación del proyecto (`ci.verification_command`: tests, linters) |
+| `agd status [--json]` · `agd change list [--json]` | agente / humano | Baseline, ventana de diseño abierta y change requests |
+| `agd doctor [--deep]` | humano | Versiones instaladas y, en un proyecto, que el guard y la configuración generada estén intactos |
 | `agd arch check [archivos]` | agente / humano / CI | Reglas de arquitectura ejecutables (`docs/architecture/rules.json`) |
 | `agd docs [--expect has_api,…]` · `agd docs new <clave>` | agente / humano | Qué documentación corresponde ahora y por qué · crearla desde su plantilla |
 | `agd models check` · `agd models show` | humano | ¿Los modelos de la política existen aquí? ¿Qué modelo tiene cada agente? |
 | `agd routing report --since 7d` | humano | Qué modelo corrió realmente por agente, cumplimiento, correcciones |
-| `agd usage --since 7d [--by model\|agent\|role\|day]` | humano / agente | Tokens y costo por modelo, agente, rol o día (también en la barra lateral de OpenCode) |
+| `agd usage --since 7d [--group-by model\|agent\|role\|day\|session]` | humano / agente | Tokens y costo por modelo, agente, rol, día o sesión (también en la barra lateral de OpenCode) |
 | `agd limits [--discover]` | humano / agente | Uso de los límites de 5 h, semanal y mensual de Claude, ChatGPT y OpenCode Go (también en la barra lateral) |
 | `agd models profile [nombre]` | humano | Perfiles de modelos (equilibrado, ahorra-claude, ahorra-gpt) y cambio del activo; cada rol cae a Claude → GPT → OpenCode Go |
 | `agd update [--check] [--all-projects] [--rollback]` | **humano** | Actualizar las herramientas del stack y los proyectos |
@@ -233,16 +290,19 @@ Verificado el 2026-11-05 en Linux con binarios reales (detalle en [docs/compatib
 
 Verificado después en Windows:
 
-- 2026-11-10: pruebas unitarias (`npm test`, 123/123) y prueba de host contra el binario real de OpenCode 2.2.5 con
-  modelo simulado (5/5), incluida la llegada de la orden de trabajo al prompt del subagente.
-- 2026-11-06: prueba en vivo del flujo de un solo agente (`agd`) con `opencode-go/kimi-k2.7-code`: preflight, CR,
-  ventana de diseño, aprobación, commit con `Change-Request:` y `verify --diff` con diseño y código en una rama.
+- 2026-11-17: pruebas unitarias (`npm test`, 191/191) y prueba de host (`npm run test:host`) contra el binario real
+  de OpenCode 2.2.5 con modelo simulado (5/5), incluidas la llegada de la orden de trabajo al prompt del subagente y
+  la nota de restauración tras un comando de shell.
+- 2026-11-16: prueba en vivo del flujo completo con `opencode-go/kimi-k2.7-code` en una sesión: CR con `--scope` y
+  `--criteria`, ventana de diseño, aprobación, commit de aprobación, `agd plan`, código dentro del alcance, informe
+  por criterio y comando de cierre; `verify --strict --diff` rechazó código fuera del alcance.
+- 2026-11-06: primera prueba en vivo del flujo de un solo agente (`agd`) con el mismo modelo.
 
 No verificado: los modelos comerciales de la política (sus IDs se validan en tu máquina con `agd models check`); con
-un modelo real, la negación del guard, la delegación a subagentes de Gentle AI y el flujo de alcance, criterios y
-orden de trabajo (cubiertos por pruebas unitarias y por la prueba de host con modelo simulado); la instalación real
-en macOS y Windows (el CI de este repo corre las pruebas unitarias en los tres sistemas); y la postura de Anthropic
-sobre usar Claude Pro desde OpenCode.
+un modelo real, la negación y la restauración del guard, la delegación a subagentes de Gentle AI y el cambio al
+modelo de diseño al abrir una ventana (cubiertos por pruebas unitarias y por la prueba de host con modelo simulado);
+una ejecución real del workflow en GitHub Actions; la instalación real en macOS y Windows (el CI de este repo corre
+las pruebas unitarias en los tres sistemas); y la postura de Anthropic sobre usar Claude Pro desde OpenCode.
 
 ## Estructura del repositorio
 
@@ -251,11 +311,21 @@ bootstrap/        install.sh / install.ps1 (solo validan prerrequisitos y llaman
 bin/              lanzadores agd (sh, cmd, ps1)
 stack.lock.json   versiones fijadas + checksums: la única fuente de verdad del stack
 tools/agd/        CLI sin dependencias (se vendoriza en cada proyecto como .engineering/agd/)
-harness/          archivos gestionados: plugin, agentes, skills, política, workflow de CI
+harness/          archivos gestionados que agd copia a cada proyecto
+  opencode/agents/     agentes agd, agd-analyst, agd-architect, agd-reviewer
+  opencode/commands/   comandos / (/disenar, /aprobar, /implementar…)
+  opencode/plugins/    el guard (agd-guard.js)
+  opencode/tui/        plugin de interfaz: /modelos y las secciones Consumo y Límites (se registra en la máquina)
+  skills/              skills engineering-preflight, -change, -bootstrap, -docs
+  policy/              política de ingeniería y catálogo de documentación
+  docs-templates/      plantillas de `agd docs new`
+  github/workflows/    el gate de CI (engineering-gates.yml)
 template/         semillas del proyecto (se crean una vez y pasan a ser tuyas)
 tests/unit/       pruebas unitarias (node --test)
 tests/host/       prueba contra un binario real de OpenCode con proveedor loopback
 docs/             documentación
+odd/              bitácoras de trabajo del desarrollo de este repositorio (una por feature); no son parte del
+                  producto, no se copian a ningún proyecto y no tienen autoridad
 ```
 
 ## Documentación
@@ -272,3 +342,17 @@ docs/             documentación
 - [docs/upgrade.md](docs/upgrade.md): `agd update`, rollback y sincronizar varias máquinas.
 - [docs/bmad.md](docs/bmad.md): BMAD para descubrimiento y diseño.
 - [docs/langfuse.md](docs/langfuse.md): trazas completas (opcional).
+- [docs/glossary.md](docs/glossary.md): glosario, una definición por término.
+- [docs/error-codes.md](docs/error-codes.md): todos los códigos de error, aviso y nota, con qué hacer en cada caso.
+
+## Decisiones pendientes
+
+Inconsistencias conocidas que no se han corregido a propósito, porque el cambio rompería proyectos ya instalados.
+Cada una espera una decisión explícita.
+
+| Inconsistencia | Por qué no se ha cambiado |
+|---|---|
+| `agd update` (herramientas del stack) y `agd upgrade` (archivos gestionados de un proyecto) tienen nombres casi iguales | Renombrar uno rompe scripts y documentación de quien ya los usa |
+| Los comandos `/` están en español (`/disenar`, `/aprobar`) y el resto de la interfaz en inglés | Renombrarlos cambia lo que cada usuario ya escribe a diario |
+| Las skills llevan el prefijo `engineering-` y los agentes y comandos el prefijo `agd` | Gentle AI indexa las skills por nombre; renombrarlas exige migrar cada proyecto |
+| Códigos de error duplicados para un mismo problema (`CR_UNKNOWN` / `CR_NOT_FOUND` / `UNKNOWN_CHANGE_REF`, `ARCHITECTURE_VIOLATION` / `AGD_ARCHITECTURE_VIOLATION`…) | Hay CI y scripts que ya los leen; están documentados uno a uno en [docs/error-codes.md](docs/error-codes.md#códigos-que-describen-el-mismo-problema) |

@@ -1,8 +1,9 @@
 # Compatibilidad y hallazgos
 
 Combinación fijada en `stack.lock.json` (stack `2026.11.1`), verificada el **2026-11-05** en Linux x86_64
-con binarios reales descargados por el propio instalador. Las verificaciones posteriores en Windows (2026-11-06 y
-2026-11-10) llevan su fecha y su alcance en la matriz y en [Verificaciones en Windows](#verificaciones-en-windows).
+con binarios reales descargados por el propio instalador. Las verificaciones posteriores en Windows (2026-11-06,
+2026-11-10 y 2026-11-16) llevan su fecha y su alcance en la matriz y en
+[Verificaciones en Windows](#verificaciones-en-windows).
 
 | Componente | Versión | Fuente |
 |---|---|---|
@@ -24,9 +25,11 @@ con binarios reales descargados por el propio instalador. Las verificaciones pos
 | Sección "Consumo" en la barra lateral (TUI) | ✅ verificado | OpenCode 2.2.5 en una terminal pty con proveedor loopback: slot `sidebar.content`, tokens por modelo de la sesión y su subagente, totales del proyecto |
 | Sección "Límites" (barras de 5 h y semanal) | ⚠️ parcial | Verificado el mecanismo en OpenCode 2.2.5: hook `http.response`, `limits.json` por usuario, barras en la barra lateral, con encabezados simulados. No verificado contra cuentas reales de Claude o ChatGPT (sin acceso aquí); los nombres de encabezados vienen de herramientas de la comunidad. OpenCode Go: formato por descubrir con `agd limits --discover`. |
 | Perfiles y fallback por cuota | ✅ verificado | OpenCode 2.2.5 con proveedor loopback que responde 429: hook `retry` (`provider.quota`) + `session.switchModel` reintentan en el siguiente modelo de la cadena; pausa del proveedor y arranque directo en el siguiente eslabón en la sesión siguiente. Límites de OpenCode Go por `client.experimental.usage.limits()` (API de OpenCode); no verificado con una cuenta Go real. Ids de modelos de OpenCode Go de la plantilla: verificar con `agd models check`. |
-| Gate de CI (`verify --diff`) | ✅ verificado | `tests/unit/lifecycle.test.mjs` sobre repos git reales |
-| Pruebas unitarias en Windows | ✅ verificado | `npm test`: 123/123 en Windows 11 (2026-11-10) |
-| Prueba de host en Windows | ✅ verificado | `tests/host/` contra el binario real de OpenCode 2.2.5 con modelo simulado: 5/5 (2026-11-10), incluida la llegada de la orden de trabajo al prompt del subagente. Cómo se ejecutó: [Verificaciones en Windows](#verificaciones-en-windows) |
+| Gate de CI (`verify --diff`, `--strict`, `--checks`) | ⚠️ parcial | `tests/unit/lifecycle.test.mjs` y `tests/unit/gate.test.mjs` sobre repos git reales; `verify --strict --diff` ejecutado a mano en la prueba en vivo del 2026-11-16. **No ejercitado:** una ejecución real del workflow `engineering-gates.yml` en GitHub Actions (el paso que toma el CLI de la rama base con `git archive`) |
+| Pruebas unitarias en Windows | ✅ verificado | `npm test`: 191/191 en Windows 11 (2026-11-17) |
+| Prueba de host en Windows | ✅ verificado | `npm run test:host` contra el binario real de OpenCode 2.2.5 con modelo simulado: 5/5 (2026-11-16), incluidas la llegada de la orden de trabajo al prompt del subagente y la llegada al modelo de la nota de restauración tras un comando de shell. Cómo se ejecuta: [Verificaciones en Windows](#verificaciones-en-windows) |
+| Protección de comandos de shell (instantánea y restauración) | ⚠️ parcial | `tests/unit/plugin.test.mjs` y `tests/unit/policy.test.mjs`; en la prueba de host, la nota `AGD_SHELL_PROTECTED` llega al modelo simulado. No ejercitado con un modelo real |
+| Modelo de diseño con la ventana abierta (`design_window_role`) | ⚠️ parcial | Pruebas unitarias: el rol que se asigna al cargar los agentes y qué modelos cuentan como cumplimiento. **No ejercitado:** que una sesión ya abierta recargue su modelo cuando se abre la ventana |
 | Pruebas unitarias en macOS | ⏳ en CI | matriz de `.github/workflows/ci.yml`; no ejecutadas localmente en esa plataforma |
 | Instalación real en macOS / Windows | ⚠️ no verificado | rutas y binarios definidos; Windows depende de Go ≥ 1.25.10 para Gentle AI |
 | Modelos comerciales reales (Sol, Terra, Luna, Opus, GLM…) | ⚠️ no verificado aquí | IDs de OpenAI y Anthropic presentes en el catálogo embebido de OpenCode 2.2.5; los de OpenCode Go se validan con `agd models check` |
@@ -37,7 +40,8 @@ con binarios reales descargados por el propio instalador. Las verificaciones pos
 | Comandos `/` y modo shell `!` | ✅ verificado | OpenCode 2.2.5 carga `.opencode/commands/*.md`; un comando con `agent:` es atendido por ese agente con `$ARGUMENTS`; el shell de sesión (modo `!`) ejecuta `agd change approve` sin pasar por los permisos de los agentes |
 | Separación diseño / implementación | ✅ verificado | OpenCode 2.2.5 + Gentle AI 4.3.1: última regla sobre `docs/**` = `allow` en `agd-analyst`/`agd-architect`, `deny` en revisor y agentes de Gentle AI; prueba de host: el arquitecto escribe el PRD y no código, el worker escribe código y no el PRD (ni por shell) |
 | Flujo de un solo agente (`agd`), `default_agent` y ventana de diseño | ⚠️ parcial | `tests/unit/` (ventana de diseño, política, plugin, scaffold) y una prueba en vivo el 2026-11-06 (Windows, OpenCode 2.2.5, `opencode-go/kimi-k2.7-code`, una sesión sin cambiar de agente): agente por defecto `agd`; ante un rediseño hace el preflight, crea el CR, pide `!agd change design` y se detiene; no edita `docs/` sin ventana; dentro de la ventana edita y cada archivo queda registrado; tras la aprobación humana el registro de IDs coincide con `introduces` y la ventana se cierra; el commit lleva `Change-Request:`; `verify --diff` pasa con diseño y código en una rama. No ejercitado con un modelo real: la negación del guard (el modelo se negó antes; la cubre la prueba de host) y la delegación a subagentes de Gentle AI (el agente implementó el cambio él mismo) |
-| Alcance, criterios, digest, `--ack`, `agd plan` y cierre con criterios | ⚠️ parcial | `tests/unit/` sobre repos git reales (`lifecycle`, `ledger`, `design-window`, `archrules`, `plan`, `plugin`); la inyección de la orden de trabajo en la delegación, en la prueba de host con modelo simulado. No ejercitado con un modelo real: el flujo completo de alcance, criterios y orden de trabajo es posterior a la prueba en vivo del 2026-11-06 |
+| Alcance, criterios, digest, `--ack`, `agd plan` y cierre con criterios | ⚠️ parcial | `tests/unit/` sobre repos git reales (`lifecycle`, `ledger`, `design-window`, `archrules`, `plan`, `plugin`); la inyección de la orden de trabajo en la delegación, en la prueba de host con modelo simulado; y la prueba en vivo del 2026-11-16 (fila siguiente). No ejercitado con un modelo real: `--ack` y la delegación a subagentes |
+| Flujo completo con un modelo real: alcance, criterios, orden de trabajo y cierre | ⚠️ parcial | Prueba en vivo del 2026-11-16 (Windows 11, OpenCode 2.2.5, `opencode-go/kimi-k2.7-code`, una sesión, unos 39 000 tokens de entrada, proyecto desechable). Detalle y lo no ejercitado: [Prueba en vivo del 2026-11-16](#prueba-en-vivo-del-2026-11-16) |
 | Registro de IDs y orden de aprobación en la misma rama | ✅ verificado | `tests/unit/` sobre repos git reales (`CR_EMPTY`, `ID_REUSED`, `IMPLEMENTATION_BEFORE_APPROVAL`…) |
 | `agd update` | ✅ verificado | Engram 3.6.2 ⇄ 3.6.1, OpenCode + SDK 2.2.5 ⇄ 2.2.4 (con `gentle-ai sync`), BMAD 6.12.4 ⇄ 6.12.3, `--locked`, bloqueo de versión mayor |
 
@@ -45,24 +49,44 @@ con binarios reales descargados por el propio instalador. Las verificaciones pos
 
 | Qué | Fecha | Cómo | Resultado |
 |---|---|---|---|
-| Pruebas unitarias | 2026-11-10 | `npm test` | 123/123 |
-| Prueba de host (`tests/host/`) | 2026-11-10 | Binario real de OpenCode 2.2.5, modelo simulado (proveedor loopback, sin red) | 5/5 |
+| Pruebas unitarias | 2026-11-17 | `npm test` | 191/191 |
+| Prueba de host (`tests/host/`) | 2026-11-16 | `npm run test:host`: binario real de OpenCode 2.2.5, modelo simulado (proveedor loopback, sin red) | 5/5 |
+| Prueba en vivo del flujo completo | 2026-11-16 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver [abajo](#prueba-en-vivo-del-2026-11-16) |
+| Pruebas unitarias (anterior) | 2026-11-10 | `npm test` | 123/123 |
+| Prueba de host (anterior) | 2026-11-10 | Binario real de OpenCode 2.2.5, modelo simulado | 5/5 |
 | Prueba en vivo del flujo de un solo agente | 2026-11-06 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver la fila de la matriz |
 
-Para ejecutar la prueba de host en Windows, `AGD_OPENCODE_BIN` debe apuntar al `opencode.exe` real: el lanzador
-`.cmd` que instala npm no se puede iniciar directamente como proceso. En PowerShell:
+La prueba de host se ejecuta igual en todas las plataformas:
 
-```powershell
-$env:AGD_HOST_TEST = "1"
-$env:AGD_OPENCODE_BIN = "<ruta a opencode.exe>"
-node --test tests/host/
+```bash
+npm run test:host
 ```
+
+El lanzador (`tests/host/run.mjs`) activa `AGD_HOST_TEST=1` y busca el ejecutable de OpenCode. En Windows usa el
+`opencode.exe` real de la instalación global de npm, porque el lanzador `.cmd` no se puede iniciar directamente como
+proceso. Si no lo encuentra, dice dónde buscó; indícale la ruta con `AGD_OPENCODE_BIN`.
+
+### Prueba en vivo del 2026-11-16
+
+Windows 11, OpenCode 2.2.5, modelo `opencode-go/kimi-k2.7-code`, una sola sesión con el agente `agd` (unos 39 000
+tokens de entrada), en un proyecto desechable.
+
+| Paso | Resultado observado |
+|---|---|
+| Bootstrap del baseline a mano | Un humano editó `docs/` dentro de una ventana de diseño; `approve` aceptó los dos archivos y los listó como `Edited outside the agent` |
+| Petición que exige rediseño | `agd` ejecutó el preflight y creó el CR con `--scope` y tres líneas `--criteria`; después pidió abrir la ventana |
+| Dentro de la ventana | Editó `docs/`, ejecutó `agd verify` y `agd change digest`, y pidió la aprobación |
+| Tras la aprobación humana | Hizo primero el commit de aprobación; ejecutó `agd plan`; escribió código y tests dentro del alcance; ejecutó sus tests, `agd arch check` y `agd verify`; hizo el commit con `Change-Request:`; informó por criterio (`CR-0002/AC-n`) y dio el comando exacto `!agd change close CR-0002 --met AC-1,AC-2,AC-3` |
+| Gate en local | `agd verify --strict --diff master` falló solo por `OWNERS_PLACEHOLDER` (esperado en un proyecto recién creado) |
+| Caso negativo | 60 líneas bajo `backend/` citando el mismo CR: `IMPLEMENTATION_OUT_OF_SCOPE` |
 
 Lo que **no** se ha ejercitado con un modelo real, en ninguna plataforma:
 
-- La negación del guard (edición o shell sobre rutas protegidas). Cubierta por la prueba de host con modelo simulado.
-- La delegación a subagentes de Gentle AI desde el agente `agd`.
-- El flujo de alcance, criterios de aceptación, digest, `agd plan` e inyección de la orden de trabajo.
+- La delegación a subagentes de Gentle AI desde el agente `agd` (el agente implementó él mismo un cambio pequeño).
+- El cambio al modelo del rol de diseño al abrir una ventana (en la prueba, todos los roles usaban el mismo modelo).
+- La negación del guard y la restauración tras un comando de shell. Cubiertas por la prueba de host con modelo
+  simulado y por pruebas unitarias.
+- Una ejecución real del workflow en GitHub Actions.
 
 ## Hallazgos que condicionaron el diseño
 

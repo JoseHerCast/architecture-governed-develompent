@@ -367,7 +367,6 @@ const humanCommand = (positionals) =>
 
 /** Decide whether an agent may run a shell command. */
 export function evaluateShell(gov, command, _ctx = {}) {
-  if (gov.runtime?.shell_guard === false) return PASS;
   if (SESSION_SHELL_API.test(command)) {
     return DENY("AGD_HUMAN_COMMAND", "AGD: agents may not drive OpenCode's session shell API; that channel is for the human (`!` shell mode).");
   }
@@ -384,6 +383,8 @@ export function evaluateShell(gov, command, _ctx = {}) {
     const { kind, positionals } = classifyAgd(args, { design });
     if (kind === "human") return humanCommand(positionals);
   }
+  // runtime.shell_guard: false switches off the path protection below, never the human-only commands above.
+  if (gov.runtime?.shell_guard === false) return PASS;
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
   const scanned = command.split(PATHS.vendoredCli).join(" agd ");
   // Directory prefixes without the trailing slash also catch `cd docs/architecture && …`.

@@ -48,14 +48,50 @@ agrupados en **Diseño · BMAD** (los agentes `agd-*`, con los que corren las sk
 - cambiar los modelos auxiliares (títulos y resúmenes) y el modo (`observe` / `correct` / `enforce`);
 - ver qué modelo usa realmente cada agente en este momento.
 
-Cada cambio muestra un resumen y pide confirmación. Se escribe en `.engineering/models.json` y OpenCode recarga los agentes
-al momento: no hace falta reiniciar. Es una acción tuya desde la interfaz; los agentes siguen sin poder modificar la
-política. El plugin lo registra `agd install` en la configuración de interfaz de OpenCode (`cli.json`), y `agd doctor`
-comprueba que esté registrado.
+Cada cambio muestra un resumen y pide confirmación. Se escribe en `.engineering/models.json` y el menú pide a OpenCode
+que recargue los agentes ([cuándo hace falta reiniciar](#cuándo-hace-falta-reiniciar-opencode)). Es una acción tuya
+desde la interfaz; los agentes siguen sin poder modificar la política. El plugin lo registra `agd install` en la
+configuración de interfaz de OpenCode (`cli.json`), y `agd doctor` comprueba que esté registrado.
 
-**BMAD no tiene un modelo por skill:** sus skills corren con el modelo del agente que las invoca (`agd-analyst` para
-producto y requisitos, `agd-architect` para arquitectura). Para cambiar el modelo con el que trabaja BMAD, cambia el rol de
-esos agentes.
+**BMAD no tiene un modelo por skill:** sus skills corren con el modelo del agente que las invoca: `agd` dentro de la
+ventana de diseño (con su rol de diseño, ver abajo), o `agd-analyst` y `agd-architect` si usas los agentes separados.
+Para cambiar el modelo con el que trabaja BMAD, cambia el rol de esos agentes.
+
+### Cuándo hace falta reiniciar OpenCode
+
+El guard asigna el modelo de cada agente cuando OpenCode carga los agentes. La regla es una sola:
+
+| Cómo cambiaste la política | Qué hacer |
+|---|---|
+| Con `/modelos` | Nada: el menú recarga los agentes y lo confirma ("Aplicada: OpenCode recargó los agentes"). Si no pudo, el mismo aviso te pide reiniciar |
+| Editando `models.json` a mano, o con `agd models profile <nombre>` | Reiniciar OpenCode (o entrar en `/modelos` → Perfil y guardar) |
+
+Sin reiniciar, la corrección de delegaciones, el registro y el bloqueo de `enforce` ya leen la política nueva; lo
+que sigue con el modelo anterior es el agente principal de las sesiones abiertas.
+
+### Modelo de diseño mientras hay una ventana abierta
+
+En el flujo de un solo agente, `agd` diseña e implementa en el mismo chat. Para que diseñe con el modelo de diseño,
+`models.json` tiene un mapa opcional en su raíz:
+
+```json
+"design_window_role": { "agd": "architecture" }
+```
+
+| Momento | Rol de `agd` |
+|---|---|
+| Sin ventana de diseño | El de `agents`: `orchestration` |
+| Con una ventana abierta (`agd change design <CR>`) | El de `design_window_role`: `architecture` |
+
+- Vale para cualquier agente de `agents`; el rol debe existir en `roles`. Sin la clave, el agente usa siempre su rol.
+- Mientras la ventana está abierta, se aceptan como cumplimiento tanto los modelos del rol de diseño como los del
+  rol habitual: una sesión que empezó antes de abrir la ventana no se bloquea.
+- Al abrirse o cerrarse la ventana, el guard pide a OpenCode que recargue los agentes en la siguiente petición al
+  modelo. **No está verificado que una sesión ya abierta cambie de modelo en ese momento.** Para estar seguro de
+  diseñar con el modelo de diseño: abre la ventana y empieza una sesión nueva, o compruébalo con `agd models show`,
+  que indica `(design window CR-0007 open; usually orchestration)`.
+- En modo `observe` no se asigna nada.
+- Un `models.json` creado antes de esta opción no la tiene: añádela a mano ([upgrade.md](upgrade.md)).
 
 ## La política: `.engineering/models.json`
 
@@ -80,7 +116,8 @@ Es un archivo humano-exclusivo (los agentes no pueden editarlo). Estructura:
   modelo del agente principal; una sesión del arquitecto gastaría cuota de Opus para ponerse título.
   `compaction` se deja en el modelo de la sesión a propósito: un mal resumen degrada el resto de la sesión.
 
-La política por defecto mapea los 14 agentes de Gentle AI 4.3.1 y los 3 de agd. Ver
+La política por defecto mapea 18 agentes: los 14 de Gentle AI 4.3.1 y los 4 de agd (`agd`, `agd-analyst`,
+`agd-architect`, `agd-reviewer`). Ver
 [subscriptions.md](subscriptions.md) para la lógica de qué suscripción cubre cada rol.
 
 ## Visibilidad
@@ -95,7 +132,8 @@ Compara cada modelo de la política con `opencode models` (lo que tu OpenCode pu
 agd models show
 ```
 
-Muestra el modelo que OpenCode resuelve para cada agente ahora mismo (`opencode debug agents`).
+Muestra el modelo que OpenCode resuelve para cada agente ahora mismo (`opencode debug agents`); `--all` incluye los
+agentes fuera de la política. `models check` y `models show` son de solo lectura: no escriben en `routing.jsonl`.
 
 ```bash
 agd routing report --since 24h
@@ -138,8 +176,8 @@ Proyecto 7 días            3.5k · $0.50
 
 ```bash
 agd usage --since 7d                 # por modelo
-agd usage --since 30d --by role      # por rol: diseño (BMAD) vs. implementación (Gentle AI)
-agd usage --by agent | day | session
+agd usage --since 30d --group-by role   # por rol: diseño (BMAD) vs. implementación (Gentle AI)
+agd usage --group-by agent              # también: day, session (--by es un alias de --group-by en este comando)
 agd usage --json                     # para hojas de cálculo o dashboards
 ```
 
@@ -239,7 +277,7 @@ claude-agent/claude-opus-5-5#high → openai/gpt-6.1-sol#high → opencode-go/ki
 
 ```bash
 agd models profile                 # perfiles, cuál está activo y con qué familia empieza cada rol
-agd models profile ahorra-claude   # cambiar (solo humanos; reinicia OpenCode para aplicarlo a los agentes)
+agd models profile ahorra-claude   # cambiar (solo humanos; después, reinicia OpenCode)
 ```
 
 **Un `models.json` sin perfiles** sigue funcionando como antes. Para añadirlos sin perder tus modelos:
@@ -261,5 +299,6 @@ delegaciones, registra y, en `enforce`, bloquea lo que no cumpla. Recomendación
 
 ## Cambiar la estrategia
 
-Edita `models.json` (humano), reinicia OpenCode y revisa con `agd models show`. Mide con
+Usa `/modelos`, o edita `models.json` (humano) y reinicia OpenCode
+([la regla](#cuándo-hace-falta-reiniciar-opencode)). Revisa con `agd models show`. Mide con
 `agd routing report` y con el tiempo hasta cambio aceptado, no con tokens por segundo.

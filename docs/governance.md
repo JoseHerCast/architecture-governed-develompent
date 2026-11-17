@@ -4,12 +4,13 @@
 
 | Trabajo | Quién | ¿Puede cambiar el baseline (`docs/`)? |
 |---|---|---|
-| **Diseño / rediseño** | El agente `agd` mientras un humano mantiene abierta la ventana de diseño de un CR; `agd-analyst`, `agd-architect` (opcionales) y las skills de BMAD que ejecutan (también Claude Code, si lo usas para arquitectura) | **Sí**, dentro de un change request que aprueba un humano |
+| **Diseño / rediseño** | El agente `agd` mientras un humano mantiene abierta la ventana de diseño de un CR; el propio humano, editando `docs/` dentro de esa ventana; `agd-analyst`, `agd-architect` (opcionales) y las skills de BMAD que ejecutan (también Claude Code, si lo usas para arquitectura) | **Sí**, dentro de un change request que aprueba un humano |
 | **Implementación** | El agente `agd` fuera de la ventana, Gentle AI ODD (`gentle-orchestrator`, `gentle-ai-*`, revisores, jueces) y cualquier otro agente | **No.** Lo respeta; si el trabajo exige otro diseño, abre un CR y se detiene |
 
 La decisión explícita de diseñar o rediseñar la toma un humano: abre la ventana de diseño del CR con
-`agd change design CR-XXXX` (en OpenCode, `!agd change design CR-XXXX`). Elegir un agente de diseño (Tab en OpenCode)
-sigue siendo una alternativa válida. La implementación nunca ajusta el diseño por su cuenta, ni "un poquito", ni porque
+`agd change design CR-XXXX` (en OpenCode, `!agd change design CR-XXXX`). Los agentes de diseño separados (Tab en
+OpenCode) son una alternativa solo para quien quiere un modelo concreto por fase; nunca una forma de evitar la
+ventana. Términos: [glossary.md](glossary.md). La implementación nunca ajusta el diseño por su cuenta, ni "un poquito", ni porque
 así sea más fácil.
 
 ## Jerarquía de autoridad
@@ -36,8 +37,12 @@ agd indexa todo Markdown bajo `docs/` (salvo notas de trabajo). Reconoce los IDs
 - Superseded-by: BR-9                                  ← cuando cambia de significado
 ```
 
-- Los IDs (`FR`, `NFR`, `BR`, `CT`, `ADR`) son estables: nunca se renumeran ni se reutilizan. Para cambiar el significado
-  de un ítem se marca `superseded` y se crea uno nuevo; `agd context` redirige al sucesor.
+- Los IDs (`FR`, `NFR`, `BR`, `CT`, `UJ`, `AD`, `ADR`) son estables: nunca se renumeran ni se reutilizan. Para cambiar
+  el significado de un ítem se marca `superseded` y se crea uno nuevo; `agd context` redirige al sucesor.
+- `UJ-N` (*user journeys* del PRD) y `AD-N` (decisiones del spine de arquitectura de BMAD) se indexan igual que los
+  demás, en un título (`## UJ-1: …`) o en una viñeta en negrita (`- **AD-2**: …`). Son tipos opcionales: si el proyecto
+  no define ninguno (los lleva en una tabla o un diagrama), una referencia a `UJ-3` no es un error; en cuanto define
+  uno, las referencias a los que no existen fallan con `UNKNOWN_REF`.
 - `agd verify` falla si un ítem vigente referencia algo inexistente u obsoleto, si hay IDs duplicados o un *superseded* sin sucesor.
 - `components.json` mapea rutas de código → IDs: `agd context --paths src/x.py` entrega solo lo que gobierna ese archivo.
 
@@ -46,20 +51,23 @@ agd indexa todo Markdown bajo `docs/` (salvo notas de trabajo). Reconoce los IDs
 ```
 (agd o la implementación detecta que necesita otro diseño) ─┐
                                                             ▼
-agd change new "…" --type feature|structural --scope "src/x/**,tests/x/**"
+agd change new "…" --type feature|structural --scope "src/x/**,tests/x/**" --criteria "FR-3: …"
                                                → changes/proposed/CR-0007-*/change.md (análisis de impacto,
                                                  alcance y criterios de aceptación)
 agd change design CR-0007          (humano)    → abre la ventana de diseño
 agd + BMAD en el mismo chat                    → edita docs/; cada archivo queda registrado para CR-0007
   (alternativa: agd-analyst / agd-architect)
 agd verify                                     → baseline consistente
-agd change digest CR-0007                      → qué aceptaría la aprobación (solo lectura)
+agd change digest CR-0007 · agd change diff CR-0007 → qué aceptaría la aprobación y su texto (solo lectura)
 agd change approve CR-0007 [--ack] (humano)    → valida, sube versión, registra archivos, huellas e IDs; cierra la ventana
-commit de aprobación (docs + CR + baseline.json)
+commit de aprobación (docs + CR + baseline.json) → lo hace el agente agd como primer paso de la implementación
 agd plan CR-0007                               → orden de trabajo: alcance, criterios, IDs, reglas, verificaciones
 commits de implementación con "Change-Request: CR-0007" → agd con Gentle AI ODD (misma rama o PR posterior)
 agd change close CR-0007 --met all (humano)    → archivado, con cada criterio declarado cumplido o dispensado
 ```
+
+Todo esto ocurre en una rama corta por CR, en ese orden, y termina en un PR: el relato completo está en
+[workflow.md](workflow.md#la-rama-de-un-change-request).
 
 Versión del baseline al aprobar: `patch` → x.y.**z**, `feature` → x.**y**.0, `structural` → **x**.0.0 (el bootstrap queda en 1.0.0).
 Un CR `--type patch` que no cambia el baseline se aprueba sin subir la versión
@@ -109,12 +117,25 @@ Lo exige todo CR, incluido `--type patch`. El gate de CI lo usa para comprobar e
 ```
 
 - `AC-N` es un ID estable y único dentro del CR; fuera del CR se cita como `CR-0007/AC-1`.
-- Entre corchetes van los IDs del baseline que gobiernan el criterio (`FR`, `BR`, `NFR`, `CT`, `ADR`), al menos uno.
-  Deben estar vigentes una vez aceptado el cambio; pueden ser IDs que el propio CR introduce.
+- Entre corchetes van los IDs del baseline que gobiernan el criterio (`FR`, `BR`, `NFR`, `CT`, `UJ`, `AD`, `ADR`), al
+  menos uno. Deben estar vigentes una vez aceptado el cambio; pueden ser IDs que el propio CR introduce.
 - Los comentarios HTML se ignoran. Cualquier otra línea no vacía de la sección es un error.
 - Los CR `feature` y `structural` necesitan al menos un criterio. En un `patch` son opcionales, pero si existen deben
   estar bien formados.
-- `agd change new` no tiene opción para los criterios: se escriben en `change.md`.
+- Se pueden escribir al crear el CR, con `--criteria` (se repite la opción, o se separan con `;`). La forma corta
+  `"FR-3,BR-2: texto"` se numera sola:
+
+  ```text
+  agd change new "Enrich alerts" --type feature --introduces FR-7 --scope "src/enrichment/**,tests/enrichment/**" \
+    --criteria "FR-7: An alert is enriched before triage." --criteria "FR-7,BR-1: An alert that cannot be enriched is still validated."
+  ```
+
+**Preguntas abiertas (`open_questions`).** Lo que solo el humano puede responder va en esa lista del *front matter*,
+una pregunta por elemento. Mientras tenga alguna, el CR no se aprueba:
+
+```yaml
+open_questions: ["Which feed is the source of truth?"]
+```
 
 | Código | Cuándo (al aprobar o promover) | Qué hacer |
 |---|---|---|
@@ -122,9 +143,13 @@ Lo exige todo CR, incluido `--type patch`. El gate de CI lo usa para comprobar e
 | `CR_ACCEPTANCE_MISSING` | Un CR `feature` o `structural` no tiene ningún criterio | Añadir una línea por criterio con el formato anterior |
 | `CR_ACCEPTANCE_MALFORMED` | Una línea de la sección no es un criterio válido, no cita IDs o repite un `AC-N` | Corregir la línea que indica el mensaje |
 | `CR_ACCEPTANCE_UNKNOWN_ID` | Un criterio cita un ID que no existe en el baseline o no está vigente | Citar un ID vigente, o definirlo en el mismo CR |
+| `CR_OPEN_QUESTIONS` | `open_questions` no está vacío | Responder cada pregunta en el diseño y vaciar la lista |
 
-Los dos requisitos se pueden desactivar en `.engineering/governance.json` con `change_control.require_scope: false` y
-`change_control.require_acceptance: false`.
+Mientras el CR sigue `proposed`, `agd verify` muestra estos problemas como avisos (salvo `CR_ACCEPTANCE_UNKNOWN_ID`,
+que solo se comprueba al aprobar), para verlos antes de pedir la aprobación.
+
+Los requisitos de alcance y de criterios se pueden desactivar en `.engineering/governance.json` con
+`change_control.require_scope: false` y `change_control.require_acceptance: false`.
 
 ## Ventana de diseño
 
@@ -134,26 +159,37 @@ cualquier agente, igual que `approve`.
 | Comando | Efecto |
 |---|---|
 | `agd change design CR-0007` | Abre la ventana para un CR en estado `proposed`. Solo puede haber una abierta (`DESIGN_WINDOW_OPEN`). |
-| `agd change design --close` | La cierra sin aprobar; los archivos ya editados quedan como están. |
+| `agd change design --close` | La cierra sin aprobar; los archivos ya editados quedan como están ([qué hacer con ellos](#recuperación)). |
 | `agd change digest CR-0007` | Muestra qué aceptaría la aprobación. Solo lectura; también lo ejecutan los agentes. |
-| `agd change approve CR-0007 [--ack]` | Acepta **solo** los archivos registrados en la ventana de ese CR y la cierra. |
-| `agd change reject CR-0007` | Rechaza el CR y cierra su ventana. |
+| `agd change diff CR-0007` | Muestra el texto detrás del digest: el diff de esos archivos contra el punto donde la rama salió de la rama por defecto (`main` o `master`; agd la encuentra). Solo lectura. |
+| `agd change approve CR-0007 [--ack]` | Acepta todo archivo del baseline que cambió desde que se abrió la ventana de ese CR, y la cierra. |
+| `agd change reject CR-0007` | Rechaza un CR `proposed` y cierra su ventana. Sobre un CR ya aprobado falla con `CR_NOT_PROPOSED`. |
 | `agd status` | Muestra la ventana abierta y los archivos registrados. |
 
-- El estado vive en `.engineering/local/design-window.json` (ruta solo humana).
+- El estado vive en `.engineering/local/design-window.json` (ruta solo humana): el CR, quién la abrió, una huella de
+  cada archivo normativo en el momento de abrirla (`snapshot`) y los archivos que el guard vio editar (`files`).
 - Mientras está abierta, el guard permite editar las rutas normativas a los agentes que tienen el *allow* nativo de
-  `docs/**`: `agd` y los agentes de diseño. Cada archivo editado se registra para ese CR.
+  `docs/**`: `agd` y los agentes de diseño. Cada archivo editado se registra para ese CR, también los que cambia un
+  comando de shell.
+- **Las ediciones humanas cuentan.** Lo que tú edites en `docs/` con tu editor mientras la ventana está abierta entra
+  en la aprobación igual que lo del agente. El digest lo lista aparte, como `Edited outside the agent`, para que
+  compruebes que pertenece a ese CR.
 - Al aprobar otro CR, los archivos registrados en la ventana nunca entran en su aprobación.
 - Sin ventana abierta, el guard niega a `agd` editar el baseline. `agd-analyst` y `agd-architect` conservan su permiso
   por nombre (compatibilidad).
+- **Modelo de diseño.** Con `design_window_role` en `models.json`, el agente `agd` usa el rol de diseño mientras la
+  ventana está abierta ([model-routing.md](model-routing.md#modelo-de-diseño-mientras-hay-una-ventana-abierta)).
 
 Límites conocidos:
 
-- Las escrituras por shell dentro de la ventana se permiten, pero **no se registran**; usa la edición normal.
 - Los subagentes de Gentle AI no pueden editar `docs/` ni con la ventana abierta: el *deny* nativo de OpenCode es
   final y el guard no puede levantarlo.
 - El registro de IDs compara todo el índice: si se aprueba otro CR mientras hay una ventana abierta, sus IDs nuevos
-  pueden atribuirse a ese otro CR.
+  pueden atribuirse a ese otro CR. Además, ese otro CR puede aceptar una edición humana hecha durante la ventana que
+  el guard no registró. Aprueba o cierra la ventana antes de aprobar otro CR.
+- La ventana compara con el momento en que se abrió por primera vez. Si la cierras con `agd change design --close`
+  y la vuelves a abrir para el mismo CR, continúa desde esa primera huella: lo editado antes sigue entrando en su
+  aprobación ([Recuperación](#recuperación)).
 
 ## Registro de IDs
 
@@ -203,9 +239,42 @@ Architecture rules (docs/architecture/rules.json)
 Normative files accepted (2)
   ~ docs/architecture/rules.json
   ~ docs/product/requirements.md
+Edited outside the agent (1): accepted, but not recorded by the guard; check they belong to CR-0002
+  ? docs/product/requirements.md
+Review
+  review: ready for human approval (changes/proposed/CR-0002-enrichment/review.md)
+  stamp: a review of exactly these files carries the line "Reviewed: 0bcb8bbd017c"
 Attention (1): review these; accepting them needs --ack on approve/promote
   ! FR-1: the body of an accepted item was rewritten
 ```
+
+Cómo leerlo, de arriba abajo:
+
+| Bloque | Qué mirar |
+|---|---|
+| Primera línea | El tipo del CR y a qué versión pasa el baseline (`(unchanged)` en un `patch` sin cambio de diseño) |
+| `IDs` | `added`: ítems nuevos. `changed`: cambió el título o el estado. `rewritten`: cambió el texto de un ítem ya aceptado |
+| `Architecture rules` | Reglas nuevas, eliminadas o modificadas, y cada `except` añadido (la regla deja de aplicar ahí) |
+| `Normative files accepted` | Los archivos que quedarán aceptados, con su huella. Si falta uno que esperabas, no se editó dentro de la ventana |
+| `Edited outside the agent` | Archivos de esa lista que el guard no vio editar: los cambiaste tú, o un comando. Se aceptan igual |
+| `Review` | El veredicto de `agd-reviewer`, si hay revisión, y el sello que la ata a estos archivos |
+| `Attention` | Lo que exige `--ack`. Si no aparece, la aprobación no lo pide |
+
+Para leer el texto y no solo la lista: `agd change diff CR-0002`.
+
+**Revisión independiente.** `agd-reviewer` (`/revisar CR-0002`) escribe `review.md` en la carpeta del CR y lo termina
+con dos líneas que agd lee:
+
+```text
+Reviewed: 0bcb8bbd017c
+Verdict: ready for human approval
+```
+
+- `Verdict:` admite `ready for human approval` o `changes required`. Con `changes required`, la aprobación exige
+  `--ack`. Sin una línea de veredicto legible, el digest lo dice (`unreadable verdict`).
+- `Reviewed:` copia el sello de 12 caracteres que imprime el digest. Si los archivos cambian después de la revisión,
+  el sello ya no coincide y el digest marca la revisión como `stale`. Una revisión `stale` no bloquea: decide tú si
+  pedir otra.
 
 Los **puntos de atención** son cambios que debilitan o reescriben diseño ya aceptado. `approve` no puede preguntar
 (se ejecuta desde el modo shell), así que con puntos de atención falla con `APPROVAL_NEEDS_ACK`, sin escribir nada,
@@ -222,6 +291,7 @@ hasta que el humano repite el comando con `--ack`:
 | Regla de arquitectura eliminada o modificada | Reglas de arquitectura nuevas |
 | `except` añadido a una regla (la regla deja de aplicar ahí) | |
 | `rules.json` modificado en un baseline sin registro de reglas | |
+| Revisión con `Verdict: changes required` | Revisión `ready for human approval`, `stale` o ausente |
 
 **Registro de reglas.** `baseline.json` guarda en `rules` cada regla aceptada (`sha256` de la regla sin sus excepciones
 y la lista `except`), y cada entrada de `history` guarda en `rules` el diff (`added`, `removed`, `changed`,
@@ -279,7 +349,8 @@ para que el subagente reciba el contrato y no un resumen del agente que delega:
 | Situación | Qué se añade |
 |---|---|
 | Hay exactamente un CR aprobado | Su orden de trabajo completa, cortada a `runtime.work_order_max_chars` (8000) con la indicación de cómo leer el resto |
-| Hay varios CR aprobados | La lista de CR aprobados y el comando `agd plan <CR>` |
+| Hay varios CR aprobados y uno está iniciado (`agd change start <CR>`, humano) | La orden de trabajo completa del CR iniciado |
+| Hay varios CR aprobados y ninguno iniciado | La lista de CR aprobados y el comando `agd plan <CR>` |
 | No hay ningún CR aprobado | Aviso de que solo cabe un *patch* acorde con el baseline |
 
 - El bloque se añade una sola vez por delegación y cada inyección queda en `.engineering/local/governance.jsonl`
@@ -299,13 +370,20 @@ cada criterio de aceptación exactamente una vez, como cumplido o dispensado:
 ```
 
 `--met all` equivale a todos los criterios que no están en `--waived`. El resultado queda en el *front matter* del CR
-(`criteria_met`, `criteria_waived`). Un CR sin criterios (un `patch`, o uno aprobado antes de que existieran) y un
-cierre con `--status withdrawn` no piden nada.
+(`criteria_met`, `criteria_waived`). Un CR sin criterios (un `patch`, o uno aprobado antes de que existieran) se
+cierra sin `--met` ni `--waived`: usarlos ahí es un error. Un cierre con `--status withdrawn` no pide nada.
 
 | Código | Cuándo | Qué hacer |
 |---|---|---|
 | `CR_CRITERIA_UNSTATED` | Falta declarar algún criterio | Añadirlo a `--met` o a `--waived` (o usar `--met all`) |
-| `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces | Declarar cada criterio una sola vez |
+| `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` en un CR sin criterios | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
+
+`close` es una declaración humana: no ejecuta tests ni `ci.verification_command`. La evidencia la da el gate
+([`verify --checks`](#comando-de-verificación-del-proyecto-verify---checks)), que bloquea el merge.
+
+**Cuándo cerrar.** Como último commit de la rama del CR, antes del merge: así el PR contiene el diseño, la aprobación,
+el código y el cierre. El gate lo admite (un CR archivado como `implemented` en el mismo PR sigue autorizando su
+código). Cerrar después del merge también funciona, pero deja el CR `approved` en la rama por defecto hasta otro PR.
 
 ## Barreras y qué garantiza cada una
 
@@ -313,17 +391,44 @@ cierre con `--status withdrawn` no piden nada.
 |---|---|---|
 | Política + skills | instrucciones inyectadas a todos los agentes, `AGENTS.md`, skills `engineering-*`, overrides de BMAD | Implementar sin preflight; leer historial como verdad; renumerar IDs |
 | Permisos nativos de OpenCode | `.opencode/opencode.jsonc` (deny `docs/**` global) + allow solo en los agentes de diseño | Que un agente de implementación edite `docs/`; que cualquiera toque aprobaciones o `.engineering/` |
-| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando. Lo de solo lectura sí pasa: Git de consulta (`status`, `log`, `diff`, `branch`, `stash list`, `remote`, `rev-list`, `merge-base`…), lectores de PowerShell y copiar *desde* una ruta protegida hacia otra carpeta. |
+| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando (un solo clasificador para la forma directa y la envuelta). Lo de solo lectura sí pasa: Git de consulta (`status`, `log`, `diff`, `branch`, `stash list`, `remote`, `rev-list`, `merge-base`…), `git add` y `git commit` (preparar y confirmar el baseline aprobado no es editarlo), lectores de PowerShell y copiar *desde* una ruta protegida hacia otra carpeta. |
+| Instantánea de rutas protegidas | plugin, alrededor de cada comando de shell de un agente | Que un script, un `git apply` o un glob cambien `docs/` o rutas solo humanas sin que el texto del comando lo delate: lo cambiado se restaura y se informa al agente ([detalle](#instantánea-alrededor-de-cada-comando-de-shell)) |
 | Huellas del baseline | `agd change approve`, `agd verify` | Que una aprobación pase por alto archivos aceptados borrados o editados: se comparan con las huellas SHA-256 de `baseline.json`, aunque el baseline no esté en Git. `verify` avisa `BASELINE_UNTRACKED` si el baseline aceptado no tiene commit. |
 | Preflight obligatorio | plugin | Que un agente de implementación edite archivos sin haber consultado el baseline en su sesión |
 | Reglas de arquitectura | plugin + CI (`docs/architecture/rules.json`) | Ediciones que introducen dependencias prohibidas por un ADR (bloqueo al editar, error en `agd verify`) |
 | Aprobación informada | `agd change digest`, `agd change approve` / `promote` | Que se acepte sin verlo un ítem reescrito, una regla debilitada o un `except` nuevo (`--ack`); que se apruebe un CR sin alcance o sin criterios |
 | Orden de trabajo | `agd plan`, plugin | Que el implementador reciba una paráfrasis del diseño en lugar del CR aprobado |
-| Gate de CI | `engineering-gates.yml` | Cambios en `docs/` sin un CR aprobado en el mismo PR; ediciones posteriores a la aprobación (huella SHA-256); código no trivial sin un CR aprobado, fuera del alcance del CR citado, amparado en un CR ya cerrado o comprometido antes del commit de aprobación; que un PR relaje su propio gate editando `governance.json` |
+| Gate de CI | `engineering-gates.yml` | Cambios en `docs/` sin un CR aprobado en el mismo PR; ediciones posteriores a la aprobación (huella SHA-256); código no trivial sin un CR aprobado, fuera del alcance del CR citado, amparado en un CR ya cerrado o comprometido antes del commit de aprobación; que un PR relaje su propio gate editando `governance.json` o el CLI vendorizado (lo juzga el agd de la rama base, en modo estricto) |
 | CODEOWNERS + branch protection | GitHub | Que alguien (o un agente con tus credenciales) integre cambios de diseño sin revisión humana |
 
-La garantía dura está en Git. Configura en GitHub, para `main`: *Require a pull request before merging*,
+La garantía dura está en Git. Configura en GitHub, para la rama por defecto: *Require a pull request before merging*,
 *Require review from Code Owners* y el status check `governance`.
+
+Las rutas solo humanas incluyen el gobierno de los propios agentes: sus prompts (`.opencode/agents/**`), skills,
+comandos, el plugin, `.opencode/opencode.jsonc`, los workflows de CI y `CODEOWNERS`. Se añaden siempre, aunque tu
+`governance.json` declare su propia lista `human_only_paths`.
+
+### Instantánea alrededor de cada comando de shell
+
+El filtro de comandos lee el **texto** del comando, y un texto se puede rodear (un script, una variable, un
+intérprete). Por eso hay una segunda barrera que mira el **resultado**: antes de cada comando de shell de un agente,
+el guard guarda en memoria el contenido de las rutas normativas y solo humanas; al terminar, compara.
+
+| Lo que cambió | Qué hace el guard |
+|---|---|
+| Ruta solo humana, o `docs/` sin ventana de diseño | Restaura el contenido anterior, retira los archivos creados y añade al resultado del comando una nota `AGD_SHELL_PROTECTED` para el agente |
+| `docs/` con la ventana abierta | Lo deja y lo registra para el CR de la ventana |
+| El contenido nuevo es exactamente el que Git tiene en `HEAD` (tras un `pull`, un `merge` o un cambio de rama) | Lo deja: viene del historial, no de una edición. Queda registrado con `kept_committed: true` |
+| Un humano ejecutó un comando `agd` solo humano mientras tanto (una aprobación desde otra terminal) | Lo deja: esos archivos son del humano. Queda registrado con `kept_human_command: true` |
+
+- Nada se destruye: lo que el comando había escrito se mueve a `.engineering/local/reverted/<fecha-hora>/`, con la
+  misma ruta relativa.
+- Cada caso queda en `.engineering/local/governance.jsonl` como `shell.protected_change` (comando, archivos
+  restaurados, retirados y no restaurables).
+- El comando ya terminó cuando el guard compara: no puede hacerlo fallar, solo deshacer el cambio y avisar.
+- Un archivo mayor que `runtime.protect_shell_max_file_bytes` (1 MiB) no se guarda en memoria: su cambio se detecta y
+  se informa, pero no se puede restaurar.
+- Se desactiva con `runtime.protect_shell_writes: false`.
 
 ## Qué revisa el gate de un PR (`agd verify --diff origin/main`)
 
@@ -338,8 +443,8 @@ La garantía dura está en Git. Configura en GitHub, para `main`: *Require a pul
 - **Orden en la misma rama** (`change_control.require_prior_approval: false`, por defecto): diseño y código pueden ir en
   una sola rama y PR si el commit de aprobación es ancestro de cada commit de implementación de ese CR. Si no,
   `IMPLEMENTATION_BEFORE_APPROVAL`. Con un *squash* todo queda en un commit: pasa solo si el CR se aprueba en ese mismo commit.
-- **Modo estricto** (`require_prior_approval: true`): el CR debe estar aprobado ya en la rama base, es decir, PR de diseño
-  integrado antes que el código (`CR_APPROVED_IN_SAME_CHANGE`).
+- **Aprobación previa obligatoria** (`require_prior_approval: true`): el CR debe estar aprobado ya en la rama base, es
+  decir, PR de diseño integrado antes que el código (`CR_APPROVED_IN_SAME_CHANGE`).
 - **Gobierno de la rama base:** el diff se juzga con el `governance.json` de la rama base, no con el del PR. Si el PR
   lo modifica, el gate avisa `GOVERNANCE_CHANGED` y los valores nuevos aplican después del merge. Si la base no tiene
   `governance.json` (primera adopción), se usa el del PR.
@@ -372,11 +477,73 @@ Esta definición aplica al gate de CI. El guard en ejecución (`implementation_e
 | `GOVERNANCE_CHANGED` | aviso | El PR modifica `.engineering/governance.json` | Revisión humana del cambio de configuración |
 | `HUMAN_ONLY_CHANGED` | aviso | El PR toca rutas solo humanas | Revisión de CODEOWNERS |
 
-Los avisos no hacen fallar el gate.
+Estos tres avisos están en la lista tolerada: no hacen fallar el gate. El catálogo completo, con todos los códigos
+del gate: [error-codes.md](error-codes.md#gate-de-un-pr-agd-verify---diff-base).
 
-Límite conocido: el workflow ejecuta el CLI vendorizado del propio PR (`.engineering/agd/agd.mjs`). Un PR que
-modifique ese CLI se juzga con su versión; `.engineering/**` es ruta solo humana, así que el cambio queda señalado
-con `HUMAN_ONLY_CHANGED` y lo revisa CODEOWNERS.
+### Qué ejecuta el workflow
+
+`engineering-gates.yml` (job `governance`) ejecuta, en cada PR:
+
+| Paso | Comando | Con qué se juzga |
+|---|---|---|
+| CLI de la rama base | `git archive origin/<base> .engineering/agd`, copiado fuera del checkout | El PR no puede cambiar el programa que lo juzga |
+| Control de cambios | `agd verify --strict --diff origin/<base>` | `governance.json` y lista tolerada de la rama base |
+| Comando de verificación | `agd verify --checks --diff origin/<base>` | `ci.verification_command` de la rama base |
+
+En cada push a `main` o `master` ejecuta `agd verify --strict`.
+
+Si la rama base todavía no tiene agd, o tiene uno anterior al modo estricto, el workflow usa la copia del PR y lo
+avisa en el log (`::warning::`). Es lo esperado solo en el PR que adopta o actualiza agd.
+
+### Modo estricto y avisos tolerados
+
+`agd verify --strict` convierte cada aviso en error, **excepto** los códigos de `ci.tolerated_warnings`: estados que
+un proyecto sano tiene legítimamente. Con `--diff`, la lista que vale es la de la rama base.
+
+| Tolerados por defecto | Por qué |
+|---|---|
+| `CR_ACCEPTANCE_MISSING`, `CR_ACCEPTANCE_MALFORMED`, `CR_SCOPE_MISSING`, `CR_OPEN_QUESTIONS`, `CR_UNKNOWN_AFFECTS`, `CR_DRAFT_STALE` | Un CR `proposed` a medio escribir es trabajo en curso |
+| `CR_WITHOUT_SCOPE` | CR aprobados antes de que el alcance fuera obligatorio |
+| `HUMAN_ONLY_CHANGED`, `GOVERNANCE_CHANGED` | Avisos para el revisor; todo commit de aprobación los produce |
+| `BASELINE_NOT_ACCEPTED` | Proyecto entre `agd init` y su primera aprobación |
+| `DOC_MISSING`, `DOC_LEVEL_UP`, `UNMAPPED_IMPLEMENTATION`, `COMPONENTS_EMPTY` | Tienen su propio ajuste de severidad (`documentation.enforce`, `traceability.unmapped_implementation`) |
+| `COMPONENT_MATCHES_NOTHING`, `RULE_MATCHES_NOTHING` | El diseño precede al código: una regla puede aceptarse antes de que exista su primer archivo |
+| `ADR_WITHOUT_RULE` | ADR aceptados antes de que existiera la marca `enforcement: review-only` |
+
+Todo lo demás hace fallar el CI. Los primeros que suele encontrar un proyecto: `OWNERS_PLACEHOLDER` (no pusiste
+revisores reales), `RULE_UNSUPPORTED_FILES` y `NO_MODEL_POLICY`.
+
+Para tolerar un código más, copia la lista completa y añádelo (una lista en `governance.json` **sustituye** a la
+lista por defecto):
+
+```json
+{ "ci": { "tolerated_warnings": ["CR_ACCEPTANCE_MISSING", "…los demás de la tabla…", "RULE_UNSUPPORTED_FILES"] } }
+```
+
+Es una edición solo humana y aplica a partir del PR siguiente a su merge.
+
+### Comando de verificación del proyecto (`verify --checks`)
+
+agd no sabe ejecutar tus tests. Para que el gate los exija, declara el comando:
+
+```json
+{ "ci": { "verification_command": "npm test" } }
+```
+
+- `agd verify --checks` lo ejecuta desde la raíz del proyecto. Salida distinta de 0: `VERIFICATION_FAILED`.
+- Con `--diff <base>` ejecuta el comando declarado en la rama base: un PR no puede cambiarlo por otro más débil.
+- Vacío (por defecto): no se ejecuta nada y el paso pasa. **Los tests solo son obligatorios si lo defines.**
+- El entorno es el del runner (`ubuntu-latest`, Node 22). Si tu comando necesita otra cosa (Python, dependencias
+  instaladas), el comando debe instalarla.
+
+### Límites conocidos del gate
+
+- **El archivo del workflow lo controla el PR.** GitHub ejecuta el `engineering-gates.yml` de la rama del PR, así
+  que un PR puede vaciarlo. agd lo marca como ruta solo humana (`HUMAN_ONLY_CHANGED`, revisión de CODEOWNERS), pero
+  cerrarlo del todo exige un *repository ruleset* de GitHub que haga obligatorio el workflow desde la rama por
+  defecto. Eso se configura fuera de agd.
+- No se ha ejercitado en una ejecución real de GitHub Actions; lo cubren pruebas unitarias sobre repositorios Git
+  reales ([compatibility.md](compatibility.md)).
 
 ## Reglas de arquitectura ejecutables
 
@@ -401,19 +568,247 @@ con `HUMAN_ONLY_CHANGED` y lo revisa CODEOWNERS.
 - `except` es deuda conocida y explícita para código existente; el código nuevo cumple la regla desde el primer día.
   Añadir un `except` exige `--ack` al aprobar. Un `except` que cubre todo el `from` deja la regla sin efecto:
   `agd verify` lo rechaza (`ARCH_RULES_INVALID`).
-- Las escribe `agd-architect` dentro de un CR (son parte del baseline). `agd verify` valida que cada regla apunte a un ADR vigente.
+- Se escriben dentro de un CR (son parte del baseline). `agd verify` valida que cada regla apunte a un ADR vigente.
 - `agd context --paths src/core/x.py` muestra a los agentes las reglas que aplican a ese archivo antes de editarlo.
+- En TypeScript y JavaScript, los alias (`@/adapters/db`) se resuelven con `compilerOptions.paths` y `baseUrl` del
+  `tsconfig.json` (o `jsconfig.json`) de la raíz; `extends` no se sigue.
+
+**Reglas de lista permitida (`allow_only_*`).** Una regla `forbid_*` solo ve lo que alguien pensó prohibir. Una regla
+`allow_only_*` niega por defecto: un módulo "puente" nuevo es una violación hasta que el diseño lo nombra.
+
+```json
+{
+  "id": "AR-2", "adr": "ADR-0002",
+  "description": "El núcleo solo habla con los puertos",
+  "from": ["src/core/**"],
+  "allow_only_paths": ["src/ports/**"],
+  "allow_only_modules": ["typing", "zod"]
+}
+```
+
+| Clave | Sobre qué imports | Efecto |
+|---|---|---|
+| `allow_only_paths` | Los del propio proyecto | Solo se permiten esos globs y el área `from` de la regla |
+| `allow_only_modules` | Los de módulos externos | Solo se permiten esos módulos; si se omite, los externos quedan libres |
+
+Una regla puede combinar `forbid_*` y `allow_only_*`. Una que no prohíbe ni permite nada es inválida
+(`ARCH_RULES_INVALID`).
+
+**Decisiones que ninguna regla puede comprobar.** Todo ADR aceptado tiene una regla que lo cita (`"adr": "ADR-0002"`)
+o declara que solo lo comprueba una revisión humana, en su *front matter*:
+
+```yaml
+enforcement: review-only
+```
+
+También vale una línea `Enforcement: review-only` en el cuerpo del ADR.
+
+**Avisos sobre lo que las reglas no cubren** (`agd verify`):
+
+| Código | Qué significa |
+|---|---|
+| `ADR_WITHOUT_RULE` | Un ADR aceptado sin regla y sin la marca `review-only` |
+| `RULE_MATCHES_NOTHING` | El `from` de una regla no coincide con ningún archivo: carpeta renombrada, o código que aún no existe |
+| `RULE_UNSUPPORTED_FILES` | La regla cubre archivos de un lenguaje que agd no analiza: ahí no se aplica. Falla en modo estricto |
+| `COMPONENTS_EMPTY` · `COMPONENT_MATCHES_NOTHING` | Lo mismo para `components.json`: ningún componente, o uno cuyas rutas no existen |
 
 ## Preflight obligatorio
 
 `runtime.require_preflight` (activado por defecto): ningún agente de implementación puede editar archivos hasta que se
-ejecutó `agd preflight` en su sesión raíz; los subagentes lo heredan. Vigencia: `preflight_ttl_hours` (12 h). Exentos:
-los agentes de diseño y `changes/proposed/**`, `odd/**`, `.atl/**`, `_bmad-output/**`.
+ejecutó `agd preflight` en su sesión raíz; los subagentes lo heredan. Si lo intenta: `AGD_PREFLIGHT_REQUIRED`.
+
+| Regla | Detalle |
+|---|---|
+| Qué cuenta como preflight | Una petición real: tres palabras o más. `agd preflight --help` y una petición vacía no cuentan |
+| Vigencia | `runtime.preflight_ttl_hours`: 4 horas por defecto. Un proyecto creado cuando el valor por defecto era 12 lo tiene escrito en su `governance.json` y lo conserva hasta que lo cambies |
+| Rutas declaradas (`--paths`) | Son una declaración de intención, no una valla: una edición fuera de ellas se permite y queda registrada en `governance.jsonl` (`preflight.outside_paths`) |
+| Exentos | Los agentes de diseño (`design_agents`) y las rutas de `runtime.preflight_exempt_paths`: `changes/proposed/**`, `odd/**`, `.atl/**`, `_bmad-output/**` |
+
+## Texto no aprobado: la etiqueta `UNAPPROVED`
+
+`agd context` y `agd preflight` leen `docs/` del árbol de trabajo, que puede contener texto que nadie aprobó (una
+ventana abierta, una edición manual). Con el baseline ya aceptado, lo distinguen:
+
+```text
+# Engineering baseline context
+> ⚠ UNAPPROVED text below: docs/product/requirements.md differs from the accepted baseline v1.0.0. Items marked UNAPPROVED are not normative until a human approves them; do not implement against them.
+Baseline v1.0.0 (accepted). Authority: this text is normative, except the items marked UNAPPROVED. ODD tasks, Engram memories and archived changes are NOT.
+
+---
+<!-- FR-1 · requirement · UNAPPROVED · docs/product/requirements.md:24 -->
+```
+
+- Un ítem se marca `UNAPPROVED` cuando su archivo ya no coincide con la huella aceptada, o cuando su ID no está en el
+  registro de IDs. Con una ventana abierta: `UNAPPROVED (pending CR-0007)`.
+- Antes de la primera aprobación no hay con qué comparar y no se marca nada.
+- `agd context` también dice qué ítems dejó fuera por tamaño (`Omitted for size`), para pedirlos por ID.
 
 ## Runtime estricto (opcional)
 
 `"runtime": { "implementation_edits": "require-active-change" }` hace que el guard niegue editar código salvo que un humano
 haya marcado un CR aprobado como activo (`agd change start CR-XXXX`).
+
+## Recuperación
+
+Qué hacer cuando algo no sale como en el camino normal. Todo lo que agd automatiza tiene un equivalente manual: nada
+depende de que un agente o una persona concreta esté disponible.
+
+### Equivalente manual de cada paso automático
+
+| Paso | Quién lo hace normalmente | A mano |
+|---|---|---|
+| Consultar el baseline antes de editar | El agente (`agd preflight`) | `agd preflight "<petición>" --paths <archivos>` y `agd context <IDs>` |
+| Crear el CR | El agente | `agd change new "<título>" --type … --scope … --criteria …` |
+| Editar `docs/` dentro de la ventana | El agente con BMAD | Edita los archivos con tu editor con la ventana abierta: la aprobación los acepta y los lista como `Edited outside the agent` |
+| Commit de aprobación | El agente `agd`, antes de escribir código | `git add docs changes .engineering/baseline.json && git commit -m "docs: approve CR-0007" -m "Change-Request: CR-0007"` |
+| Entregar la orden de trabajo a los subagentes | El guard | `agd plan CR-0007` y pegar el texto en la delegación |
+| Asignar el modelo de cada agente | El guard | Elegir el modelo en OpenCode; comprobar con `agd models show` |
+| Regenerar la configuración de OpenCode y Claude Code | `agd upgrade` | `agd configure` |
+| Juzgar un PR | El workflow de CI | `agd verify --strict --diff origin/main` y `agd verify --checks --diff origin/main` |
+| Indexar las skills del proyecto | `agd init`, `agd bmad install` | `gentle-ai skill-registry refresh` en el proyecto |
+
+### Deshacer una aprobación
+
+`agd change reject` solo vale para un CR `proposed`. Sobre uno aprobado falla con `CR_NOT_PROPOSED`: una aprobación
+ya movió el baseline, y eso se deshace en Git.
+
+| Situación | Qué hacer |
+|---|---|
+| Aprobado, commit hecho, **sin merge** | `git revert <commit de aprobación>` en la rama del CR. Vuelven `docs/`, `baseline.json` y el CR a `changes/proposed/` (si el CR nunca tuvo un commit como `proposed`, el revert lo elimina: recupéralo de ese commit con `git show`). Revierte antes los commits de implementación que lo citan |
+| Aprobado, **sin commit todavía** | `git restore .engineering/baseline.json docs changes` y borra la carpeta nueva `changes/approved/CR-0007-…` (Git la ve como no versionada). Atención: `git restore docs` también descarta el diseño; si quieres conservarlo, restaura solo `baseline.json` y `changes` |
+| Ya integrado en la rama por defecto | No se revierte el historial: abre un CR nuevo que restaure el diseño anterior (los ítems vuelven con IDs nuevos, o se marcan `superseded`) |
+| Aprobado, nada implementado, y solo quieres retirarlo | `agd change close CR-0007 --status withdrawn`. El diseño aceptado **se queda** en el baseline: retirar el CR no lo revierte |
+
+### Cerrar una ventana sin aprobar
+
+`agd change design --close` cierra la ventana y deja `docs/` como esté. Lo editado queda como texto sin aprobar:
+`agd context` lo marca `UNAPPROVED` y el CI lo rechaza si llega a un PR (`NORMATIVE_WITHOUT_PROMOTION`).
+
+| Qué quieres | Qué hacer |
+|---|---|
+| Descartar lo editado | `git status docs` para ver qué cambió; `git restore docs` y borra los archivos nuevos |
+| Aprobarlo más tarde para el mismo CR | Con la ventana cerrada, `agd change digest CR-0007` y `agd change approve CR-0007`: sin ventana, la aprobación acepta todo archivo normativo cambiado |
+| Seguir diseñando | Vuelve a abrir la ventana del mismo CR: continúa desde su primera huella, así que lo editado antes de cerrarla sigue entrando en su aprobación. Comprueba con `agd change digest` la lista `Normative files accepted` |
+
+### Una ventana abierta por un agd anterior (`DESIGN_WINDOW_NO_SNAPSHOT`)
+
+Una ventana abierta antes de actualizar agd no tiene la huella inicial de los archivos. La aprobación acepta
+entonces solo los archivos que el guard registró. Si no registró ninguno y hay archivos normativos cambiados, se
+niega a aceptar "nada" y falla con este código. Si esos archivos son del CR:
+
+```text
+!agd change design --close
+!agd change approve CR-0007
+```
+
+Si no lo son, revierte esos archivos primero.
+
+### `baseline.json` dañado o editado a mano
+
+`baseline.json` solo lo escriben `agd change approve` y `promote`. Si se daña, restáuralo desde Git:
+
+```bash
+git log --oneline -- .engineering/baseline.json      # el último commit de aprobación
+git restore --source=<commit> .engineering/baseline.json
+```
+
+| Estado del archivo | Qué reporta agd |
+|---|---|
+| No es JSON válido | Todo comando que lo lee falla con `agd: Invalid JSON in …baseline.json` y la posición del error |
+| Falta | `agd verify`: `NO_BASELINE` |
+| Editado a mano, sigue siendo JSON válido | `agd verify` por sí solo **no lo detecta**, salvo que se haya quitado texto de `docs/` que el registro aún lista (`ID_REMOVED`). En un PR aparece como `HUMAN_ONLY_CHANGED` (revisión de CODEOWNERS), y si las huellas ya no coinciden con `docs/`, como `NORMATIVE_CHANGED_AFTER_APPROVAL` |
+
+Un archivo de `docs/` editado a mano fuera de un CR se comporta igual: `agd verify` no lo señala, `agd context` lo
+marca `UNAPPROVED` y el gate del PR lo rechaza.
+
+### El guard restauró archivos después de un comando
+
+El agente recibe una nota `AGD_SHELL_PROTECTED` y el registro queda en `.engineering/local/governance.jsonl`
+(`shell.protected_change`).
+
+- **Dónde está lo descartado:** `.engineering/local/reverted/<fecha-hora>/<misma ruta>`. No se versiona.
+- **Si el cambio era legítimo** (lo querías tú): cópialo desde ahí a mano, o repite la operación tú mismo con `!` en
+  el modo shell, que no pasa por el guard.
+- **Si aparece `unrestorable`:** el archivo supera `runtime.protect_shell_max_file_bytes` o estaba en uso. Revísalo
+  con `git diff` y restáuralo con `git restore`.
+
+### Cuando el guard se equivoca: interruptores
+
+Todos están en `.engineering/governance.json`. Cambiarlos es una **edición solo humana**: el guard se la niega a los
+agentes, y en un PR aparece como `GOVERNANCE_CHANGED`. El guard lee el archivo en cada llamada (no hace falta
+reiniciar); el gate de un PR usa los valores de la rama base, así que un cambio de `change_control.*` o `ci.*` aplica
+al PR siguiente a su merge. Relaja solo lo que falla, y vuelve a activarlo después.
+
+| Clave | Por defecto | Efecto al cambiarla |
+|---|---|---|
+| `runtime.shell_guard` | `true` | `false`: el guard deja de buscar rutas protegidas en el texto de los comandos de shell. Los comandos solo humanos (`AGD_HUMAN_COMMAND`) se siguen negando siempre |
+| `runtime.protect_shell_writes` | `true` | `false`: sin instantánea; lo que un comando cambie en rutas protegidas ya no se restaura |
+| `runtime.protect_shell_max_file_bytes` | `1048576` | Tamaño máximo de archivo que la instantánea puede restaurar |
+| `runtime.require_preflight` | `true` | `false`: los agentes editan sin preflight |
+| `runtime.preflight_ttl_hours` | `4` | Horas de vigencia de un preflight |
+| `runtime.preflight_exempt_paths` | `changes/proposed/**`, `odd/**`, `.atl/**`, `_bmad-output/**` | Rutas editables sin preflight |
+| `runtime.enforce_architecture_rules` | `true` | `false`: el guard no bloquea ediciones que violan `rules.json` (el CI las sigue rechazando) |
+| `runtime.inject_work_order` | `true` | `false`: las delegaciones no reciben la orden de trabajo |
+| `runtime.work_order_max_chars` | `8000` | Tamaño máximo del bloque añadido |
+| `runtime.implementation_edits` | `"allow"` | `"require-active-change"` es más estricto: editar código exige `agd change start <CR>` |
+| `change_control.trivial_max_changed_lines` | `40` | Líneas de código que un PR puede cambiar sin CR |
+| `change_control.require_prior_approval` | `false` | `true` es más estricto: el CR debe estar aprobado en la rama base |
+| `change_control.require_scope` | `true` | `false`: los CR se aprueban sin `scope` y autorizan cualquier ruta |
+| `change_control.require_acceptance` | `true` | `false`: los CR se aprueban sin criterios |
+| `change_control.normative_changes_must_match_drafts` | `true` | `false`: el gate deja de comparar cada archivo de `docs/` con su aprobación (huella y borrador); solo exige que el PR contenga alguna aprobación |
+| `change_control.exempt_paths` | `.opencode/**`, `.claude/**`, `.github/**`, `.agents/**`, `.atl/**`, `_bmad/**`, `_bmad-output/**`, `node_modules/**` | Rutas que nunca cuentan como código gobernado. La lista sustituye a la de por defecto |
+| `change_control.cr_trailer` | `"Change-Request"` | Nombre de la línea que cita el CR en commits y PR |
+| `change_control.branch_pattern` | `(?:^\|/)(CR-\d{4})(?:\b\|-)` | Cómo se lee el CR del nombre de la rama |
+| `ci.verification_command` | `""` | El comando que ejecuta `agd verify --checks` |
+| `ci.tolerated_warnings` | [lista](#modo-estricto-y-avisos-tolerados) | Avisos que el modo estricto no convierte en error. La lista sustituye a la de por defecto |
+
+Fuera de esos tres grupos también relajan el control `traceability.unmapped_implementation` (`"off"`),
+`documentation.enforce`, y las listas `normative_paths`, `human_only_paths`, `design_agents` e
+`implementation_paths`. Después de cambiar una de esas listas, ejecuta `agd configure` para regenerar
+`.opencode/opencode.jsonc` y `.claude/settings.json`.
+
+### El guard no se carga
+
+Síntoma: un agente edita `docs/` sin ventana, o `.engineering/local/routing.jsonl` no recibe líneas nuevas al
+trabajar. Ejecuta `agd doctor` dentro del proyecto:
+
+| Comprobación | Qué mira | Arreglo |
+|---|---|---|
+| `project` | `.engineering/agd.lock.json` existe y es de esta versión de agd | `agd upgrade` |
+| `project-file` | Existen `.opencode/opencode.jsonc`, `.opencode/plugins/agd-guard.js`, la política y el CLI vendorizado | `agd upgrade` |
+| `guard-plugin` | El plugin es la copia gestionada (por hash): uno editado puede no aplicar la política | `agd upgrade --force` |
+| `opencode-config` | `.opencode/opencode.jsonc` es lo que genera `governance.json` | `agd configure` |
+| `opencode-plugin-sdk` | `@opencode/plugin` está instalado en el directorio de configuración de OpenCode | `agd install` |
+| `uv` | Con BMAD instalado, `uv` está en el `PATH` | Instalar `uv` |
+| `agents` (solo `--deep`) | OpenCode carga los agentes que nombra la política | Revisar `agents` en `models.json` |
+
+Después, reinicia OpenCode. El guard nunca rompe una sesión por un fallo propio: lo anota como `guard.error` en
+`.engineering/local/governance.jsonl` o `routing.jsonl`. Si `governance.json` no se puede leer, usa las protecciones
+por defecto.
+
+### Una aprobación pide `--ack`
+
+`APPROVAL_NEEDS_ACK` no es un fallo: la aprobación encontró puntos de atención y no escribió nada. Lee el bloque
+`Attention` del digest ([cómo leerlo](#aprobación-digest-y---ack)) y, por cada línea, comprueba con
+`agd change diff <CR>` que es lo que quieres aceptar. Solo entonces repite el comando con `--ack`. Si no lo es,
+corrige el diseño dentro de la ventana.
+
+### El CI falló
+
+1. Busca el código (`✗ CODE: …`) en el log del job `governance`.
+2. Lee su fila en [error-codes.md](error-codes.md).
+3. Reproduce en local: `agd verify --strict --diff origin/main` (o `origin/master`).
+
+### Límites conocidos, sin adornos
+
+| Límite | Qué lo compensa |
+|---|---|
+| El filtro de comandos de shell lee texto: se puede rodear con indirección (un script, una variable, otro intérprete) | La instantánea alrededor de cada comando, que mira el resultado |
+| Un comando que escribe un archivo protegido **y** lo confirma en Git en la misma llamada se conserva (su contenido coincide con `HEAD`) | Las huellas del gate de CI: un commit del baseline que nadie aprobó falla con `NORMATIVE_WITHOUT_PROMOTION` o `NORMATIVE_CHANGED_AFTER_APPROVAL` |
+| Un texto que menciona un comando `agd` solo humano se niega aunque no lo ejecute (por ejemplo, en un mensaje de commit) | Reformular el texto |
+| El archivo del workflow lo controla el PR | Revisión de CODEOWNERS; para cerrarlo, un *repository ruleset* de GitHub |
+| Los tests solo se exigen si defines `ci.verification_command` | Definirlo |
+| Todo lo del guard depende de que OpenCode lo cargue | `agd doctor`; y el CI, que no depende del guard |
 
 ## Engram: memoria operativa, no fuente de verdad
 

@@ -8,13 +8,18 @@ Requisito previo: agd instalado en la máquina (ver [README](../README.md#instal
 
 ## Repositorio nuevo
 
-1. Prepara el proyecto y haz commit:
+1. Prepara el proyecto y haz commit. Es el único commit que va directo a la rama por defecto; todo lo demás va en
+   una rama por change request:
 
    ```bash
    agd init ~/code/mi-proyecto --name mi-proyecto --owner @tu-usuario
-   cd ~/code/mi-proyecto && gentle-ai skill-registry refresh
+   cd ~/code/mi-proyecto
    git add -A && git commit -m "chore: add agd governance"
+   git checkout -b cr/CR-0001-initial-baseline
    ```
+
+   `agd init` instala BMAD y actualiza el registro de skills de Gentle AI (`gentle-ai skill-registry refresh`); si
+   `gentle-ai` no está en el `PATH`, lo dice y te da el comando para ejecutarlo después.
 
 2. Abre `opencode`. El agente por defecto es `agd`. Pídele:
    *"Haz el bootstrap del baseline. Es <qué hace el producto, para quién>."*
@@ -34,11 +39,28 @@ Requisito previo: agd instalado en la máquina (ver [README](../README.md#instal
 
    ```text
    !agd change digest CR-0001
+   !agd change diff CR-0001
    !agd change approve CR-0001
    ```
 
-   La línea base queda en `1.0.0 accepted` y la ventana de diseño se cierra. Si falta el alcance o un criterio,
-   `approve` lo indica y no escribe nada. Haz commit de `docs/`, `changes/` y `.engineering/baseline.json`.
+   `digest` lista lo que se acepta y `diff` muestra su texto. La línea base queda en `1.0.0 accepted` y la ventana
+   de diseño se cierra. Si falta el alcance o un criterio, o queda una pregunta abierta, `approve` lo indica y no
+   escribe nada. También puedes editar `docs/` tú mismo mientras la ventana está abierta: la aprobación lo acepta y
+   lo lista como `Edited outside the agent`.
+6. Dile a `agd` que continúe. Su primer paso es el **commit de aprobación** (`docs/`, `changes/` y
+   `.engineering/baseline.json`); después implementa lo que `CR-0001` autoriza. Si prefieres hacer tú ese commit:
+
+   ```bash
+   git add docs changes .engineering/baseline.json
+   git commit -m "docs: approve CR-0001" -m "Change-Request: CR-0001"
+   ```
+
+7. Abre el PR de la rama. Cuando la implementación de `CR-0001` esté terminada, ciérralo como último commit de la
+   rama que la contiene (`!agd change close CR-0001 --met all`). El orden completo, dicho una vez:
+   [la rama de un change request](workflow.md#la-rama-de-un-change-request).
+
+Antes del primer PR, pon revisores reales en `owners` de `.engineering/governance.json` y en `.github/CODEOWNERS`
+si no usaste `--owner`: el CI falla con `OWNERS_PLACEHOLDER` mientras siga el valor de ejemplo.
 
 ## Repositorio existente
 
@@ -46,7 +68,7 @@ Los mismos pasos, con tres diferencias:
 
 | Paso | Qué cambia |
 |---|---|
-| 1. `agd init` | Se ejecuta dentro del repositorio. Nunca sobrescribe tus archivos; solo añade los de agd. |
+| 1. `agd init` | Se ejecuta sobre el repositorio (`agd init .` desde su raíz). Nunca sobrescribe tus archivos; solo añade los de agd ([lista](../README.md#qué-crea-agd-init)). |
 | 2. Petición | *"Haz el bootstrap del baseline a partir del código existente."* El agente primero lee el código (ingeniería inversa) y marca como supuesto todo lo que deduce. |
 | 4. Diseño | La línea base describe **lo que el código hace hoy**, no lo que quieres que haga. Los ADR registran la arquitectura actual. Las violaciones que ya existen se declaran como deuda con `except` en `rules.json`; el código nuevo cumple la regla desde el primer día. |
 
@@ -69,19 +91,24 @@ Igual en los dos casos. Le pides cosas a `agd` en lenguaje normal y él las clas
 | está cubierta por un CR aprobado | ejecuta `agd plan CR-XXXX` e implementa con `Change-Request: CR-XXXX` | revisas el PR |
 | exige cambiar el diseño | crea el CR con su alcance y sus criterios de aceptación, explica por qué y se detiene | abres `!agd change design CR-XXXX` o sigues explorando |
 | — dentro de la ventana de diseño | diseña en el mismo chat y pide aprobar | revisas `!agd change digest CR-XXXX` y apruebas con `!agd change approve CR-XXXX` (con `--ack` si el digest lista puntos de atención) |
-| — tras la aprobación | implementa con Gentle AI en la misma rama, dentro del alcance del CR, e informa del resultado por criterio | revisas el PR y cierras con `!agd change close CR-XXXX --met all` |
+| — tras la aprobación | hace el commit de aprobación, implementa con Gentle AI en la misma rama, dentro del alcance del CR, e informa del resultado por criterio | cierras con `!agd change close CR-XXXX --met all` (último commit de la rama) y abres el PR |
 
-Diseño y código pueden ir en la misma rama y el mismo PR, siempre que el commit de aprobación vaya antes que los
-de implementación (el CI lo comprueba, igual que comprueba que el código está dentro del alcance del CR).
+Cada change request va en su propia rama corta (`cr/CR-XXXX-título`) y un PR. Dentro de la rama el orden es fijo:
+diseño, commit de aprobación, implementación, cierre. El CI comprueba que el commit de aprobación va antes que los
+de implementación y que el código está dentro del alcance del CR. Detalle:
+[la rama de un change request](workflow.md#la-rama-de-un-change-request).
 
 | Concepto | Qué es | Dónde se escribe |
 |---|---|---|
 | Alcance (`scope`) | Rutas de código que el CR autoriza | `agd change new … --scope "src/x/**,tests/x/**"` o el *front matter* de `change.md` |
-| Criterios de aceptación | Qué significa "terminado": `- AC-1 [FR-3, BR-2]: …` | Sección "Acceptance criteria" de `change.md` |
-| Digest | Qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención | `agd change digest CR-XXXX` |
+| Criterios de aceptación | Qué significa "terminado": `- AC-1 [FR-3, BR-2]: …` | `agd change new … --criteria "FR-3,BR-2: …"` o la sección "Acceptance criteria" de `change.md` |
+| Digest | Qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención | `agd change digest CR-XXXX`; su texto, con `agd change diff CR-XXXX` |
+| Verificación | Lo que ejecutará el CI: el gate y el comando de verificación del proyecto | `agd verify --strict --diff origin/main` · `agd verify --checks` |
 | Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`) | `agd change close CR-XXXX --met all` |
 
-Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-aceptación-del-cr).
+Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-aceptación-del-cr). Términos:
+[glossary.md](glossary.md). Si algo falla: [governance.md](governance.md#recuperación) y
+[error-codes.md](error-codes.md).
 
 ## Comprobar que todo está bien
 

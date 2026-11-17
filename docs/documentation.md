@@ -1,4 +1,4 @@
-# Documentación proporcional (el "happy path")
+# Documentación proporcional
 
 Los agentes de agd saben qué documentación lleva cualquier proyecto de software y cuánta corresponde según su
 tamaño y lo que hace. La regla es **proporcionalidad**: todo lo que el proyecto necesita hoy y nada que no necesite.
@@ -39,7 +39,7 @@ Están afinadas para no confundir direcciones IP, menciones a RFC o nombres prop
 | Visión / brief de producto | 1 | | BMAD `bmad-product-brief` |
 | Requisitos funcionales (FR) | 1 | | BMAD `bmad-prd` |
 | Arquitectura: contexto y bloques | 1 | | BMAD `bmad-architecture` |
-| Decisiones (ADR) | 1 | | `agd change adr` |
+| Decisiones (ADR) | 1 | | Un archivo en `docs/architecture/adr/`, escrito dentro de la ventana de diseño del CR (`agd change design <CR>`, la abre un humano) |
 | Mapa de componentes | 1 (si hay código) | | `components.json` |
 | README (ejecutar, probar, desplegar) | 1 (si hay código) | | plantilla |
 | UX | — | interfaz de usuario | BMAD `bmad-ux` |
@@ -71,8 +71,11 @@ Un documento cuenta como presente cuando tiene contenido real: una plantilla rec
 - **Cuando el proyecto crece,** `agd verify` avisa `DOC_LEVEL_UP` y el preflight lo menciona: los agentes te dirán
   *"el proyecto creció (motivo); ahora conviene definir X e Y"*. `/estado` también lo resume.
 - **Si no falta nada:** *"proyecto pequeño, con esto basta por ahora"*, y qué haría falta al crecer.
-- Solo los agentes de diseño crean documentos (`agd docs new <clave>` o BMAD). Los de implementación solo pueden
-  señalar lo que falta.
+- Los documentos se crean dentro de la ventana de diseño de un CR (`agd docs new <clave>` o BMAD), o con los agentes
+  de diseño. Fuera de la ventana, un agente solo puede señalar lo que falta: `agd docs new` es entonces un comando
+  solo humano.
+- `agd change adr` existe únicamente para el camino alternativo de borradores, sin ventana
+  ([governance.md](governance.md#un-solo-camino-de-diseño-por-cr)).
 
 ## Ajustes por proyecto (`.engineering/governance.json` → `documentation`)
 

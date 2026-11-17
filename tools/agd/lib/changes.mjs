@@ -392,8 +392,20 @@ function move(cr, root, gov, state, fields) {
   const text = setFrontmatterFields(readFileSync(cr.file, "utf8"), fields);
   writeFileSync(cr.file, text);
   mkdirSync(path.dirname(dest), { recursive: true });
-  renameSync(cr.dir, dest);
+  renameRetry(cr.dir, dest);
   return readChange(dest, state, root);
+}
+
+/** Rename a directory; on Windows an indexer, antivirus or editor can hold it for a moment, so transient errors are retried briefly. */
+function renameRetry(from, to, attempts = 20) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (attempt >= attempts || !["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * attempt);
+    }
+  }
 }
 
 /** Last accepted state of every file an acceptance ever fingerprinted (history folded in order): its hash, or null when the acceptance deleted it. */
@@ -901,13 +913,44 @@ export function openDesignWindow(root, gov, id, { by }) {
   if (current) {
     throw new AgdError(`A design window is already open for ${current.cr}. Approve, reject or close it first (agd change design --close).`, { code: "DESIGN_WINDOW_OPEN" });
   }
-  const snapshot = Object.fromEntries(normativeFiles(root, gov).map((f) => [f, currentSha(root, f)]));
-  const value = { cr: id, title: cr.meta.title ?? null, opened_at: nowIso(), opened_by: by ?? null, files: [], snapshot };
+  // A window closed with "design --close" is suspended, not discarded: reopening it for the same change request
+  // continues from its first snapshot, so edits made before it was closed are still accepted.
+  const suspended = readSuspended(root)[id];
+  const snapshot = suspended?.snapshot ?? Object.fromEntries(normativeFiles(root, gov).map((f) => [f, currentSha(root, f)]));
+  const value = { cr: id, title: cr.meta.title ?? null, opened_at: nowIso(), opened_by: by ?? null, files: suspended?.files ?? [], snapshot };
+  dropSuspended(root, id);
   writeJson(path.join(root, PATHS.designWindow), value);
   return value;
 }
 
-export function closeDesignWindow(root) {
+const suspendedFile = (root) => path.join(root, PATHS.designWindow.replace(/\.json$/, ".suspended.json"));
+
+function readSuspended(root) {
+  try {
+    return JSON.parse(readFileSync(suspendedFile(root), "utf8")) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function dropSuspended(root, id) {
+  const all = readSuspended(root);
+  if (!(id in all)) return;
+  delete all[id];
+  if (Object.keys(all).length) writeJson(suspendedFile(root), all);
+  else rmSync(suspendedFile(root), { force: true });
+}
+
+/**
+ * Close the open design window. With `suspend` (the human's "design --close") its snapshot and recorded files are kept
+ * for the same change request; without it (approval, rejection) the window is discarded.
+ */
+export function closeDesignWindow(root, { suspend = false } = {}) {
+  const window = designWindow(root);
+  if (window?.cr) {
+    if (suspend && window.snapshot) writeJson(suspendedFile(root), { ...readSuspended(root), [window.cr]: { files: window.files ?? [], snapshot: window.snapshot } });
+    else dropSuspended(root, window.cr);
+  }
   rmSync(path.join(root, PATHS.designWindow), { force: true });
 }
 

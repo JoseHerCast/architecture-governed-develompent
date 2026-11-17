@@ -20,8 +20,21 @@ ejecutan los agentes de diseño. La implementación (Gentle AI ODD) la lee y la 
    | Épicas e historias | `docs/design/epics.md` | `bmad-create-epics-and-stories` |
 
    Así una actualización edita el mismo documento: no se acumulan versiones. El historial está en Git y en los CRs.
-3. **Inyecta las reglas del baseline en cada skill de diseño** (`persistent_facts`): la política de ingeniería, "actualiza
-   en su lugar", "todo cambio pertenece a un CR" y "IDs estables, *supersede* en vez de renumerar".
+3. **Inyecta las reglas del baseline en cada skill de diseño** (`persistent_facts`). Llegan a los cinco workflows que
+   agd sobrescribe (`bmad-product-brief`, `bmad-prd`, `bmad-ux`, `bmad-architecture`,
+   `bmad-create-epics-and-stories`), no a las demás skills:
+
+   | Hecho inyectado | Para qué |
+   |---|---|
+   | La política de ingeniería (`.engineering/policy/engineering-policy.md`) | Las mismas reglas que los demás agentes |
+   | "Actualiza en su lugar; nunca una copia fechada" | Un documento, una ubicación |
+   | "Todo cambio pertenece a un CR; lo acepta un humano con `agd change approve`" | BMAD no aprueba |
+   | "IDs estables; *supersede* en vez de renumerar" | El registro de IDs |
+   | Las rutas fijas de cada documento, y que las reglas de negocio van en `docs/product/business-rules.md` | Que agd encuentre cada documento donde lo espera |
+   | Los identificadores que agd registra (`FR-N`, `BR-N`, `NFR-N`, `CT-N`, `UJ-N`, `AD-N`, `ADR-NNNN`), sin ceros a la izquierda (`FR-1`, no `FR-001`), en un título o una viñeta en negrita | Que el índice los lea |
+   | Las historias conservan la numeración `Story N.M` de BMAD y citan los `FR` que implementan | Las historias no son IDs registrados |
+   | Todo workflow termina dentro de agd: `agd verify`, y pedir al usuario `!agd change digest` y `!agd change approve` | El paso de cierre |
+   | Nunca declarar el trabajo "ready for development" ni derivar a skills de implementación | La implementación empieza con `agd plan` de un CR aprobado, fuera de BMAD |
 4. Todo esto vive en los **overrides de equipo de BMAD** (`_bmad/custom/*.toml`), que su instalador nunca toca; agd los
    reescribe en cada `bmad install`, `agd upgrade` y `agd update`. Lo tuyo fuera del bloque `# agd:begin … # agd:end` se conserva.
 5. **Quita las 11 skills de ejecución** (y sus comandos): `bmad-agent-dev`, `bmad-build`, `bmad-build-auto`, `bmad-code-review`,
@@ -37,17 +50,27 @@ Quedan 18 skills: `bmad-help`, `bmad-forge-idea`, `bmad-brainstorming`, `bmad-de
 
 ## Con qué modelo trabaja
 
-BMAD no tiene un modelo propio por skill: sus skills usan el modelo del agente que las ejecuta. Para producto y requisitos
-es el rol de `agd-analyst`; para arquitectura, el de `agd-architect`. Se cambia en `/modelos` (o en
-`.engineering/models.json`, `agents` + `roles`).
+BMAD no tiene un modelo propio por skill: sus skills usan el modelo del agente que las ejecuta. Con `agd` dentro de la
+ventana de diseño es su rol de diseño (`design_window_role`, por defecto `architecture`); con los agentes separados,
+el rol de `agd-analyst` (producto y requisitos) o el de `agd-architect` (arquitectura). Se cambia en `/modelos` (o en
+`.engineering/models.json`). Detalle: [model-routing.md](model-routing.md#modelo-de-diseño-mientras-hay-una-ventana-abierta).
+
+## Requisito: `uv`
+
+Las skills de BMAD ejecutan sus scripts de Python con `uv` (resuelven su configuración antes de empezar). Sin `uv` en
+el `PATH`, los workflows de BMAD (PRD, UX, arquitectura, historias) fallan al arrancar. `agd doctor` lo comprueba en
+los proyectos con BMAD instalado (comprobación `uv`). Instalación: <https://docs.astral.sh/uv/>.
 
 ## Quién puede usarlo para escribir
 
 Las skills de BMAD escriben con los permisos del agente que las invoca:
 
-- Con **`agd-analyst`** o **`agd-architect`** (sesión de diseño explícita): pueden escribir `docs/`.
+- Con **`agd`** mientras tú mantienes abierta la ventana de diseño de un CR (`!agd change design CR-XXXX`): puede
+  escribir `docs/`. Es el camino por defecto.
+- Con **`agd-analyst`** o **`agd-architect`** (sesión de diseño explícita, para quien quiere un modelo por fase):
+  pueden escribir `docs/`.
 - Con cualquier agente de Gentle AI: OpenCode y el guard niegan la escritura en `docs/`. Si la implementación descubre que
-  hace falta otro diseño, abre un CR y te pasa el turno a un agente de diseño.
+  hace falta otro diseño, abre un CR y te pide abrir su ventana de diseño.
 
 Los cambios de diseño se aceptan con `agd change approve CR-XXXX` (humano), que valida el baseline, sube su versión y
 registra la huella de cada archivo; el CI rechaza ediciones posteriores a esa aprobación.
@@ -58,7 +81,7 @@ registra la huella de cada archivo; el CI rechaza ediciones posteriores a esa ap
 |---|---|
 | `agd bmad status` | cualquiera (incluidos agentes) |
 | `agd bmad import <CR> [--from <dir>]` | agentes / humano (adjunta material de trabajo, p. ej. investigación en `_bmad-output/`, como evidencia del CR) |
-| `agd bmad install [--force] [--dry-run]` | humano |
+| `agd bmad install [--force] [--dry-run] [--no-skill-registry]` | humano (al terminar ejecuta `gentle-ai skill-registry refresh`, salvo con esa opción) |
 | `agd bmad prune` | humano |
 | `agd update bmad-method --all-projects` | humano (actualiza la versión fijada y todos los proyectos) |
 
