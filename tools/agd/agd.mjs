@@ -92,7 +92,7 @@ export function parseArgs(argv) {
 /** --met / --waived: a comma list of criterion IDs; a bare flag states nothing. */
 const stated = (v) => (v === true ? [] : list(v));
 const list = (v) => [v ?? []].flat().flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
-/** --evidence / --reason: repeatable, each value whole (commas are part of the text). */
+/** --evidence / --reason / --replay: repeatable, each value whole (commas are part of the text). */
 const entries = (v) => [v ?? []].flat().filter((x) => x !== true).map(String);
 
 export const HELP = `agd ${AGD_VERSION} — Architecture-Governed Development
@@ -192,12 +192,15 @@ Change requests:
   change promote <CR> [--by NAME] [--ack]   (human only) drafts → baseline, version bump
   change start <CR> | stop               (human only) mark the change being implemented
   change close <CR> [--status implemented|withdrawn] [--met all|AC-1,AC-2] [--waived AC-3] [--note TEXT]
-          [--evidence "AC-1=<command or file>: <result>"] [--reason "AC-3=<why>"]
+          [--replay "AC-1=<args>"] [--evidence "AC-1=<command or file>: <result>"] [--reason "AC-3=<why>"]
                                          (human only) implemented: every acceptance criterion stated as met
-                                         or waived. --evidence (repeatable) records how a met criterion was
+                                         or waived. --replay (repeatable) runs <verification.control_cli>
+                                         <args> without a shell before archiving and refuses on a non-zero
+                                         exit (CR_REPLAY_FAILED); CI replays it with the base ref's control
+                                         CLI. --evidence (repeatable) records how a met criterion was
                                          proved; --reason (repeatable) why one was waived (without "AC-n=":
-                                         every waived criterion). Required for each one when
-                                         verification.require_evidence is true
+                                         every waived criterion). Evidence (a replay counts) and reasons are
+                                         required for each one when verification.require_evidence is true
 
 BMAD (discovery & design skills, implementation skills removed):
   bmad install [--force] [--dry-run] [--no-skill-registry]
@@ -898,11 +901,13 @@ function changeCommand(root, gov, sub, rest, flags) {
         waived: stated(flags.waived),
         evidence: entries(flags.evidence),
         reasons: entries(flags.reason),
+        replay: entries(flags.replay),
       });
       if (activeChange(root)?.id === cr.id) stopChange(root);
       out(`✓ ${cr.id} closed as ${cr.meta.status} → ${cr.relDir}`);
       const { criteria_met: met, criteria_waived: waived } = cr.meta;
       if (met || waived) out(`  criteria met: ${[met ?? []].flat().join(", ") || "none"} · waived: ${[waived ?? []].flat().join(", ") || "none"}`);
+      for (const e of [cr.meta.criteria_replay ?? []].flat()) out(`  replay: ${e} (passed; CI replays it with the base ref's control CLI)`);
       for (const e of [cr.meta.criteria_evidence ?? []].flat()) out(`  evidence: ${e}`);
       for (const e of [cr.meta.criteria_waived_reasons ?? []].flat()) out(`  waived because: ${e}`);
       return;

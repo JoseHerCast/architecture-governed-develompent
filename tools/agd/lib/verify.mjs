@@ -14,6 +14,7 @@ import { CODE_EXT, assessDocumentation, isGovernedImplementation } from "./docsp
 import { suppressionsAdded } from "./garden.mjs";
 import { trustReport } from "./trust.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
+import { replayTimeoutSeconds, runReplay } from "./replay.mjs";
 import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
 
 class Report {
@@ -442,6 +443,53 @@ function showTreeDirs(root, ref, dir) {
 }
 
 /**
+ * Replayable evidence: every "criteria_replay" entry of a change request this diff closes as implemented (archived at
+ * head, not at base) runs again with the control CLI of the BASE ref's governance, never the head's, so a pull request
+ * can change the arguments it recorded but not the command they are given to. Runs in `root` (the checked-out head).
+ */
+function checkReplays(r, root, gov, base, head, stateAtBase, stateAtHead) {
+  const closed = [...stateAtHead].filter(([id, state]) => state === "archived" && stateAtBase.get(id) !== "archived").map(([id]) => id).sort();
+  const replays = closed.flatMap((id) => {
+    const meta = changeMetaAt(root, gov, head, "archived", id);
+    if (meta?.status !== "implemented") return [];
+    return [meta.criteria_replay ?? []].flat().map(String).map((entry) => {
+      const m = /^\s*(AC-\d+)\s*=\s*([\s\S]*)$/i.exec(entry);
+      return { cr: id, criterion: m ? m[1].toUpperCase() : "?", args: m ? m[2].trim() : entry };
+    });
+  });
+  if (!replays.length) return;
+  const label = (x) => `${x.cr} ${x.criterion}`;
+  if (gov.verification?.replay_in_ci === false) {
+    r.note("REPLAY_SKIPPED", `verification.replay_in_ci is false: ${replays.length} recorded replay(s) not run (${replays.map(label).join(", ")})`);
+    return;
+  }
+  const atBase = showFile(root, base, PATHS.governance);
+  const baseGov = atBase ? parseGovernance(atBase.toString("utf8"), `${base}:${PATHS.governance}`) : null;
+  const controlCli = String(baseGov?.verification?.control_cli ?? "").trim();
+  if (!controlCli) {
+    r.warn(
+      "REPLAY_UNAVAILABLE",
+      `${replays.length} recorded replay(s) (${replays.map(label).join(", ")}) cannot be re-run: the base ref has no verification.control_cli. Merge the governance change that sets it first, then close with --replay; or close with --evidence.`,
+      { replays },
+    );
+    return;
+  }
+  const timeoutSeconds = replayTimeoutSeconds(baseGov);
+  const passed = [];
+  for (const x of replays) {
+    let result;
+    try {
+      result = runReplay(root, controlCli, x.args, { timeoutSeconds });
+    } catch (e) {
+      result = { ok: false, command: `${controlCli} ${x.args}`, reason: e.message };
+    }
+    if (result.ok) passed.push(`${label(x)}: ${result.command}`);
+    else r.error("REPLAY_FAILED", `The replay of ${label(x)} failed in CI. Command: ${result.command} (base ref control CLI, no shell). Result: ${result.reason}.`, { cr: x.cr, criterion: x.criterion, command: result.command });
+  }
+  if (passed.length) r.note("REPLAY_OK", `${passed.length} recorded replay(s) passed with the base ref's control CLI: ${passed.join("; ")}`);
+}
+
+/**
  * Change-control gate for a diff (used in CI on pull requests).
  * options: { base, head, branch, prText, crs[], governanceSource, strict }
  * The diff is judged with the governance.json of the base ref; `working` is used only when the base has none,
@@ -598,6 +646,7 @@ export function verifyDiff(root, working, options = {}) {
       checkScope(r, impl, authorizing);
     }
   }
+  checkReplays(r, root, gov, base, head, stateAtBase, stateAtHead);
   // Strict mode is judged with the tolerated list of the governance the diff is judged with (the base ref's).
   if (options.strict) promoteWarnings(r, gov);
   return { report: r, base, files, refs: [...refs], implLines, governance: gov };

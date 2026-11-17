@@ -104,7 +104,7 @@ de implementación y que el código está dentro del alcance del CR. Detalle:
 | Criterios de aceptación | Qué significa "terminado": `- AC-1 [FR-3, BR-2]: …` | `agd change new … --criteria "FR-3,BR-2: …"` o la sección "Acceptance criteria" de `change.md` |
 | Digest | Qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención | `agd change digest CR-XXXX`; su texto, con `agd change diff CR-XXXX` |
 | Verificación | Lo que ejecutará el CI: el gate y el comando de verificación del proyecto | `agd verify --strict --diff origin/main` · `agd verify --checks` |
-| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`), con su evidencia (`--evidence`) o su razón (`--reason`) | `agd change close CR-XXXX --met all --evidence "AC-1=<comando>: <resultado>"` |
+| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`), con su evidencia (`--evidence`, o `--replay` que se vuelve a ejecutar) o su razón (`--reason`) | `agd change close CR-XXXX --met all --evidence "AC-1=<comando>: <resultado>"` |
 
 Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-aceptación-del-cr). Términos:
 [glossary.md](glossary.md). Si algo falla: [governance.md](governance.md#recuperación) y

@@ -106,7 +106,9 @@ When unsure between patch and design needed, choose design needed.
   check side effects, not only the screen, and say what you could not verify and why.
 - Finish with the result per criterion and the exact command for the user to type, listing what was met with its
   evidence and what was not delivered with its reason:
-  `!agd change close CR-XXXX --met AC-1,AC-2 --evidence "AC-1=<command or file>: <result>" --evidence "AC-2=<command or file>: <result>" --waived AC-3 --reason "AC-3=<why>"`.
+  `!agd change close CR-XXXX --met AC-1,AC-2 --replay "AC-1=<control CLI args>" --evidence "AC-2=<command or file>: <result>" --waived AC-3 --reason "AC-3=<why>"`.
+  Prefer `--replay` when one control CLI command (`verification.control_cli`) proves the criterion: close runs it
+  without a shell and CI runs it again; run it yourself first and check it exits 0.
   Never run it yourself.
 
 ## 6. Recurring mistakes (when asked, or after closing a change request)

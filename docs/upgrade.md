@@ -299,6 +299,25 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Si ya tenías archivos en `docs/verification/features/` | Ahora no son baseline: dejan de estar protegidos. Si eran diseño, muévelos fuera de ese directorio con un CR, o cambia `verification.feature_map_dir` |
 | Opcional: `/verificar` y registrar `control_cli` | Ver [verification.md](verification.md) |
 
+## Proyectos instalados antes de la evidencia reproducible
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Claves nuevas `verification.replay_timeout_seconds` (`120`) y `verification.replay_in_ci` (`true`) | Valores por defecto aunque tu `governance.json` no las tenga |
+| `agd change close --replay "AC-n=<argumentos>"` | Opcional. Ejecuta `<control_cli> <argumentos>` sin shell antes de archivar (`CR_REPLAY_FAILED`) y cuenta como evidencia para `require_evidence` y la confianza. Los cierres con `--evidence` siguen igual |
+| `agd verify --diff` | Solo si un CR que cierra el PR tiene `criteria_replay`: lo repite con la `control_cli` de la rama base (`REPLAY_FAILED`, `REPLAY_UNAVAILABLE`, `REPLAY_OK`). Sin `--replay`, nada cambia |
+| `agd plan` y la skill `engineering-verify` | Con `control_cli`, el comando de cierre propone `--replay` |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Nada obligatorio | Un proyecto que no usa `--replay` no nota el cambio |
+| Si la CLI de control se lanza con un *shim* `.cmd` en Windows o necesita variables de entorno | El replay corre sin shell y con un entorno reducido: usa `node <script>` como `control_cli` y lee la configuración de archivos del proyecto ([verification.md](verification.md#cómo-se-ejecuta)) |
+| Si la CLI de control necesita la aplicación en marcha | Levántala en el workflow antes de `verify --strict --diff`, o `"replay_in_ci": false` |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

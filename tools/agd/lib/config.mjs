@@ -202,6 +202,11 @@ export const DEFAULT_GOVERNANCE = {
     // true: "agd change close --status implemented" needs --evidence for every met criterion and --reason for
     // every waived one (CR_EVIDENCE_MISSING). false: evidence is optional and recorded when given.
     require_evidence: false,
+    // "agd change close --replay AC-n=<args>" runs <control_cli> <args> (no shell); a replay that runs longer fails.
+    replay_timeout_seconds: 120,
+    // true: "agd verify --diff" replays the criteria_replay of every change request the diff closes, with the
+    // control_cli of the base ref (REPLAY_FAILED, REPLAY_UNAVAILABLE). false: CI only notes that it skipped them.
+    replay_in_ci: true,
   },
   garden: {
     // Text that marks a lint or type-check suppression in a code line ("agd garden", SUPPRESSION_ADDED in CI).

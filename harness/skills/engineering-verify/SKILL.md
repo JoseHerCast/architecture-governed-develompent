@@ -47,8 +47,13 @@ closes as implemented, on the maintenance routine, or when `agd verify` reports 
    `## Gotchas`, optional `## Evidence` (a sample run). Keep `DIR/README.md` as the index. Run
    `node .engineering/agd/agd.mjs verify` until no `FEATURE_MAP_*` warning remains.
 3. **Prove a change.** For each criterion in `agd plan <CR>`: run `CLI doctor`, exercise the user path from its
-   "Driving it" recipe, check side effects (data stored, messages sent, logs), not only what is shown. Record
-   `AC-n=<command or file>: <result>`; a criterion you could not drive gets a test and a stated reason.
+   "Driving it" recipe, check side effects (data stored, messages sent, logs), not only what is shown.
+   Prefer replayable evidence: when one control CLI command proves the criterion, record its arguments as
+   `--replay "AC-n=<args>"` (no CLI prefix). `close` runs `CLI <args>` without a shell before archiving and CI runs it
+   again with the base branch's CLI, so the command must exit non-zero when the check fails, create its own state
+   (no earlier session or data), be deterministic and finish within `verification.replay_timeout_seconds`. If no
+   such command exists, add a check subcommand to the CLI (for example `check-triage --alert 42`). Otherwise record
+   `AC-n=<command or file>: <result>` as `--evidence`; a criterion you could not drive gets a test and a stated reason.
 4. **Maintain.** After each implemented CR and on a routine: rerun each entry's "Driving it", fix drift, add new
    journeys, delete entries of superseded ones, and record new gotchas.
 
@@ -57,8 +62,10 @@ closes as implemented, on the maintenance routine, or when `agd verify` reports 
 - Per criterion: met or not met, the evidence line, and what could not be verified and why.
 - Feature map files changed, and any remaining `FEATURE_MAP_*` warning.
 - The exact close command for the user, never run by you:
-  `!agd change close CR-XXXX --met AC-1,AC-2 --evidence "AC-1=<command>: <result>" --evidence "AC-2=<file>: <result>"`
-  (add `--waived AC-3 --reason "AC-3=<why>"` for what was not delivered).
+  `!agd change close CR-XXXX --met AC-1,AC-2 --replay "AC-1=<control CLI args>" --evidence "AC-2=<file>: <result>"`
+  (`--replay` for what the control CLI proves, `--evidence` for the rest; add `--waived AC-3 --reason "AC-3=<why>"`
+  for what was not delivered). Run each replay yourself first (`CLI <args>`, exit code 0) so the close does not fail
+  with `CR_REPLAY_FAILED`.
 
 ## References
 

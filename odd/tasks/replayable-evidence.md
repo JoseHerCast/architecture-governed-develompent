@@ -1,0 +1,84 @@
+# Feature: replayable evidence
+
+Branch: `feat/replayable-evidence` (from `master` at e8ef0e6). Work in progress only: when done, `master` is
+fast-forwarded and the branch deleted.
+Engram mirror: `odd/replayable-evidence/tasks` (pending: Engram disconnected when this file was created).
+Source: gap analysis after `mistakes-to-rules` (session of 2026-11-17), measured against Lauren Tan's methodology.
+Delivery: everything on `master`; no chained PRs. Every task ships with its user documentation.
+
+## Objective
+
+Trust is measured, not declared: the evidence an agent records when closing a CR is re-executed by CI, CI
+outcomes become repository data that feed `agd garden` and trust, and every rule that comes out of a garden
+finding is checked for effect and kept honest by the past mistakes it must still catch.
+
+## Problem
+
+- `change close --evidence` stores free text (`AC-1=npm test: 3 passed`). Nobody re-runs it, so a weak model can
+  claim a criterion and raise its component's trust with invented data.
+- agd never records CI outcomes, so the most objective failure signal is lost to `garden` and trust.
+- `garden` proposes rules but never measures whether mistakes dropped after a rule landed, and nothing keeps the
+  mistakes that motivated a rule as regression cases.
+
+## Decisions
+
+- Replay never executes PR-authored shell text. A new `--replay "AC-n=<args>"` stores only arguments; the command
+  is `verification.control_cli` taken from the base ref's governance, run with `execFile` (no shell), a timeout
+  and a reduced environment. Pass = exit code 0. The app's control CLI contract says each command exits non-zero
+  when its check fails and creates its own state.
+- `change close` runs each replay before archiving and refuses on failure; the result is recorded as evidence.
+- CI results enter the repository through a human command, `agd ci import`, that reads the JSON of
+  `gh run list` (agd stays offline and dependency-free) and writes a human-only file. Trust stays computed from
+  repository data only, so every clone gets the same number.
+- Rule effectiveness compares the same signals in equal windows before and after the baseline history entry that
+  added the rule. Regression fixtures live outside governed and normative paths and are checked by
+  `agd verify --checks`; only architecture rules (which agd evaluates itself) get fixtures in this feature.
+
+## Tasks
+
+- [x] T1 Replayable evidence
+  - `change close --replay "AC-n=<args>"` (repeatable): stored as `criteria_replay`; close runs
+    `<control_cli> <args>` without a shell, timeout `verification.replay_timeout_seconds` (default 120), and
+    refuses with `CR_REPLAY_FAILED` on non-zero exit; a passing replay counts as evidence for `require_evidence`
+  - CI (`verify --diff`): for each CR the PR closes, replays every `criteria_replay` entry with the base ref's
+    `control_cli`; `REPLAY_FAILED` (error) on failure, `REPLAY_UNAVAILABLE` (warning) when replays exist and the
+    base has no `control_cli`; switch `verification.replay_in_ci` (default true)
+  - `agd plan` close template shows `--replay` when a control CLI exists
+  - docs: verification.md (contract: exit codes, self-contained state, no shell), governance, glossary,
+    error codes, README, workflow, upgrade notes, engineering-verify skill
+- [ ] T2 CI results as a signal
+  - `agd ci import [--file <path>|-]` reads `gh run list --json databaseId,headBranch,headSha,conclusion,name,createdAt,event`
+    output, attributes each run to a CR (branch pattern, then `Change-Request:` trailer of the head commit), and
+    merges into `.engineering/ci-results.json` (human-only, deduplicated by run id)
+  - `garden` signal `ci_failed`; trust: a CR with a failed run is not clean
+  - docs: governance, glossary, error codes, README, upgrade notes, a scheduled-import recipe
+- [ ] T3 Rule effectiveness and regression fixtures
+  - `garden` section "rules": for each rule added in baseline history, mistakes in its components before and
+    after (equal windows): `effective`, `no change`, `worse`, `too early`
+  - fixtures `.engineering/rule-fixtures/<name>.json` (`rule`, virtual `files`, `expect`): `agd verify --checks`
+    fails `RULE_FIXTURE_NOT_CAUGHT` when the named rule does not flag the fixture; `garden` suggests adding one
+    when a finding becomes a rule
+  - docs: governance "Del error a la regla", glossary, error codes, README
+- [ ] T4 Live check with a real cheap model, recorded in compatibility.md
+
+## Acceptance criteria
+
+1. Evidence recorded with `--replay` is re-executed by CI with the base ref's control CLI, without a shell.
+2. A PR cannot change the replayed command prefix, and a failing replay fails the strict gate.
+3. CI outcomes imported into the repository change `garden` and trust identically on every clone.
+4. `garden` says, for each rule that came from a finding, whether mistakes dropped afterwards.
+5. An architecture rule with a fixture fails the checks gate when it stops catching that fixture.
+6. Every new command, flag, key and code is in `agd help`, the docs and the error-code catalog; tests pass.
+
+## Progress
+
+| Task | Route | Status | Evidence |
+|---|---|---|---|
+| T1 | delegated writer (2+ non-trivial files) | done | RED: replay.test.mjs failed to load, then 10/11 failed for the expected reasons, then the catalog test; GREEN: npm test 234/234 (parent re-ran) and `npm run test:host` 5/5 (writer). New lib/replay.mjs: quote-aware `splitArgs` (stored front-matter form is what runs, so close and CI replay the same args), `spawnSync` with `shell: false`, `verification.replay_timeout_seconds` (120), reduced env. Close refuses with `CR_REPLAY_FAILED`; a passing replay records `AC-n=replay: <args> (exit 0)` and satisfies `require_evidence` and trust. CI replays CRs closed by the PR with `control_cli` read directly from the base ref file (never the head); `replay_in_ci` comes from base governance. `REPLAY_FAILED` error; `REPLAY_UNAVAILABLE` warning not tolerated by default (unreproduced evidence must not pass as reproducible); notes `REPLAY_OK`, `REPLAY_SKIPPED`. Known limit: the control CLI script lives in the repo, so a PR can change it; mitigation `human_only_paths`, documented. |
+| T2 | delegated writer | pending | |
+| T3 | delegated writer | pending | |
+| T4 | inline (bounded live run) | pending | |
+
+## Next step
+
+T2 with one delegated writer.

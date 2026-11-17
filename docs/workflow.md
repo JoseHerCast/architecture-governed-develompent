@@ -150,11 +150,14 @@ historias y `/arquitectura CR-0001` (`agd-architect`) para la arquitectura; lueg
 6. Declaras los criterios, con la evidencia que te dio `agd`; es el último commit de la rama:
 
    ```text
-   !agd change close CR-0002 --met all --evidence "AC-1=node tools/control-app.mjs send 'open alert 42' --json: source shown" --evidence "AC-2=tests/enrichment/fallback.test.mjs: 3 passed"
+   !agd change close CR-0002 --met all --replay "AC-1=check-enrichment --alert 42" --evidence "AC-2=tests/enrichment/fallback.test.mjs: 3 passed"
    ```
 
-   Si alguno no se entregó a sabiendas: `--met AC-1 --waived AC-2 --reason "AC-2=<por qué>"`. La evidencia es
-   opcional salvo con `verification.require_evidence: true` (`CR_EVIDENCE_MISSING`). Después, PR y merge. Si el CR
+   `--replay` ejecuta ahí mismo `<verification.control_cli> check-enrichment --alert 42`, sin shell: si no sale con
+   0, el cierre falla (`CR_REPLAY_FAILED`) y no se archiva nada; el gate del PR lo repite con la CLI de control de la
+   rama base ([verification.md](verification.md#evidencia-reproducible---replay)). Si alguno no se entregó a
+   sabiendas: `--met AC-1 --waived AC-2 --reason "AC-2=<por qué>"`. La evidencia es opcional salvo con
+   `verification.require_evidence: true` (`CR_EVIDENCE_MISSING`). Después, PR y merge. Si el CR
    cambió un journey, `/verificar` pone al día su entrada del mapa de funcionalidades.
 
 **Con agentes de diseño separados (solo si quieres un modelo por fase):**

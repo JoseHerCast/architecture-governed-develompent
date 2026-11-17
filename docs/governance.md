@@ -384,8 +384,9 @@ cierra sin `--met` ni `--waived`: usarlos ahí es un error. Un cierre con `--sta
 | Código | Cuándo | Qué hacer |
 |---|---|---|
 | `CR_CRITERIA_UNSTATED` | Falta declarar algún criterio | Añadirlo a `--met` o a `--waived` (o usar `--met all`) |
-| `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` / `--evidence` en un CR sin criterios; o una evidencia o razón no empieza por un criterio que corresponda | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
-| `CR_EVIDENCE_MISSING` | Con `verification.require_evidence: true`, falta la evidencia de un criterio cumplido o la razón de uno dispensado | Añadir la opción que da el mensaje |
+| `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` / `--evidence` / `--replay` en un CR sin criterios; o una evidencia, reproducción o razón no empieza por un criterio que corresponda | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
+| `CR_EVIDENCE_MISSING` | Con `verification.require_evidence: true`, falta la evidencia (o la reproducción) de un criterio cumplido o la razón de uno dispensado | Añadir la opción que da el mensaje |
+| `CR_REPLAY_FAILED` | Un `--replay` terminó con salida distinta de 0, superó el tiempo o no arrancó; o no hay `verification.control_cli`. No se archiva nada | Corregir el comportamiento o los argumentos y cerrar de nuevo |
 
 **Evidencia.** `--evidence "AC-1=<comando o archivo>: <resultado>"` (se repite, una por criterio cumplido) y
 `--reason "AC-3=<por qué>"` (una por criterio dispensado; sin `AC-n=`, vale para todos los dispensados) quedan en el
@@ -393,11 +394,20 @@ cierra sin `--met` ni `--waived`: usarlos ahí es un error. Un cierre con `--sta
 `"verification": { "require_evidence": true }`: entonces falta una y el cierre falla con `CR_EVIDENCE_MISSING`.
 Detalle: [verification.md](verification.md#evidencia-al-cerrar).
 
+**Evidencia reproducible.** `--replay "AC-1=<argumentos>"` (se repite, solo criterios cumplidos) guarda los
+argumentos de la CLI de control en `criteria_replay`. `close` ejecuta `<verification.control_cli> <argumentos>` desde
+la raíz, sin shell, con un entorno reducido y con el tiempo máximo `verification.replay_timeout_seconds` (120 s), antes
+de archivar: si sale con un código distinto de 0, falla con `CR_REPLAY_FAILED` y no archiva nada. Si pasa, cuenta como
+evidencia (`AC-1=replay: <argumentos> (exit 0)`, salvo que ese criterio tenga su propio `--evidence`). El gate del PR
+la vuelve a ejecutar con la `control_cli` de la rama base ([gate de un PR](#qué-revisa-el-gate-de-un-pr-agd-verify---diff-originmain)). Contrato y
+seguridad: [verification.md](verification.md#evidencia-reproducible---replay).
+
 ```text
-!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3   --evidence "AC-1=node tools/control-app.mjs send 'triage 42' --json: status ok, incident created"   --evidence "AC-2=tests/triage/duplicates.test.mjs: 6 passed" --reason "AC-3=needs the production feed"
+!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3   --replay "AC-1=check-triage --alert 42"   --evidence "AC-2=tests/triage/duplicates.test.mjs: 6 passed" --reason "AC-3=needs the production feed"
 ```
 
-`close` es una declaración humana: no ejecuta tests ni `ci.verification_command`. La evidencia la da el gate
+`close` es una declaración humana: no ejecuta tests ni `ci.verification_command`, solo los `--replay` que se le dan.
+La evidencia de los tests la da el gate
 ([`verify --checks`](#comando-de-verificación-del-proyecto-verify---checks)), que bloquea el merge.
 
 **Cuándo cerrar.** Como último commit de la rama del CR, antes del merge: así el PR contiene el diseño, la aprobación,
@@ -467,6 +477,11 @@ el guard guarda en memoria el contenido de las rutas normativas y solo humanas; 
 - **Gobierno de la rama base:** el diff se juzga con el `governance.json` de la rama base, no con el del PR. Si el PR
   lo modifica, el gate avisa `GOVERNANCE_CHANGED` y los valores nuevos aplican después del merge. Si la base no tiene
   `governance.json` (primera adopción), se usa el del PR.
+- **Evidencia reproducible:** por cada CR que el PR cierra como `implemented`, vuelve a ejecutar sus
+  `criteria_replay` con la `verification.control_cli` de la rama base, nunca la del PR, sin shell. Uno que falla es
+  `REPLAY_FAILED` (error); si la base no tiene `control_cli`, `REPLAY_UNAVAILABLE` (aviso no tolerado). Los que
+  pasan quedan en la nota `REPLAY_OK`. Se desactiva con `verification.replay_in_ci: false`
+  ([verification.md](verification.md#evidencia-reproducible---replay)).
 - Todo es configurable en `.engineering/governance.json` (`design_agents`, `normative_paths`, `implementation_paths`,
   `change_control.exempt_paths`, umbrales).
 
@@ -992,7 +1007,9 @@ control de cada aplicación: la exige, define su contrato y registra su uso. Gu�
 "verification": {
   "control_cli": "node tools/control-app.mjs",          // vacío: el proyecto no tiene CLI de control
   "feature_map_dir": "docs/verification/features",      // una entrada por UJ-n
-  "require_evidence": false                             // true: close exige --evidence y --reason
+  "require_evidence": false,                            // true: close exige --evidence (o --replay) y --reason
+  "replay_timeout_seconds": 120,                        // tiempo máximo de cada --replay
+  "replay_in_ci": true                                  // verify --diff reproduce los --replay de los CR que cierra
 }
 ```
 
@@ -1000,7 +1017,9 @@ control de cada aplicación: la exige, define su contrato y registra su uso. Gu�
 |---|---|
 | `control_cli` | `agd plan` añade `<control_cli> doctor` a las verificaciones del cierre; el agente la usa para recorrer cada criterio |
 | `feature_map_dir` | `agd plan` copia la sección `## Driving it` de cada journey en su criterio; `agd verify` avisa con `FEATURE_MAP_*` |
-| `require_evidence` | `agd change close` exige evidencia por criterio cumplido y razón por dispensado (`CR_EVIDENCE_MISSING`) |
+| `require_evidence` | `agd change close` exige evidencia (un `--replay` cuenta) por criterio cumplido y razón por dispensado (`CR_EVIDENCE_MISSING`) |
+| `replay_timeout_seconds` | Tiempo máximo de cada `--replay`, al cerrar y en el CI |
+| `replay_in_ci` | `agd verify --diff` reproduce los `criteria_replay` de los CR que cierra el PR, con la `control_cli` de la rama base (`REPLAY_FAILED`, `REPLAY_UNAVAILABLE`); `false`: nota `REPLAY_SKIPPED` |
 
 **Por qué el mapa no es normativo aunque viva en `docs/`.** El baseline cambia solo con un CR aprobado, y eso está
 bien para lo que *debe* ser. El mapa dice *cómo llegar y cómo manejar* cada journey en la aplicación de hoy: cambia
@@ -1043,7 +1062,7 @@ trust = CR limpios / CR implementados que alcanzan el componente
 | Ventana | Los implementados con `closed_at` en los últimos `trust.window_days` días. Si en la ventana hay menos de `trust.min_crs`, cuentan los últimos `trust.min_crs` implementados |
 | Desconocida | Con menos de `trust.min_crs` CR implementados en total, la confianza es `unknown`: no baja |
 | CR limpio | Sin criterios dispensados (`criteria_waived`), su aprobación no necesitó `--ack` (`history[].acknowledged` de `baseline.json`) y ningún commit de revert lo cita (*trailer* `Change-Request:` del revert o del commit revertido) |
-| Con `verification.require_evidence: true` | Además, cada criterio cumplido tiene evidencia (`criteria_evidence`). Con `false`, la evidencia no cuenta |
+| Con `verification.require_evidence: true` | Además, cada criterio cumplido tiene evidencia (`criteria_evidence` o `criteria_replay`). Con `false`, la evidencia no cuenta |
 
 Cada CR que no es limpio lleva su motivo (`waived AC-2`, `its acceptance needed --ack`,
 `reverted (commit abc1234)`, `AC-1 met without evidence`). `agd garden --json` los da en

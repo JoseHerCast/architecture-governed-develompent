@@ -3,7 +3,8 @@
 agd comprueba que el código respeta el diseño. Esta guía añade la otra mitad: que un agente demuestre que la
 aplicación **funciona**, recorriéndola como un usuario. Hacen falta tres piezas: una CLI de control que el proyecto
 escribe, un mapa de funcionalidades con una entrada por *user journey* (`UJ-n`), y la evidencia por criterio al cerrar
-el CR.
+el CR. La mejor evidencia es reproducible: `--replay` guarda los argumentos de la CLI de control, `close` los ejecuta
+antes de archivar y el CI los vuelve a ejecutar en cada PR.
 
 ## Ruta rápida
 
@@ -17,10 +18,11 @@ el CR.
 2. `/verificar` otra vez: el agente escribe una entrada del mapa por cada `UJ-n` aceptado, en
    `docs/verification/features/`, hasta que `agd verify` no muestra avisos `FEATURE_MAP_*`.
 3. Desde entonces, `agd plan CR-XXXX` trae la receta de cada criterio y el agente termina con el comando de cierre
-   con evidencia, que escribes tú:
+   con evidencia, que escribes tú. `--replay` para lo que demuestra la CLI de control (se vuelve a ejecutar),
+   `--evidence` para lo demás:
 
    ```text
-   !agd change close CR-0007 --met AC-1,AC-2 --evidence "AC-1=node tools/control-app.mjs send 'triage 42' --json: incident INC-7 created" --evidence "AC-2=tests/triage.test.mjs: 6 passed"
+   !agd change close CR-0007 --met AC-1,AC-2 --replay "AC-1=check-triage --alert 42" --evidence "AC-2=tests/triage.test.mjs: 6 passed"
    ```
 
 ## Por qué
@@ -86,7 +88,9 @@ Cuando existe, un humano la registra en `.engineering/governance.json`:
 |---|---|---|
 | `control_cli` | `""` | Prefijo del comando, desde la raíz del proyecto. Con valor, `agd plan` añade `<control_cli> doctor` al cierre |
 | `feature_map_dir` | `docs/verification/features` | Directorio del mapa de funcionalidades |
-| `require_evidence` | `false` | `true`: `agd change close` exige evidencia por criterio cumplido (`CR_EVIDENCE_MISSING`) |
+| `require_evidence` | `false` | `true`: `agd change close` exige evidencia por criterio cumplido (`CR_EVIDENCE_MISSING`); un `--replay` cuenta como evidencia |
+| `replay_timeout_seconds` | `120` | Tiempo máximo de cada `--replay`, al cerrar y en el CI; si se supera, falla |
+| `replay_in_ci` | `true` | `agd verify --diff` reproduce los `--replay` de los CR que cierra el PR. `false`: solo una nota (`REPLAY_SKIPPED`) |
 
 ## El mapa de funcionalidades
 
@@ -186,7 +190,8 @@ Verify against the running app (feature map, not normative):
 ...
 - node tools/control-app.mjs doctor (the app's control CLI: the running app is ready before you verify a criterion with it)
 Report: one line per criterion ID, met or not met, with the test or evidence.
-Close command for the user (one --evidence per met criterion; --reason for a waived one): agd change close CR-0002 --met AC-1,AC-2 --evidence "AC-n=<command or file>: <result>"
+Close command for the user (one --evidence per met criterion, or --replay when the control CLI proves it (preferred: CI re-runs it); --reason for a waived one): agd change close CR-0002 --met AC-1,AC-2 --replay "AC-n=<args>" --evidence "AC-n=<command or file>: <result>"
+--replay runs "node tools/control-app.mjs <args>" from the project root without a shell before closing; it must exit 0 and create its own state.
 ```
 
 ## El listón de prueba
@@ -204,6 +209,7 @@ Un criterio se da por cumplido contra la aplicación cuando el agente:
 
 | Opción | Formato | Queda en el *front matter* del CR archivado |
 |---|---|---|
+| `--replay` (se repite) | `"AC-1=<argumentos de la CLI de control>"`, solo criterios cumplidos. Se ejecuta antes de archivar | `criteria_replay`; y en `criteria_evidence`, `AC-1=replay: <argumentos> (exit 0)` si ese criterio no tiene `--evidence` propio |
 | `--evidence` (se repite) | `"AC-1=<comando o archivo>: <resultado>"`, solo criterios cumplidos | `criteria_evidence` |
 | `--reason` (se repite) | `"AC-3=<por qué no se entregó>"`, solo criterios dispensados; sin `AC-n=`, vale para todos los dispensados | `criteria_waived_reasons` |
 
@@ -216,8 +222,67 @@ Un criterio se da por cumplido contra la aplicación cuando el agente:
 - Sin `require_evidence` (por defecto), la evidencia es opcional y se guarda si se da. `agd garden` lo recuerda con
   una nota: los criterios se cierran sin evidencia registrada. La puntuación no cambia.
 - Con `"verification": { "require_evidence": true }`, falta una evidencia o una razón y el cierre falla con
-  `CR_EVIDENCE_MISSING`, que da la opción exacta que falta.
+  `CR_EVIDENCE_MISSING`, que da la opción exacta que falta. Un `--replay` que pasa cuenta como evidencia.
 - El agente termina su informe con el comando de cierre completo, con la evidencia, para que lo escribas tú.
+
+## Evidencia reproducible (`--replay`)
+
+`--evidence` es texto libre: nadie lo vuelve a ejecutar, así que un agente podría declarar un resultado inventado y
+subir la confianza de su componente. `--replay` guarda solo los **argumentos** de la CLI de control; el comando lo
+pone siempre la gobernanza.
+
+```text
+!agd change close CR-0007 --met AC-1,AC-2 --replay "AC-1=check-triage --alert 42" --replay "AC-2=check-dedup --json"
+```
+
+| Momento | Qué ejecuta | Con qué `control_cli` | Si falla |
+|---|---|---|---|
+| `agd change close` | `<control_cli> <argumentos>` por cada `--replay`, antes de archivar | El de `governance.json` del árbol de trabajo | `CR_REPLAY_FAILED`; no se archiva nada |
+| `agd verify --diff` (CI) | Los `criteria_replay` de cada CR que el PR cierra como `implemented` | El de la **rama base**, nunca el del PR | `REPLAY_FAILED` (error). Sin `control_cli` en la base: `REPLAY_UNAVAILABLE` |
+
+### El contrato del comando reproducible
+
+| Regla | Por qué |
+|---|---|
+| **Sale con 0 si la comprobación pasa, con otro código si falla** | Es el único resultado que agd lee. Imprimir `{"ok":false}` y salir con 0 cuenta como aprobado |
+| **Crea su propio estado** | En el CI no hay sesión previa: el comando prepara los datos que necesita (o usa datos fijos) y no depende de un comando anterior |
+| **Determinista** | Mismo código, mismo resultado. Espera a la condición, no un tiempo fijo que a veces basta |
+| **Rápido** | Por debajo de `verification.replay_timeout_seconds` (120 s por defecto) |
+| **Sin shell** | Los argumentos llegan tal cual: `;`, `&&`, `\|`, `$VAR` o `>` son texto. Las comillas simples o dobles agrupan palabras y se quitan |
+
+Un subcomando de comprobación (`check-triage --alert 42`) que maneja la aplicación y verifica sus efectos encaja
+mejor que una secuencia de `send` y `snapshot`.
+
+### Cómo se ejecuta
+
+- Desde la raíz del proyecto, sin shell: el primer elemento de `control_cli` es el ejecutable (`node`, `python`…).
+  En Windows, un *shim* `.cmd` (como `npm`) no arranca sin shell: usa `node <script>`.
+- Con un entorno reducido: solo `PATH`, `PATHEXT`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`,
+  `TMPDIR` y `CI`. Los secretos del entorno de quien ejecuta no llegan; la CLI de control lee su configuración de
+  archivos del proyecto o usa valores por defecto.
+- Con el tiempo máximo `verification.replay_timeout_seconds`.
+- Se ejecutan los argumentos guardados: el *front matter* cambia `"` por `'` y quita los espacios antes de `#`, y
+  `close` ejecuta ya esa versión, así que el CI repite exactamente lo mismo.
+
+### En el CI
+
+`agd verify --diff` (el paso `verify --strict --diff` de `engineering-gates.yml`) reproduce, en el árbol del PR, los
+`criteria_replay` de los CR que pasan a `archived` como `implemented` en ese PR. Si la CLI de control necesita la
+aplicación en marcha, el workflow la levanta antes de ese paso; si no es posible, `"replay_in_ci": false` lo
+desactiva (queda la nota `REPLAY_SKIPPED`) y la reproducción solo ocurre al cerrar.
+
+`REPLAY_UNAVAILABLE` no está tolerado en `--strict`. Aparece cuando el mismo PR añade `control_cli` y cierra con
+`--replay`: integra antes el cambio de `governance.json` (requiere revisión humana y solo se aplica después del
+merge), o cierra ese CR con `--evidence`. Tolerarlo dejaría pasar como reproducible una evidencia que nadie ha
+reproducido.
+
+### Por qué es seguro
+
+- Un PR no puede cambiar el prefijo del comando: `control_cli` se lee de la rama base, como `ci.verification_command`.
+- Un PR sí elige los argumentos, pero sin shell no puede encadenar otro programa: solo pasa texto a la CLI de
+  control. Lo que la CLI hace con ese texto es código del proyecto, revisado como cualquier otro.
+- Límite conocido: el PR puede modificar el código de la propia CLI de control, porque vive en el repositorio. Ese
+  cambio se ve en el diff y lo revisa un humano; para blindarlo, añade su ruta a `human_only_paths`.
 
 ## Mantenimiento
 
@@ -231,7 +296,9 @@ El mapa solo sirve si está al día. Ejecuta `/verificar` (o pide al agente la s
 ## Qué no hace agd
 
 - No escribe la CLI de control de tu aplicación: la escribe el agente (con la skill) o tú, como código del proyecto.
-- No ejecuta la CLI ni la aplicación: ni en `verify`, ni en el CI, ni al cerrar. Para eso está
-  `ci.verification_command` ([governance.md](governance.md#comando-de-verificación-del-proyecto-verify---checks)).
-- No comprueba que la evidencia sea cierta: `close` es una declaración humana; la evidencia la hace auditable.
+- No ejecuta la CLI de control por su cuenta: solo los `--replay` registrados al cerrar (y, en el CI, los de los CR
+  que cierra el PR). Para tests, linters y build está `ci.verification_command`
+  ([governance.md](governance.md#comando-de-verificación-del-proyecto-verify---checks)).
+- No comprueba que una `--evidence` de texto sea cierta: `close` es una declaración humana y la evidencia la hace
+  auditable. Lo que deba poder comprobarse, va con `--replay`.
 - No hace normativo el mapa: no autoriza nada y no manda sobre el baseline.

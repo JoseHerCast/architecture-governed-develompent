@@ -16,6 +16,7 @@ import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
 import { git } from "./git.mjs";
+import { replayTimeoutSeconds, runReplay, splitArgs } from "./replay.mjs";
 import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, parseJsonc, readJsonc, sha256, slugify, today, toPosix, writeJson } from "./util.mjs";
 
 export const CHANGE_TYPES = ["patch", "feature", "structural"];
@@ -1115,10 +1116,19 @@ function keyedEntries(cr, values, flag) {
  * A reason without "AC-n=" explains every waived criterion that has no reason of its own. With
  * verification.require_evidence, each met criterion needs evidence and each waived one a reason.
  */
-function statedEvidence(cr, gov, known, stated, evidence, reasons) {
+function statedEvidence(cr, gov, known, stated, evidence, reasons, replay = []) {
   const { criteria_met: met = [], criteria_waived: waived = [] } = stated;
   const given = keyedEntries(cr, evidence, "--evidence");
-  const wrong = given.filter((e) => !met.includes(e.id)).map((e) => (known.includes(e.id) ? `${e.id} is not stated as met (evidence proves a met criterion; explain a waived one with --reason)` : `${e.id} is not a criterion of ${cr.id}`));
+  const replays = keyedEntries(cr, replay, "--replay");
+  const notMet = (flag) => (e) => (known.includes(e.id) ? `${e.id} is not stated as met (${flag} proves a met criterion; explain a waived one with --reason)` : `${e.id} is not a criterion of ${cr.id}`);
+  const wrong = [...given.filter((e) => !met.includes(e.id)).map(notMet("--evidence")), ...replays.filter((e) => !met.includes(e.id)).map(notMet("--replay"))];
+  for (const e of replays) {
+    try {
+      if (!splitArgs(e.text).length) wrong.push(`--replay for ${e.id} has no arguments`);
+    } catch (err) {
+      wrong.push(`--replay for ${e.id}: ${err.message}`);
+    }
+  }
   const keyed = reasons.filter((r) => EVIDENCE.test(String(r)));
   const plain = reasons.filter((r) => !EVIDENCE.test(String(r))).map(frontmatterSafe).filter(Boolean);
   const why = keyedEntries(cr, keyed, "--reason");
@@ -1129,20 +1139,42 @@ function statedEvidence(cr, gov, known, stated, evidence, reasons) {
   }
   for (const id of waived) if (!why.some((r) => r.id === id)) why.push(...plain.map((text) => ({ id, text })));
   if (gov.verification?.require_evidence === true) {
-    const noEvidence = met.filter((id) => !given.some((e) => e.id === id));
+    const noEvidence = met.filter((id) => !given.some((e) => e.id === id) && !replays.some((e) => e.id === id));
     const noReason = waived.filter((id) => !why.some((r) => r.id === id));
     if (noEvidence.length || noReason.length) {
       throw new AgdError(
         `Cannot close ${cr.id} as implemented (CR_EVIDENCE_MISSING): verification.require_evidence is on. Missing: ${[
-          ...noEvidence.map((id) => `evidence for ${id} (--evidence "${id}=<command or file>: <result>")`),
+          ...noEvidence.map((id) => `evidence for ${id} (--replay "${id}=<control CLI args>" or --evidence "${id}=<command or file>: <result>")`),
           ...noReason.map((id) => `a reason for waived ${id} (--reason "${id}=<why it was not delivered>")`),
         ].join("; ")}.`,
         { code: "CR_EVIDENCE_MISSING" },
       );
     }
   }
+  // A replay is evidence too, recorded as such unless the criterion has evidence of its own.
+  const recorded = [...given, ...replays.filter((e) => !given.some((g) => g.id === e.id)).map((e) => ({ id: e.id, text: `replay: ${e.text} (exit 0)` }))];
   const ordered = (entries) => known.flatMap((id) => entries.filter((e) => e.id === id).map((e) => `${e.id}=${e.text}`));
-  return { criteria_evidence: ordered(given), criteria_waived_reasons: ordered(why) };
+  return { criteria_evidence: ordered(recorded), criteria_waived_reasons: ordered(why), criteria_replay: ordered(replays) };
+}
+
+/**
+ * Run each "AC-n=<args>" replay with verification.control_cli before anything is archived; the first failure
+ * refuses the close (CR_REPLAY_FAILED). The args run are the ones stored (front-matter safe), so CI replays the same.
+ */
+function runReplays(root, gov, cr, replays) {
+  const controlCli = String(gov.verification?.control_cli ?? "").trim();
+  const timeoutSeconds = replayTimeoutSeconds(gov);
+  for (const entry of replays) {
+    const [, id, args] = EVIDENCE.exec(entry);
+    const r = runReplay(root, controlCli, args, { timeoutSeconds });
+    if (!r.ok) {
+      throw new AgdError(
+        `Cannot close ${cr.id} (CR_REPLAY_FAILED): the replay of ${id} failed. Command: ${r.command || `<control_cli> ${args}`} (run from the project root, no shell). Result: ${r.reason}. ` +
+          `Nothing was archived. Fix the behaviour or the arguments and close again; the control CLI must exit 0 when the check passes.`,
+        { code: "CR_REPLAY_FAILED" },
+      );
+    }
+  }
 }
 
 /** Add block lists to a document's front matter: one quoted item per line, so commas and colons survive a re-read. */
@@ -1157,7 +1189,7 @@ function setFrontmatterLists(text, lists) {
 // Closing never runs ci.verification_command: "implemented" is a human statement about the criteria (met or
 // waived), made by whoever closes. The command is evidence for the reviewer and runs in the gate
 // ("agd verify --checks"), where a failure blocks the merge rather than the statement.
-export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [], evidence = [], reasons = [] }) {
+export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [], evidence = [], reasons = [], replay = [] }) {
   if (!by) throw new AgdError("Closing requires --by <name>");
   if (!CHANGE_STATES.archived.includes(status)) throw new AgdError(`Unknown close status "${status}"`);
   const cr = findChange(root, gov, id);
@@ -1165,13 +1197,14 @@ export function closeChange(root, gov, id, { by, status = "implemented", note, m
   const pending = draftTargets(cr).length > 0 && !cr.meta.promoted_at;
   if (status === "implemented" && pending) throw new AgdError(`${id} has drafts that were never promoted. Run "agd change promote ${id}" first.`);
   const { criteria } = changeCriteria(cr);
-  if (!criteria.length && (met.length || waived.length || evidence.length)) {
-    throw new AgdError(`Cannot close ${id} (CR_CRITERIA_INVALID): it has no acceptance criteria, so --met/--waived/--evidence state nothing. Close it without them: agd change close ${id}`, { code: "CR_CRITERIA_INVALID" });
+  if (!criteria.length && (met.length || waived.length || evidence.length || replay.length)) {
+    throw new AgdError(`Cannot close ${id} (CR_CRITERIA_INVALID): it has no acceptance criteria, so --met/--waived/--evidence/--replay state nothing. Close it without them: agd change close ${id}`, { code: "CR_CRITERIA_INVALID" });
   }
   const stated = status === "implemented" && criteria.length ? statedCriteria(cr, criteria, met, waived) : {};
-  const proof = status === "implemented" && criteria.length ? statedEvidence(cr, gov, criteria.map((c) => c.id), stated, evidence, reasons) : {};
+  const proof = status === "implemented" && criteria.length ? statedEvidence(cr, gov, criteria.map((c) => c.id), stated, evidence, reasons, replay) : {};
+  if (proof.criteria_replay?.length) runReplays(root, gov, cr, proof.criteria_replay);
   const closed = move(cr, root, gov, "archived", { status, closed_by: by, closed_at: nowIso(), close_note: note ?? null, ...stated });
-  if (!proof.criteria_evidence?.length && !proof.criteria_waived_reasons?.length) return closed;
+  if (!proof.criteria_evidence?.length && !proof.criteria_waived_reasons?.length && !proof.criteria_replay?.length) return closed;
   writeFileSync(closed.file, setFrontmatterLists(readFileSync(closed.file, "utf8"), proof));
   return readChange(closed.dir, closed.state, root);
 }

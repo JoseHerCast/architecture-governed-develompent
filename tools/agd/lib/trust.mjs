@@ -84,7 +84,8 @@ function reasonsOf(cr, { acked, reverted, requireEvidence }) {
   const sha = reverted.get(cr.id);
   if (sha) reasons.push(`reverted (commit ${sha.slice(0, 7)})`);
   if (requireEvidence) {
-    const proved = new Set(flat(m.criteria_evidence).map((e) => /^\s*(AC-\d+)\s*=/i.exec(e)?.[1]?.toUpperCase()).filter(Boolean));
+    // A replay entry is evidence even without its criteria_evidence line (CI replays it with the base control CLI).
+    const proved = new Set([...flat(m.criteria_evidence), ...flat(m.criteria_replay)].map((e) => /^\s*(AC-\d+)\s*=/i.exec(e)?.[1]?.toUpperCase()).filter(Boolean));
     for (const id of flat(m.criteria_met)) if (!proved.has(id.toUpperCase())) reasons.push(`${id} met without evidence (verification.require_evidence)`);
   }
   return reasons;

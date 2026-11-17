@@ -78,6 +78,7 @@ Además siguen disponibles los de BMAD (`/bmad-prd`, `/bmad-architecture`…) y 
 !agd change close CR-0007 --met all  cerrar cuando la implementación terminó: todos los criterios cumplidos
 !agd change close CR-0007 --met AC-1 --waived AC-2 --reason "AC-2=…"    cerrar con un criterio dispensado y su razón
 !agd change close CR-0007 --met all --evidence "AC-1=<comando>: <resultado>"    cerrar con la evidencia de cada criterio
+!agd change close CR-0007 --met all --replay "AC-1=<argumentos>"    evidencia reproducible: ejecuta la CLI de control antes de cerrar
 !agd status                          estado rápido
 !agd docs                            qué documentación corresponde al proyecto ahora
 !agd garden --since 30d              dónde fallan los agentes, por componente, y qué corrección sugiere

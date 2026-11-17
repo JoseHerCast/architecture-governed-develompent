@@ -118,9 +118,9 @@ function approvedFeature(root, gov) {
 const codes = (report) => report.warnings.map((w) => w.code).filter((c) => CODES.includes(c));
 
 test("defaults: a verification section, merged through withDefaults, its warnings tolerated", () => {
-  assert.deepEqual(DEFAULT_GOVERNANCE.verification, { control_cli: "", feature_map_dir: MAP, require_evidence: false });
+  assert.deepEqual(DEFAULT_GOVERNANCE.verification, { control_cli: "", feature_map_dir: MAP, require_evidence: false, replay_timeout_seconds: 120, replay_in_ci: true });
   const gov = parseGovernance(JSON.stringify({ schema_version: 1, verification: { control_cli: "node tools/control-app.mjs" } }));
-  assert.deepEqual(gov.verification, { control_cli: "node tools/control-app.mjs", feature_map_dir: MAP, require_evidence: false });
+  assert.deepEqual(gov.verification, { control_cli: "node tools/control-app.mjs", feature_map_dir: MAP, require_evidence: false, replay_timeout_seconds: 120, replay_in_ci: true });
   for (const code of CODES) assert.ok(gov.ci.tolerated_warnings.includes(code), code);
   const strict = parseGovernance(JSON.stringify({ schema_version: 1, ci: { strict_warnings: ["FEATURE_MAP_MISSING"] } }));
   assert.ok(!strict.ci.tolerated_warnings.includes("FEATURE_MAP_MISSING"));

@@ -142,8 +142,9 @@ export function renderPlan(root, gov, id, options = {}) {
     `Report: one line per criterion ID, met or not met, with the test or evidence.`,
     ...(criteria.length
       ? [
-          `Close command for the user (one --evidence per met criterion${requireEvidence ? ", required: verification.require_evidence" : ""}; --reason for a waived one): ` +
-            `agd change close ${cr.id} --met ${criteria.map((c) => c.id).join(",")} --evidence "AC-n=<command or file>: <result>"`,
+          `Close command for the user (one --evidence per met criterion${controlCli ? ", or --replay when the control CLI proves it (preferred: CI re-runs it)" : ""}${requireEvidence ? ", required: verification.require_evidence" : ""}; --reason for a waived one): ` +
+            `agd change close ${cr.id} --met ${criteria.map((c) => c.id).join(",")}${controlCli ? ` --replay "AC-n=<args>"` : ""} --evidence "AC-n=<command or file>: <result>"`,
+          ...(controlCli ? [`--replay runs "${controlCli} <args>" from the project root without a shell before closing; it must exit 0 and create its own state.`] : []),
         ]
       : []),
     `Commit trailer: ${gov.change_control?.cr_trailer ?? "Change-Request"}: ${cr.id}`,
