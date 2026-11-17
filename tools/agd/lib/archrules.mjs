@@ -214,23 +214,23 @@ function moduleIn(spec, globs) {
  * resolved aliases and in-module Go imports do. A Python absolute import does when the module, or its
  * top-level package, exists under one of the python roots.
  */
-function isProjectImport(root, imp, lang, candidates, cfg) {
+function isProjectImport(imp, lang, candidates, cfg, exists) {
   if (imp.kind === "relative") return true;
   if (!candidates.length) return false;
   if (lang !== "python") return true;
   const top = imp.spec.split(".")[0];
-  const underRoot = (cfg.python_roots ?? ["src", "."]).some((r) => [top, `${top}.py`].some((n) => existsSync(path.join(root, r, n))));
-  return underRoot || candidates.some((c) => existsSync(path.join(root, c)));
+  const underRoot = (cfg.python_roots ?? ["src", "."]).some((r) => [top, `${top}.py`].some((n) => exists(path.posix.normalize(`${r}/${n}`))));
+  return underRoot || candidates.some(exists);
 }
 
 /** Why `imp` breaks `rule`, or null. Forbidden imports first, then what an allow-list does not name. */
-function violationReason(root, rule, imp, candidates, project) {
+function violationReason(rule, imp, candidates, project, exists) {
   const badPath = candidates.find((c) => inGlobs(c, flat(rule.forbid_paths)));
   if (badPath) return `imports ${badPath}, forbidden by ${rule.id}`;
   if (imp.kind === "module" && moduleIn(imp.spec, flat(rule.forbid_modules))) return `imports module "${imp.spec}", forbidden by ${rule.id}`;
   if (project && given(rule.allow_only_paths)) {
     // The files that exist say what the import is; before they exist, every candidate counts.
-    const existing = candidates.filter((c) => existsSync(path.join(root, c)));
+    const existing = candidates.filter(exists);
     const targets = existing.length ? existing : candidates;
     const allowed = [...flat(rule.allow_only_paths), ...flat(rule.from)];
     if (!targets.some((c) => inGlobs(c, allowed))) return `imports ${targets[0] ?? imp.spec}, outside the paths ${rule.id} allows`;
@@ -241,8 +241,11 @@ function violationReason(root, rule, imp, candidates, project) {
   return null;
 }
 
-/** Check one file's content against the rules. Returns violations. */
-export function checkContent(root, rulesDoc, rel, content) {
+/**
+ * Check one file's content against the rules. Returns violations. options.exists(rel): whether a
+ * repository-relative path exists (default: on disk under root); an in-memory file set passes its own.
+ */
+export function checkContent(root, rulesDoc, rel, content, { exists = (p) => existsSync(path.join(root, p)) } = {}) {
   const lang = languageOf(rel);
   if (!lang) return [];
   const rules = rulesDoc.rules.filter((r) => ruleApplies(r, rel));
@@ -252,9 +255,9 @@ export function checkContent(root, rulesDoc, rel, content) {
   const violations = [];
   for (const imp of imports) {
     const candidates = candidatePaths(root, rel, imp, lang, cfg);
-    const project = isProjectImport(root, imp, lang, candidates, cfg);
+    const project = isProjectImport(imp, lang, candidates, cfg, exists);
     for (const rule of rules) {
-      const reason = violationReason(root, rule, imp, candidates, project);
+      const reason = violationReason(rule, imp, candidates, project, exists);
       if (reason && !violations.some((v) => v.rule === rule.id && v.line === imp.line)) {
         violations.push({ rule: rule.id, adr: rule.adr ?? null, file: rel, line: imp.line, import: imp.spec, reason, description: rule.description ?? "" });
       }

@@ -105,6 +105,10 @@ Los emite la lectura de `docs/`. Aparecen en `agd verify` y bloquean `agd change
 | `RULE_MATCHES_NOTHING` | aviso · tolerado | El `from` de una regla no coincide con ningún archivo versionado | Nada si el código aún no existe; corregir el `from` si la carpeta se renombró |
 | `RULE_UNSUPPORTED_FILES` | aviso · falla en `--strict` | Una regla cubre archivos de un lenguaje que el verificador de imports no lee: sobre ellos no se aplica | Acotar el `from`, o declarar esos archivos en `except` (dentro de un CR, con `--ack`) |
 | `ADR_WITHOUT_RULE` | aviso · tolerado | Un ADR aceptado no tiene ninguna regla que lo cite ni la marca `enforcement: review-only` | Añadir una regla con `"adr": "ADR-NNNN"`, o la marca en su *front matter*, dentro de un CR |
+| `RULE_FIXTURE_NOT_CAUGHT` | error | `agd verify --checks`: la regla que nombra un fixture de `.engineering/rule-fixtures/` ya no marca sus archivos (se añadió un `except`, se amplió una lista `allow_only_*`, se estrechó el `from`), o el fixture no reproduce el error | Restaurar la regla en un CR; si el cambio de la regla es intencionado, el humano ajusta el fixture ([governance.md](governance.md#fixtures-de-regresión)) |
+| `RULE_FIXTURE_UNKNOWN_RULE` | error | `agd verify --checks`: un fixture nombra una regla que no está en `rules.json` (o conserva el marcador `<AR-n…>` del esqueleto) | Corregir el `id`; si la regla se eliminó, el humano borra el fixture |
+| `RULE_FIXTURE_INVALID` | error | `agd verify --checks`: un fixture no es JSON, no tiene `rule` o `files`, una ruta no es relativa al repositorio (con `/`, sin `..`), un contenido no es texto, o `expect` no es `"violation"` | Corregir el archivo que indica el mensaje |
+| `RULE_FIXTURES_OK` | nota | `agd verify --checks`: cada fixture sigue marcado por su regla. El mensaje los lista | — |
 
 `agd arch check` imprime las mismas violaciones sin código y termina con salida 1.
 

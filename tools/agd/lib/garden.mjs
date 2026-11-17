@@ -5,7 +5,7 @@
 // Read-only and deterministic: same inputs, same output. It suggests; a human approves any rule it leads to.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { loadRules } from "./archrules.mjs";
+import { languageOf, loadRules } from "./archrules.mjs";
 import { DEFAULT_GOVERNANCE, PATHS, loadBaseline, loadComponents } from "./config.mjs";
 import { changeScope, listChanges } from "./changes.mjs";
 import { failedCiRuns, loadCiResults } from "./ci.mjs";
@@ -128,25 +128,27 @@ export function suppressionsAdded(root, gov, base, head = "HEAD") {
 }
 
 /**
- * The gardener's report. options: { since: "30d" | "2026-10-01" | ISO, component, threshold }.
- * Returns { period, threshold, weights, sources, components[], findings[] }; nothing is written.
+ * The gardener's report. options: { since: "30d" | "2026-10-01" | ISO, component, threshold, now (epoch ms) }.
+ * Returns { period, threshold, weights, sources, components[], findings[], rules }; nothing is written.
  */
-export function gardenReport(root, gov, { since, component, threshold } = {}) {
-  const from = since ? parseSince(String(since)) : 0;
+export function gardenReport(root, gov, { since, component, threshold, now = Date.now() } = {}) {
+  const from = since ? sinceTime(String(since), now) : 0;
   if (since && !from) throw new AgdError(`Invalid --since "${since}": use a duration (7d, 12h, 2w) or a date (2026-10-01)`);
   const inPeriod = (ts) => !from || Date.parse(ts) >= from;
   const components = loadComponents(root, gov).components.filter((c) => c?.id);
   const names = [...components.map((c) => c.id), UNMAPPED];
   if (component && !names.includes(component)) throw new AgdError(`Unknown component "${component}". Components: ${names.join(", ")}`);
 
-  const rows = new Map(names.map((id) => [id, { component: id, counts: Object.fromEntries(SIGNALS.map((s) => [s.key, 0])), paths: new Map(), codes: new Map(), crs: new Set() }]));
-  const add = (id, signal, { file, code, cr } = {}) => {
-    const r = rows.get(id);
-    r.counts[signal]++;
-    if (file) r.paths.set(file, (r.paths.get(file) ?? 0) + 1);
-    if (code) r.codes.set(code, (r.codes.get(code) ?? 0) + 1);
-    if (cr) r.crs.add(cr);
-  };
+  // Every mistake is an event with its time: the period filters the table, the rule windows may reach before it.
+  const history = loadBaseline(root).history ?? [];
+  const settings = ruleSettings(gov);
+  const additions = ruleAdditions(history);
+  const earliest = Math.min(...additions.map((a) => Date.parse(a.at) - settings.window_days * DAY));
+  const collectFrom = from && Number.isFinite(earliest) ? Math.min(from, earliest) : from;
+  const inCollect = (ts) => !collectFrom || Date.parse(ts) >= collectFrom;
+  const events = [];
+  const add = (id, signal, { file, code, cr, crs, at } = {}) => events.push({ id, signal, file, code, cr, crs, at });
+
   const ofFile = (file) => components.find((c) => matchAny(file, [c.paths ?? []].flat()))?.id ?? UNMAPPED;
   const ofGlobs = (globs) => {
     const hit = components.filter((c) => [c.paths ?? []].flat().some((p) => globs.some((g) => globsOverlap(p, g)))).map((c) => c.id);
@@ -159,35 +161,36 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
 
   // Local machine: the guard's audit logs.
   for (const e of readJsonl(path.join(root, PATHS.governanceLog))) {
-    if (!inPeriod(e.ts)) continue;
+    if (!inCollect(e.ts)) continue;
+    const at = e.ts;
     if (e.event === "denied") {
       const files = e.file ? [e.file] : isEditAction(e.action) ? [e.resources ?? []].flat().map((r) => relPath(root, String(r))).filter((r) => r && r !== ".") : [];
       // A denial about a component (AGD_PARALLEL_NOT_TRUSTED) names it; the others are attributed by file.
-      const ids = files.length ? [...new Set(files.map(ofFile))] : rows.has(e.component) ? [e.component] : [UNMAPPED];
-      for (const id of ids) add(id, "denied", { file: files.find((f) => ofFile(f) === id), code: e.code ?? "denied" });
+      const ids = files.length ? [...new Set(files.map(ofFile))] : names.includes(e.component) ? [e.component] : [UNMAPPED];
+      for (const id of ids) add(id, "denied", { file: files.find((f) => ofFile(f) === id), code: e.code ?? "denied", at });
     } else if (e.event === "shell.protected_change" && !e.kept_committed && !e.kept_human_command) {
-      for (const file of [...(e.restored ?? []), ...(e.removed ?? []), ...(e.unrestorable ?? [])]) add(ofFile(file), "restored", { file });
+      for (const file of [...(e.restored ?? []), ...(e.removed ?? []), ...(e.unrestorable ?? [])]) add(ofFile(file), "restored", { file, at });
     } else if (e.event === "preflight.outside_paths" && e.file) {
-      add(ofFile(e.file), "outside", { file: e.file });
+      add(ofFile(e.file), "outside", { file: e.file, at });
     }
   }
   for (const e of readJsonl(path.join(root, PATHS.routingLog))) {
-    if (e.event !== "model.request" || !inPeriod(e.ts) || !(e.status === "violation" || e.blocked)) continue;
-    for (const id of e.cr ? ofChange(e.cr) : [UNMAPPED]) add(id, "routing", { code: e.agent ? `agent ${e.agent}` : undefined, cr: e.cr });
+    if (e.event !== "model.request" || !inCollect(e.ts) || !(e.status === "violation" || e.blocked)) continue;
+    for (const id of e.cr ? ofChange(e.cr) : [UNMAPPED]) add(id, "routing", { code: e.agent ? `agent ${e.agent}` : undefined, cr: e.cr, at: e.ts });
   }
 
   // Repository: baseline history, closed change requests, rules.json.
-  const history = loadBaseline(root).history ?? [];
   const exceptAddedAt = new Map();
   for (const h of history) {
     for (const x of h.rules?.except_added ?? []) exceptAddedAt.set(`${x.rule}\n${x.pattern}`, h.at);
-    if (h.acknowledged?.length && inPeriod(h.at)) for (const id of ofChange(h.change)) add(id, "ack", { cr: h.change });
+    if (h.acknowledged?.length && inCollect(h.at)) for (const id of ofChange(h.change)) add(id, "ack", { cr: h.change, at: h.at });
   }
   for (const cr of changes.filter((c) => c.state === "archived")) {
-    if (!inPeriod(cr.meta.closed_at)) continue;
+    if (!inCollect(cr.meta.closed_at)) continue;
     const ids = ofChange(cr.id);
-    if (cr.meta.status === "rejected" || cr.meta.status === "withdrawn") for (const id of ids) add(id, "dropped", { cr: cr.id, code: cr.meta.status });
-    for (const criterion of [cr.meta.criteria_waived ?? []].flat()) for (const id of ids) add(id, "waived", { cr: cr.id, code: `${cr.id}/${criterion}` });
+    const at = cr.meta.closed_at;
+    if (cr.meta.status === "rejected" || cr.meta.status === "withdrawn") for (const id of ids) add(id, "dropped", { cr: cr.id, code: cr.meta.status, at });
+    for (const criterion of [cr.meta.criteria_waived ?? []].flat()) for (const id of ids) add(id, "waived", { cr: cr.id, code: `${cr.id}/${criterion}`, at });
   }
   let rules = [];
   try {
@@ -197,14 +200,14 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
   }
   for (const rule of rules) {
     for (const pattern of [rule.except ?? []].flat().map(String)) {
+      // Dated by the acceptance that added it; an undated one counts only without a period.
       const at = exceptAddedAt.get(`${rule.id}\n${pattern}`);
-      if (from && !(at && inPeriod(at))) continue; // with a period, only exceptions whose acceptance is in it
-      for (const id of ofPattern(pattern)) add(id, "except", { file: pattern, code: rule.id });
+      for (const id of ofPattern(pattern)) add(id, "except", { file: pattern, code: rule.id, at });
     }
   }
 
   // Repository: CI results imported by a human (agd ci import). Unattributed runs belong to no component.
-  for (const r of failedCiRuns(root, { since: from })) for (const id of ofChange(r.cr)) add(id, "ci_failed", { cr: r.cr, code: r.name ? `CI ${r.name}` : undefined });
+  for (const r of failedCiRuns(root, { since: collectFrom })) for (const id of ofChange(r.cr)) add(id, "ci_failed", { cr: r.cr, code: r.name ? `CI ${r.name}` : undefined, at: r.at });
   const ciRuns = (() => {
     try {
       return loadCiResults(root).runs.length;
@@ -213,18 +216,36 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
     }
   })();
 
-  // Repository: Git history (committer date for the period).
+  // Repository: Git history (committer date).
   const git_ = isGitRepo(root);
   if (git_) {
-    const period = from ? [`--since=${new Date(from).toISOString()}`] : [];
-    for (const { crs, files: touched } of revertCommits(root, gov, { since: from })) {
-      const files = touched.filter((f) => isGovernedImplementation(gov, f));
-      const ids = [...new Set(files.map(ofFile))];
-      for (const id of ids) add(id, "revert", { file: files.find((f) => ofFile(f) === id), cr: crs[0] });
-      for (const cr of crs.slice(1)) for (const id of ids) rows.get(id).crs.add(cr);
+    const period = collectFrom ? [`--since=${new Date(collectFrom).toISOString()}`] : [];
+    const reverts = revertCommits(root, gov, { since: collectFrom });
+    const dates = new Map();
+    if (reverts.length) {
+      const shown = git(root, ["show", "-s", "--format=%H %cI", ...reverts.map((r) => r.sha)], { allowFail: true }) ?? "";
+      for (const line of shown.split("\n")) if (line.trim()) dates.set(line.split(" ")[0], line.split(" ")[1]);
     }
-    const patch = git(root, ["-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--no-color", "-p", "-U0", "--format=%x01%H", ...period], { allowFail: true }) ?? "";
-    for (const s of suppressionsInDiff(gov, patch.replace(/\x01[0-9a-f]+\n/g, ""))) add(ofFile(s.file), "suppression", { file: s.file, code: s.pattern });
+    for (const { sha, crs, files: touched } of reverts) {
+      const files = touched.filter((f) => isGovernedImplementation(gov, f));
+      for (const id of new Set(files.map(ofFile))) add(id, "revert", { file: files.find((f) => ofFile(f) === id), cr: crs[0], crs: crs.slice(1), at: dates.get(sha) });
+    }
+    const patch = git(root, ["-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--no-color", "-p", "-U0", "--format=%x01%H %cI", ...period], { allowFail: true }) ?? "";
+    for (const chunk of patch.split("\x01").filter(Boolean)) {
+      const nl = chunk.indexOf("\n");
+      const at = (nl < 0 ? chunk : chunk.slice(0, nl)).trim().split(" ")[1];
+      for (const s of suppressionsInDiff(gov, nl < 0 ? "" : chunk.slice(nl + 1))) add(ofFile(s.file), "suppression", { file: s.file, code: s.pattern, at });
+    }
+  }
+
+  const rows = new Map(names.map((id) => [id, { component: id, counts: Object.fromEntries(SIGNALS.map((s) => [s.key, 0])), paths: new Map(), codes: new Map(), crs: new Set() }]));
+  for (const e of events) {
+    if (!inPeriod(e.at)) continue;
+    const r = rows.get(e.id);
+    r.counts[e.signal]++;
+    if (e.file) r.paths.set(e.file, (r.paths.get(e.file) ?? 0) + 1);
+    if (e.code) r.codes.set(e.code, (r.codes.get(e.code) ?? 0) + 1);
+    for (const cr of [e.cr, ...(e.crs ?? [])]) if (cr) r.crs.add(cr);
   }
 
   const weights = Object.fromEntries(SIGNALS.map((s) => [s.key, s.weight]));
@@ -247,7 +268,17 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
     }))
     .sort((a, b) => b.score - a.score || byName(a.component, b.component));
   const min = Number(threshold ?? gov.garden?.min_score ?? DEFAULT_GOVERNANCE.garden.min_score);
-  const findings = list.filter((c) => c.score > 0 && c.score >= min).map((c) => finding(c, components, gov));
+  const findings = list.filter((c) => c.score > 0 && c.score >= min).map((c) => finding(c, components, gov, rules));
+  // Rule effectiveness: the rules added in the period (all of them without one), in the components they reach.
+  const ruleItems = additions
+    .filter((a) => inPeriod(a.at))
+    .map((a) => {
+      const rule = rules.find((r) => String(r?.id) === a.rule);
+      const globs = [rule?.from ?? []].flat().map(String);
+      const reach = globs.length ? ofGlobs(globs) : ofChange(a.change);
+      return ruleEffect({ ...a, components: reach, components_from: globs.length ? "rule" : "change scope" }, events, weights, settings, now);
+    })
+    .filter((r) => !component || r.components.includes(component));
   // Not a signal (the score is unchanged): a reader should know that "met" was stated, not proved.
   const notes = gov.verification?.require_evidence === true ? [] : ["criteria are closed without recorded evidence (verification.require_evidence is false): a met criterion is a statement, not a proof"];
   return {
@@ -263,7 +294,68 @@ export function gardenReport(root, gov, { since, component, threshold } = {}) {
     components: list,
     findings,
     narrowing: list.filter((c) => c.trust.level === "restricted" && c.component !== UNMAPPED).map((c) => narrowing(c, components, gov)),
+    rules: { settings, items: ruleItems },
   };
+}
+
+const DAY = 86400e3;
+
+/** --since: a duration counted back from `now`, or a date. 0 when it is neither. */
+function sinceTime(value, now) {
+  const m = /^(\d+)([hdw])$/.exec(value);
+  if (!m) return parseSince(value);
+  return now - Number(m[1]) * { h: 3600e3, d: DAY, w: 7 * DAY }[m[2]];
+}
+
+/** The rule-effectiveness settings (garden.rule_* in governance.json), with their defaults. */
+function ruleSettings(gov) {
+  const d = DEFAULT_GOVERNANCE.garden;
+  const num = (v, fallback) => (v !== undefined && v !== null && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
+  return {
+    window_days: num(gov.garden?.rule_window_days, d.rule_window_days),
+    min_days: num(gov.garden?.rule_min_days, d.rule_min_days),
+    min_events: num(gov.garden?.rule_min_events, d.rule_min_events),
+  };
+}
+
+/**
+ * Architecture rules each acceptance added (history[].rules.added), in history order: [{ rule, change, version, at }].
+ * Rules a baseline took as accepted when its rule registry was seeded (older agd) were never "added", so they are absent.
+ */
+export function ruleAdditions(history) {
+  return (history ?? []).flatMap((h) => (Number.isNaN(Date.parse(h.at)) ? [] : [h.rules?.added ?? []].flat().map((rule) => ({ rule: String(rule), change: h.change, version: h.version, at: h.at }))));
+}
+
+/**
+ * Mistakes in the rule's components in two equal windows, [at − w, at) and [at, at + w), where w is the time since the
+ * rule, at most settings.window_days. Events of the change request that added the rule are left out (its own --ack).
+ */
+function ruleEffect(item, events, weights, settings, now) {
+  const t = Date.parse(item.at);
+  const elapsed = Math.max(0, now - t);
+  const w = Math.min(elapsed, settings.window_days * DAY);
+  const reach = new Set(item.components);
+  const window = (start, end) => {
+    const hit = events.filter((e) => reach.has(e.id) && e.cr !== item.change && Date.parse(e.at) >= start && Date.parse(e.at) < end);
+    return { from: new Date(start).toISOString(), to: new Date(end).toISOString(), score: hit.reduce((n, e) => n + weights[e.signal], 0), events: hit.length };
+  };
+  const before = window(t - w, t);
+  const after = window(t, t + w);
+  const days = (ms) => Math.round((ms / DAY) * 10) / 10;
+  let verdict;
+  let why;
+  if (days(elapsed) < settings.min_days) {
+    verdict = "too early";
+    why = `${days(elapsed)} day(s) since the rule, fewer than garden.rule_min_days (${settings.min_days})`;
+  } else if (before.events < settings.min_events) {
+    verdict = "too early";
+    why = `${before.events} event(s) in the ${days(w)} day(s) before the rule, fewer than garden.rule_min_events (${settings.min_events}): nothing to compare yet`;
+  } else {
+    verdict = after.score <= before.score / 2 ? "effective" : after.score > before.score ? "worse" : "no change";
+    const tail = { effective: "halved or better", worse: "more mistakes after the rule", "no change": "less than halved" }[verdict];
+    why = `score ${before.score} → ${after.score} in the ${days(w)} day(s) before and after: ${tail}`;
+  }
+  return { rule: item.rule, change: item.change, version: item.version, at: item.at, components: item.components, components_from: item.components_from, window_days: days(w), before, after, verdict, why };
 }
 
 /** The trust of one component as the report shows it. */
@@ -311,7 +403,7 @@ function narrowing(c, components, gov) {
 }
 
 /** The rung a component's evidence points to, why, and the exact next step. Advice only. */
-function finding(c, components, gov) {
+function finding(c, components, gov, rules = []) {
   // Weighted evidence per rung; the largest wins, ties in ladder order (the narrowest deterministic check first).
   const weight = Object.fromEntries(SIGNALS.map((s) => [s.key, s.weight]));
   const archDenials = c.evidence.codes.AGD_ARCHITECTURE_VIOLATION ?? 0;
@@ -339,7 +431,36 @@ function finding(c, components, gov) {
     why: evidence[key].map((e) => e.text).join("; "),
     evidence: { ...c.evidence, paths: c.evidence.paths.slice(0, MAX_PATHS) },
     next,
+    ...(key === "architecture" ? { fixture: fixtureSkeleton(c, rules, scope, evidence[key].map((e) => e.text).join("; ")) } : {}),
     ...(comp ? {} : { note: `These paths belong to no component: map them in ${gov.normative?.components ?? "components.json"} so they are measured.` }),
+  };
+}
+
+export const FIXTURE_FILE_PLACEHOLDER = "<the import that broke the rule, copied from this file>\n";
+
+/**
+ * The regression fixture an architecture-rule finding should leave behind once its rule is accepted: the offending
+ * files (paths the import checker reads, outside the rule's except) with a placeholder for the import. The rule is the
+ * one the evidence names (an except entry), or a placeholder for the rule the change request will add.
+ */
+function fixtureSkeleton(c, rules, scope, why) {
+  const ids = new Set(rules.map((r) => String(r?.id ?? "")).filter(Boolean));
+  const ruleId = Object.keys(c.evidence.codes).find((k) => ids.has(k));
+  const rule = ruleId ? rules.find((r) => String(r.id) === ruleId) : null;
+  const paths = c.evidence.paths.map((p) => p.path).filter((p) => !hasWildcard(p) && languageOf(p) && !(rule && matchAny(p, [rule.except ?? []].flat().map(String))));
+  const files = paths.length ? paths.slice(0, 3) : [`<a file under ${scope || c.component}>`];
+  const slug = `${c.component}-${ruleId ?? "rule"}`.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+  const file = `${PATHS.ruleFixtures}/${slug}.json`;
+  const arg = /^[\w.-]+$/.test(c.component) ? c.component : JSON.stringify(c.component);
+  return {
+    file,
+    content: {
+      rule: ruleId ?? "<AR-n: the rule the change request adds>",
+      files: Object.fromEntries(files.map((f) => [f, FIXTURE_FILE_PLACEHOLDER])),
+      expect: "violation",
+      note: `agd garden, ${c.component}: ${why}`,
+    },
+    command: `agd garden --fixture ${arg} > ${file}`,
   };
 }
 
@@ -376,6 +497,10 @@ export function renderGarden(report) {
       if (f.evidence.paths.length) lines.push(`  paths: ${f.evidence.paths.map((p) => `${p.path} (${p.count})`).join(", ")}`);
       if (f.note) lines.push(`  note: ${f.note}`);
       lines.push(`  next: ${f.next}`);
+      if (f.fixture) {
+        lines.push(`  fixture skeleton: ${JSON.stringify(f.fixture.content)}`);
+        lines.push(`  fixture: ${f.fixture.command}   (human, once the rule is accepted: replace the placeholders; agd verify --checks then fails if the rule stops catching it)`);
+      }
     }
   }
   if (report.narrowing?.length) {
@@ -388,6 +513,12 @@ export function renderGarden(report) {
         if (s.edit) lines.push(`     edit: ${s.edit}`);
       });
     }
+  }
+  const rs = report.rules;
+  if (rs) {
+    lines.push("", `Rules (score of their components in equal windows before and after the acceptance that added them; window ≤ ${rs.settings.window_days} days):`);
+    if (!rs.items.length) lines.push("No architecture rule was added in the baseline history (in this period).");
+    for (const r of rs.items) lines.push(`- ${r.rule} (${r.change}, ${r.at.slice(0, 10)}, ${r.components.join(", ")}${r.components_from === "rule" ? "" : " by change scope"}): ${r.verdict}: ${r.why}`);
   }
   lines.push("");
   for (const n of report.notes ?? []) lines.push(`Note: ${n}.`);

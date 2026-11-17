@@ -570,6 +570,9 @@ agd no sabe ejecutar tus tests. Para que el gate los exija, declara el comando:
 ```
 
 - `agd verify --checks` lo ejecuta desde la raíz del proyecto. Salida distinta de 0: `VERIFICATION_FAILED`.
+- Antes del comando comprueba los fixtures de las reglas de arquitectura (`.engineering/rule-fixtures/`): un fixture que
+  su regla ya no marca falla con `RULE_FIXTURE_NOT_CAUGHT`, haya o no comando ([Fixtures de
+  regresión](#fixtures-de-regresión)).
 - Con `--diff <base>` ejecuta el comando declarado en la rama base: un PR no puede cambiarlo por otro más débil.
 - Vacío (por defecto): no se ejecuta nada y el paso pasa. **Los tests solo son obligatorios si lo defines.**
 - El entorno es el del runner (`ubuntu-latest`, Node 22). Si tu comando necesita otra cosa (Python, dependencias
@@ -650,6 +653,9 @@ También vale una línea `Enforcement: review-only` en el cuerpo del ADR.
 | `RULE_MATCHES_NOTHING` | El `from` de una regla no coincide con ningún archivo: carpeta renombrada, o código que aún no existe |
 | `RULE_UNSUPPORTED_FILES` | La regla cubre archivos de un lenguaje que agd no analiza: ahí no se aplica. Falla en modo estricto |
 | `COMPONENTS_EMPTY` · `COMPONENT_MATCHES_NOTHING` | Lo mismo para `components.json`: ningún componente, o uno cuyas rutas no existen |
+
+**Que una regla no se afloje sin que se note.** Un fixture de regresión guarda el error que motivó la regla; si un
+cambio de `rules.json` deja de marcarlo, `agd verify --checks` falla ([Fixtures de regresión](#fixtures-de-regresión)).
 
 ## Preflight obligatorio
 
@@ -867,7 +873,10 @@ repetido en una regla determinista. Es el bucle del jardinero: medir dónde fall
 2. Lee los hallazgos (`Findings`): cada uno nombra el peldaño de la escalera, la evidencia y el comando siguiente.
 3. Abre el CR con ese comando (`agd change new "…" --type structural --scope …`), complétalo con sus criterios y
    apruébalo tú con `agd change approve`.
-4. Vuelve a medir después: el componente debería bajar en la tabla.
+4. Si el hallazgo era una regla de arquitectura, guarda su fixture de regresión (`agd garden --fixture <componente>`,
+   ver [Fixtures de regresión](#fixtures-de-regresión)).
+5. Vuelve a medir después: la sección `Rules` dice si los errores de sus componentes bajaron
+   ([¿Funcionó la regla?](#funcionó-la-regla)).
 
 ### Señales y de dónde salen
 
@@ -912,7 +921,8 @@ score = 1·denied + 2·restored + 1·outside + 1·routing + 2·ack + 3·waived +
 Pesan más los errores que ya costaron una decisión humana o un retrabajo (un criterio dispensado, un `except`, un
 revert). La tabla se ordena por puntuación descendente y, a igual puntuación, por nombre. Hay hallazgo para cada
 componente con puntuación mayor que 0 y al menos `garden.min_score` (5 por defecto). La misma entrada da siempre la
-misma salida: el único dato de tiempo del informe es el periodo.
+misma salida: los únicos datos de tiempo del informe son el periodo y, en la sección `Rules`, el momento en que se
+ejecuta.
 
 ### La escalera de corrección
 
@@ -937,6 +947,84 @@ control determinista más estrecho.
    aplican el guard y el CI.
 4. Para `skill/prompt` y `human review` el siguiente paso es tuyo, sin CR: son rutas solo humanas
    (`.opencode/**`, `.github/CODEOWNERS`). El hallazgo lo dice con el prefijo `(human)`.
+
+### ¿Funcionó la regla?
+
+La sección `Rules` de `agd garden` (y `rules` en `--json`) responde, para cada regla de arquitectura que una aceptación
+añadió, si los errores bajaron después.
+
+| Paso | Cómo |
+|---|---|
+| Qué reglas | Las de `history[].rules.added` en `.engineering/baseline.json`: el CR, la versión y la fecha (`at`) de la aceptación |
+| Qué componentes | Los que alcanza el `from` de la regla; si la regla ya no está en `rules.json`, los del `scope` del CR que la añadió |
+| Qué ventanas | Dos iguales: `[at − w, at)` y `[at, at + w)`, con `w` = el tiempo desde la regla, como mucho `garden.rule_window_days` |
+| Qué se cuenta | La puntuación de esos componentes en cada ventana (todas las señales, mismos pesos). No cuentan los eventos del propio CR que añadió la regla |
+
+| Veredicto | Cuándo |
+|---|---|
+| `too early` | Menos de `garden.rule_min_days` días desde la regla, o menos de `garden.rule_min_events` eventos en la ventana anterior: no hay con qué comparar |
+| `effective` | Puntuación después ≤ la mitad de la de antes |
+| `worse` | Puntuación después > la de antes |
+| `no change` | El resto: bajó, pero menos de la mitad |
+
+```text
+Rules (score of their components in equal windows before and after the acceptance that added them; window ≤ 30 days):
+- AR-2 (CR-0007, 2026-10-12, core): effective: score 4 → 1 in the 20 day(s) before and after: halved or better
+```
+
+`--since` no cambia las ventanas: solo deja las reglas añadidas dentro del periodo. `--component` deja las que lo
+alcanzan. Un `worse` o un `no change` es una pregunta para el humano, no una orden: puede que la regla apunte a la
+frontera equivocada, o que el error se haya movido a otro peldaño de la escalera.
+
+### Fixtures de regresión
+
+Un fixture guarda el error que motivó una regla de arquitectura como archivos virtuales. `agd verify --checks` evalúa
+cada uno solo contra su regla, sin escribir nada en disco; si la regla ya no lo marca, falla. Así una regla no se puede
+aflojar (un `except` nuevo, una lista `allow_only_*` más ancha, un `from` más estrecho) sin que el gate lo vea.
+
+```json
+{
+  "rule": "AR-2",
+  "files": { "src/core/service.ts": "import { db } from \"../adapters/db\";\n" },
+  "expect": "violation",
+  "note": "CR-0007: el núcleo importaba el adaptador de base de datos"
+}
+```
+
+| Campo | Qué es |
+|---|---|
+| `rule` | El `id` de una regla de `rules.json` |
+| `files` | Ruta relativa al repositorio → contenido. Las rutas virtuales cuentan como existentes al resolver imports; el resto se lee del árbol |
+| `expect` | `"violation"` (por defecto, y el único valor que agd comprueba) |
+| `note` | Opcional: de dónde salió el error. Aparece en el mensaje de fallo |
+
+**Cómo se crea uno.** Cuando un hallazgo de `agd garden` sugiere `architecture rule`, trae el esqueleto (el `id` de la
+regla si la evidencia lo nombra, y los archivos que fallaron con un marcador en lugar del import) y el comando:
+
+```text
+agd garden --fixture billing > .engineering/rule-fixtures/billing-ar-1.json
+```
+
+Después de aprobar la regla, el humano ejecuta ese comando, cambia los marcadores (`<AR-n…>`, `<the import that broke
+the rule…>`) por la regla y el import reales, y hace commit. Un esqueleto sin completar falla a propósito
+(`RULE_FIXTURE_UNKNOWN_RULE` o `RULE_FIXTURE_NOT_CAUGHT`). La salida es UTF-8; si PowerShell 5 la guarda en UTF-16, agd
+la lee igual.
+
+**Por qué solo humano.** `.engineering/rule-fixtures/**` está en la lista fija de rutas solo humanas, como
+`ci-results.json`: el fixture es lo que mantiene honesta a la regla, y un agente no debe poder borrar el que falla. El
+agente propone: `agd garden` le da el JSON exacto, y lo incluye en el CR de la regla como texto para el humano. Por la
+misma razón los fixtures quedan fuera del baseline (`normative_paths`) y del código gobernado: cambiarlos no necesita
+un CR ni cuenta como implementación.
+
+| Código | Cuándo |
+|---|---|
+| `RULE_FIXTURE_NOT_CAUGHT` | La regla no marca ninguno de los archivos del fixture |
+| `RULE_FIXTURE_UNKNOWN_RULE` | La regla no está en `rules.json` |
+| `RULE_FIXTURE_INVALID` | JSON roto o forma incorrecta |
+| `RULE_FIXTURES_OK` (nota) | Todos los fixtures siguen marcados |
+
+Solo reglas de arquitectura: son las únicas que agd evalúa por sí mismo. Para un contrato o una comprobación de lint,
+el caso de regresión es un test del proyecto que ejecuta `ci.verification_command`.
 
 ### Ejemplo
 
@@ -993,6 +1081,9 @@ a `ci.strict_warnings`. Patrones por defecto (texto literal, distingue mayúscul
 |---|---|---|
 | `garden.suppression_patterns` | La lista de arriba | Qué texto cuenta como supresión, en `agd garden` y en `SUPPRESSION_ADDED`. La lista sustituye a la de por defecto |
 | `garden.min_score` | `5` | Puntuación mínima para que un componente tenga hallazgo |
+| `garden.rule_window_days` | `30` | Tope de cada ventana de [¿Funcionó la regla?](#funcionó-la-regla) |
+| `garden.rule_min_days` | `14` | Días mínimos desde la regla para dar un veredicto |
+| `garden.rule_min_events` | `3` | Eventos mínimos en la ventana anterior para dar un veredicto |
 
 ### Qué no mide
 
@@ -1002,6 +1093,9 @@ a `ci.strict_warnings`. Patrones por defecto (texto literal, distingue mayúscul
 | Las ejecuciones sin CR | Una ejecución sin rama `CR-XXXX` ni *trailer* en su commit queda con `cr: null` y no se atribuye a ningún componente |
 | Lo local de otras máquinas | `.engineering/local/` no se versiona; cada clon ve solo lo suyo |
 | `ack` de aprobaciones anteriores a esta versión | `history[].acknowledged` se registra desde esta versión |
+| Reglas aceptadas antes del registro de reglas | Un baseline que tomó sus reglas como aceptadas al sembrar el registro no guarda cuándo se añadió cada una; no aparecen en `Rules` |
+| La causa de una bajada | `effective` dice que los errores bajaron después de la regla, no que bajaran por ella: otro cambio en la misma ventana cuenta igual |
+| La efectividad con pocos datos locales | Las señales locales (`denied`, `restored`…) solo existen en el clon que las registró; en otro clon el veredicto puede ser distinto |
 | Lo que el guard no anotó | Con `AGD_GUARD_QUIET=1` el guard no escribe sus registros |
 
 ### Resultados del CI (`agd ci import`)

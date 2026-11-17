@@ -337,6 +337,26 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Opcional: importar y hacer commit del archivo | Ver [governance.md](governance.md#resultados-del-ci-agd-ci-import). Antes de la primera importación, mira `agd garden` para comparar la confianza antes y después |
 | Si usas Claude Code: `agd configure` | Regenera `.claude/settings.json` con la ruta nueva y el comando `agd ci` entre los denegados |
 
+## Proyectos instalados antes de la efectividad de las reglas
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Sección `Rules` en `agd garden` (y `rules` en `--json`) | Para cada regla que una aceptación añadió (`history[].rules.added` de `baseline.json`), la puntuación de sus componentes antes y después. Las reglas aceptadas antes de que existiera el registro de reglas no aparecen: nunca se registró cuándo se añadieron |
+| Claves nuevas `garden.rule_window_days` (30), `garden.rule_min_days` (14), `garden.rule_min_events` (3) | Valores por defecto; no hace falta tocar `governance.json` |
+| `agd verify --checks` comprueba `.engineering/rule-fixtures/*.json` | Sin esa carpeta no cambia nada. Con fixtures, un fixture que su regla no marca hace fallar el paso (`RULE_FIXTURE_NOT_CAUGHT`) aunque no haya `ci.verification_command` |
+| `.engineering/rule-fixtures/**` en la lista fija de rutas solo humanas | Protegido también si tu `governance.json` lista su propio `human_only_paths` sin `.engineering/**` |
+| `agd garden --fixture <componente>` | Imprime el esqueleto del fixture de un hallazgo `architecture rule` |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Nada obligatorio | Sin fixtures, el gate sigue igual |
+| Opcional: guardar un fixture por cada regla que salió de un hallazgo | Ver [governance.md](governance.md#fixtures-de-regresión) |
+| Si usas Claude Code: `agd configure` | Regenera `.claude/settings.json` con la ruta solo humana nueva |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

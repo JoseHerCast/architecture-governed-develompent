@@ -26,6 +26,8 @@ export const PATHS = {
   vendoredCli: ".engineering/agd/agd.mjs",
   // CI outcomes imported by a human (agd ci import): repository data for agd garden and trust.
   ciResults: ".engineering/ci-results.json",
+  // Regression fixtures of the architecture rules (agd verify --checks): the mistakes each rule must keep catching.
+  ruleFixtures: ".engineering/rule-fixtures",
 };
 
 // FR-1 (BMAD PRDs) and FR-001 (hand-written) are both valid; IDs are compared as written.
@@ -61,6 +63,8 @@ export const AGD_HUMAN_ONLY_PATHS = [
   ".github/CODEOWNERS",
   // Imported CI outcomes feed trust: an agent must not be able to erase its own failures.
   ".engineering/ci-results.json",
+  // A rule's fixtures are the mistakes it must still catch: an agent must not be able to delete the one that fails.
+  ".engineering/rule-fixtures/**",
 ];
 
 export const DEFAULT_GOVERNANCE = {
@@ -229,6 +233,12 @@ export const DEFAULT_GOVERNANCE = {
     ],
     // "agd garden" lists findings for the components whose score reaches this value.
     min_score: 5,
+    // Rule effectiveness ("agd garden", section Rules): the score of a rule's components in equal windows before and
+    // after the acceptance that added it. Each window is the time since that acceptance, at most rule_window_days.
+    rule_window_days: 30,
+    // Fewer days since the rule, or fewer mistakes than rule_min_events in the window before it: "too early".
+    rule_min_days: 14,
+    rule_min_events: 3,
   },
   // Trust per component: clean / implemented change requests that reached it (rejected and withdrawn ones are design
   // decisions and do not count), from repository data
