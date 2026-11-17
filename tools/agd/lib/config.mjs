@@ -26,7 +26,16 @@ export const PATHS = {
 };
 
 // FR-1 (BMAD PRDs) and FR-001 (hand-written) are both valid; IDs are compared as written.
-export const ID_PATTERN = /\b(FR|BR|NFR|CT|ADR|CR)-\d+\b/g;
+export const ID_PATTERN = /\b(FR|BR|NFR|CT|UJ|AD|ADR|CR)-\d+\b/g;
+
+// Baseline item kinds by ID prefix. UJ (user journeys) and AD (architecture spine decisions) come from BMAD
+// documents; ADR is an architecture decision record with its own file.
+export const KIND_BY_PREFIX = { FR: "requirement", BR: "business-rule", NFR: "non-functional", CT: "contract", UJ: "user-journey", AD: "spine-decision", ADR: "decision" };
+// Items defined inside Markdown documents ("## FR-1: …", "- **NFR-2**: …"); ADRs are one file each.
+export const INLINE_ITEM_PREFIXES = ["FR", "BR", "NFR", "CT", "UJ", "AD"];
+// Kinds a project may keep in a form the index does not read (a table, a diagram): a reference to an
+// undefined one is an error only once the project defines at least one item of that kind.
+export const OPTIONAL_KIND_PREFIXES = ["UJ", "AD"];
 
 export const ITEM_STATUSES = ["draft", "proposed", "accepted", "deprecated", "superseded", "rejected"];
 export const INACTIVE_STATUSES = ["deprecated", "superseded", "rejected"];
@@ -131,6 +140,38 @@ export const DEFAULT_GOVERNANCE = {
   traceability: {
     // "off" | "warn" | "error": implementation files not mapped to any component.
     unmapped_implementation: "warn",
+  },
+  ci: {
+    // Human-set command the gate runs from the project root ("agd verify --checks"): tests, linters, a build.
+    // Empty: nothing runs. On a pull request the command of the base ref is the one that runs.
+    verification_command: "",
+    // Warnings "agd verify --strict" leaves as warnings: states a healthy project legitimately carries.
+    tolerated_warnings: [
+      // A proposed change request still being written is normal work in progress.
+      "CR_ACCEPTANCE_MISSING",
+      "CR_ACCEPTANCE_MALFORMED",
+      "CR_SCOPE_MISSING",
+      "CR_OPEN_QUESTIONS",
+      "CR_UNKNOWN_AFFECTS",
+      "CR_DRAFT_STALE",
+      // Change requests approved before scopes were required.
+      "CR_WITHOUT_SCOPE",
+      // Statements for the human reviewer (CODEOWNERS), raised by every approval commit.
+      "HUMAN_ONLY_CHANGED",
+      "GOVERNANCE_CHANGED",
+      // A project between "agd init" and its first accepted baseline.
+      "BASELINE_NOT_ACCEPTED",
+      // Each has its own severity setting (documentation.enforce, traceability.unmapped_implementation).
+      "DOC_MISSING",
+      "DOC_LEVEL_UP",
+      "UNMAPPED_IMPLEMENTATION",
+      "COMPONENTS_EMPTY",
+      // Design precedes code: a component or a rule may be accepted before its first file exists.
+      "COMPONENT_MATCHES_NOTHING",
+      "RULE_MATCHES_NOTHING",
+      // ADRs accepted before the "enforcement: review-only" marker existed; adding it needs a change request.
+      "ADR_WITHOUT_RULE",
+    ],
   },
 };
 

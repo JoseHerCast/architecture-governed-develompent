@@ -154,6 +154,7 @@ function codeowners(gov) {
     "# Reviewers who must approve changes to the engineering baseline and its controls.",
     "# Enable branch protection with 'Require review from Code Owners' for this to be binding.",
     `/docs/product/ ${owners}`,
+    `/docs/design/ ${owners}`,
     `/docs/architecture/ ${owners}`,
     `/docs/contracts/ ${owners}`,
     `/changes/approved/ ${owners}`,

@@ -1,6 +1,7 @@
 # MANAGED BY agd (Architecture-Governed Development). Overwritten by "agd upgrade".
 # Deterministic gates: the baseline is consistent, normative changes equal approved drafts,
 # and non-trivial implementation references a change request approved before the code.
+# On pull requests the judge is the agd of the base branch, so a pull request cannot change its own gate.
 name: engineering-gates
 
 on:
@@ -23,8 +24,27 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Gate CLI from the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          AGD_BASE: origin/${{ github.base_ref }}
+        run: |
+          # The base ref's agd, copied outside the checkout. The pull request's own copy is used only when the
+          # base has no agd yet (first adoption) or one that predates the strict gate (the upgrade itself).
+          dest="$RUNNER_TEMP/agd-base"
+          if git grep -q tolerated_warnings "$AGD_BASE" -- .engineering/agd/lib/config.mjs 2>/dev/null; then
+            mkdir -p "$dest"
+            git archive "$AGD_BASE" .engineering/agd | tar -x -C "$dest"
+            echo "AGD_CLI=$dest/.engineering/agd/agd.mjs" >> "$GITHUB_ENV"
+            echo "Gate CLI: .engineering/agd of $AGD_BASE"
+          else
+            echo "::warning::engineering-gates: $AGD_BASE has no agd with the strict gate; this run is judged by the pull request's own copy of .engineering/agd (expected only when adopting or upgrading agd)"
+            echo "AGD_CLI=.engineering/agd/agd.mjs" >> "$GITHUB_ENV"
+          fi
+
       - name: Baseline consistency
-        run: node .engineering/agd/agd.mjs verify
+        if: github.event_name != 'pull_request'
+        run: node "${AGD_CLI:-.engineering/agd/agd.mjs}" verify --strict --cwd "$GITHUB_WORKSPACE"
 
       - name: Change control (pull requests)
         if: github.event_name == 'pull_request'
@@ -34,4 +54,11 @@ jobs:
             ${{ github.event.pull_request.body }}
           AGD_BRANCH: ${{ github.head_ref }}
           AGD_BASE: origin/${{ github.base_ref }}
-        run: node .engineering/agd/agd.mjs verify --diff "$AGD_BASE"
+        run: node "$AGD_CLI" verify --strict --diff "$AGD_BASE" --cwd "$GITHUB_WORKSPACE"
+
+      - name: Verification command (pull requests)
+        if: github.event_name == 'pull_request'
+        env:
+          AGD_BASE: origin/${{ github.base_ref }}
+        # ci.verification_command of the base ref's governance.json, run from the project root.
+        run: node "$AGD_CLI" verify --checks --diff "$AGD_BASE" --cwd "$GITHUB_WORKSPACE"

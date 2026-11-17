@@ -5,6 +5,7 @@ status: accepted
 date: 2026-11-05
 supersedes: []
 superseded_by: null
+enforcement: review-only
 ---
 
 # ADR-0001: Record architecture decisions and govern the baseline through change requests

@@ -11,8 +11,13 @@ date: 2026-11-05
 change: CR-0001           # change request that introduced it
 supersedes: []
 superseded_by: null
+enforcement: review-only  # only when no rule in ../rules.json can check the decision
 ---
 ```
+
+Every accepted ADR is either enforced by at least one rule in `docs/architecture/rules.json`
+(`"adr": "ADR-0002"`) or carries `enforcement: review-only`, which says a human review is the
+only check. `agd verify` warns `ADR_WITHOUT_RULE` for an accepted ADR that has neither.
 
 ADRs are written in this folder inside the design window of a change request
 (`agd change design <CR-ID>`, opened by a human) and become part of the baseline when a human

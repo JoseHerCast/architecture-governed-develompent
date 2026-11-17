@@ -128,7 +128,7 @@ export const CRITERION_FORMAT = "- AC-1 [FR-3, BR-2]: <one testable statement>";
 const ACCEPTANCE_HEADING = /^(#{1,6})\s+(?:\d+[.)]\s*)?acceptance criteria\s*$/i;
 const ANY_HEADING = /^(#{1,6})\s/;
 const CRITERION = /^[-*]\s+(AC-[1-9]\d*)\s+\[([^\]]*)\]\s*:\s+(\S.*)$/;
-const GOVERNING_ID = /^(?:FR|BR|NFR|CT|ADR)-\d+$/;
+const GOVERNING_ID = /^(?:FR|BR|NFR|CT|UJ|AD|ADR)-\d+$/;
 
 export const renderCriterion = (n, { ids, text }) => `- AC-${n} [${ids.join(", ")}]: ${text}`;
 
@@ -159,7 +159,7 @@ function parseCriterion(line, seen) {
   const ids = m[2].split(",").map((x) => x.trim()).filter(Boolean);
   const bad = ids.filter((x) => !GOVERNING_ID.test(x));
   if (!ids.length || bad.length) {
-    return { problem: `${m[1]} must cite the baseline IDs that govern it${bad.length ? ` ("${bad.join('", "')}" is not an FR/BR/NFR/CT/ADR ID)` : ""}; expected ${CRITERION_FORMAT}` };
+    return { problem: `${m[1]} must cite the baseline IDs that govern it${bad.length ? ` ("${bad.join('", "')}" is not an FR/BR/NFR/CT/UJ/AD/ADR ID)` : ""}; expected ${CRITERION_FORMAT}` };
   }
   if (seen.has(m[1])) return { problem: `${m[1]} is defined twice; criterion IDs are unique and stable` };
   return { criterion: { id: m[1], ids, text: m[3] } };
@@ -358,7 +358,9 @@ export function draftAdr(root, gov, id, { title, supersedes = [] }) {
     dest,
     `${front}\n# ${adrId}: ${title}\n\n## Context\n<!-- Forces, constraints and the baseline items (FR/BR/NFR) that make this decision necessary. -->\n\n` +
       `## Options considered\n1. …\n2. …\n\n## Decision\n<!-- What we decided and why, in one paragraph. -->\n\n` +
-      `## Consequences\n<!-- Positive, negative, follow-ups, what becomes harder. -->\n\n## Verification\n<!-- How we will know the decision holds (tests, fitness functions, metrics). -->\n`,
+      `## Consequences\n<!-- Positive, negative, follow-ups, what becomes harder. -->\n\n## Verification\n<!-- How we will know the decision holds (tests, fitness functions, metrics). -->\n` +
+      `<!-- Enforcement: add a rule with "adr": "${adrId}" to ${gov.normative.architecture_rules ?? "docs/architecture/rules.json"}; when no import rule can check this decision, ` +
+      `add "enforcement: review-only" to the front matter instead. Without either, "agd verify" warns ADR_WITHOUT_RULE. -->\n`,
   );
   const lockFile = path.join(cr.dir, "drafts.lock.json");
   const lock = existsSync(lockFile) ? readJsonc(lockFile) : {};
@@ -995,6 +997,9 @@ function statedCriteria(cr, criteria, met, waived) {
   return { criteria_met: known.filter((x) => metIds.includes(x)), criteria_waived: known.filter((x) => waivedIds.includes(x)) };
 }
 
+// Closing never runs ci.verification_command: "implemented" is a human statement about the criteria (met or
+// waived), made by whoever closes. The command is evidence for the reviewer and runs in the gate
+// ("agd verify --checks"), where a failure blocks the merge rather than the statement.
 export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [] }) {
   if (!by) throw new AgdError("Closing requires --by <name>");
   if (!CHANGE_STATES.archived.includes(status)) throw new AgdError(`Unknown close status "${status}"`);

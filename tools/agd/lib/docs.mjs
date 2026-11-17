@@ -2,15 +2,15 @@
 // non-functional requirements, contracts and architecture decisions, each with a stable ID.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { ID_PATTERN, INACTIVE_STATUSES, ITEM_STATUSES, loadComponents } from "./config.mjs";
+import { ID_PATTERN, INACTIVE_STATUSES, INLINE_ITEM_PREFIXES, ITEM_STATUSES, KIND_BY_PREFIX, loadComponents } from "./config.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { literalPrefix, matchAny, matchGlob } from "./glob.mjs";
 import { sha256, toPosix } from "./util.mjs";
 
-const KIND_BY_PREFIX = { FR: "requirement", BR: "business-rule", NFR: "non-functional", CT: "contract", ADR: "decision" };
-const HEADING = /^(#{1,6})\s+(?:\*\*)?((?:FR|BR|NFR|CT)-\d+)\b(?:\*\*)?\s*[:\-–—.]?\s*(.*)$/;
+const INLINE_ID = String.raw`(?:${INLINE_ITEM_PREFIXES.join("|")})-\d+`;
+const HEADING = new RegExp(String.raw`^(#{1,6})\s+(?:\*\*)?(${INLINE_ID})\b(?:\*\*)?\s*[:\-–—.]?\s*(.*)$`);
 // BMAD also defines items as bold bullets: "- **NFR-2**: p95 latency below 2 s".
-const BULLET = /^(\s*)[-*]\s+\*\*((?:FR|BR|NFR|CT)-\d+)\b[^*]*\*\*\s*[:\-–—.]?\s*(.*)$/;
+const BULLET = new RegExp(String.raw`^(\s*)[-*]\s+\*\*(${INLINE_ID})\b[^*]*\*\*\s*[:\-–—.]?\s*(.*)$`);
 const META = /^\s*(?:[-*]\s*)?(?:\*\*)?(status|superseded[ -]by|supersedes|owner|since)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$/i;
 
 // Lines that carry an item's lifecycle, not its meaning: they never count as a rewrite of the body.
@@ -115,6 +115,8 @@ export function parseAdr(relFile, text) {
     supersedes: toList(data.supersedes),
     supersededBy: toList(data.superseded_by),
     date: data.date ?? null,
+    // "enforcement: review-only": the decision is upheld by human review; no executable rule is expected.
+    enforcement: data.enforcement == null ? null : String(data.enforcement).trim().toLowerCase(),
     refs: idsIn(body).filter((x) => x !== data.id),
     file: relFile,
     line: 1,

@@ -12,6 +12,16 @@
 //   ],
 //   "python_roots": ["src", "."]
 // }
+//
+// A rule may also (or instead) be an allow-list, which denies by default, so a new "bridge" module between
+// two areas is a violation until the design names it:
+//     { "id": "AR-2", "adr": "ADR-0002", "description": "The core talks to ports only",
+//       "from": ["src/core/**"],
+//       "allow_only_paths": ["src/ports/**"],      <- project imports: these globs plus the rule's own "from" area
+//       "allow_only_modules": ["typing", "zod"] }  <- external modules: only these (omit to leave them free)
+//
+// TypeScript/JavaScript path aliases ("@/adapters/db") are resolved through compilerOptions.paths and baseUrl
+// of the root tsconfig.json (or jsconfig.json); "extends" is not followed.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { lsFiles } from "./git.mjs";
@@ -130,9 +140,9 @@ export function candidatePaths(root, rel, imp, lang, cfg = {}) {
     });
   }
   if (lang === "js") {
-    if (imp.kind !== "relative") return [];
-    const p = norm(`${dir}/${imp.spec}`);
-    return [p, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].map((e) => `${p}${e}`), ...["index.ts", "index.tsx", "index.js"].map((e) => `${p}/${e}`)];
+    const files = (p) => [p, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].map((e) => `${p}${e}`), ...["index.ts", "index.tsx", "index.js"].map((e) => `${p}/${e}`)];
+    if (imp.kind === "relative") return files(norm(`${dir}/${imp.spec}`));
+    return aliasTargets(imp.spec, cfg.js_aliases ?? []).flatMap(files);
   }
   if (lang === "go") {
     const mod = goModulePath(root);
@@ -145,8 +155,90 @@ export function candidatePaths(root, rel, imp, lang, cfg = {}) {
   return [];
 }
 
+/**
+ * Path aliases of the root tsconfig.json (or jsconfig.json when there is none) as
+ * [{ pattern, targets }] with repository-relative targets: `compilerOptions.paths` resolved against `baseUrl`
+ * (the config's folder when absent). Comments and trailing commas are fine; `extends` is not followed; an
+ * unreadable config resolves no alias.
+ */
+export function loadJsAliases(root) {
+  const name = ["tsconfig.json", "jsconfig.json"].find((f) => existsSync(path.join(root, f)));
+  if (!name) return [];
+  try {
+    const options = parseJsonc(readFileSync(path.join(root, name), "utf8"), name).compilerOptions ?? {};
+    const base = typeof options.baseUrl === "string" ? toPosix(options.baseUrl) : ".";
+    const resolve = (target) => path.posix.normalize(path.posix.join(base, toPosix(target))).replace(/^\.\//, "");
+    return Object.entries(options.paths ?? {})
+      .filter(([, targets]) => Array.isArray(targets))
+      .map(([pattern, targets]) => ({ pattern, targets: targets.filter((t) => typeof t === "string").map(resolve) }));
+  } catch {
+    return [];
+  }
+}
+
+/** Repository-relative paths a non-relative import refers to through the aliases ("@/x" with "@/*" -> "src/*"). */
+function aliasTargets(spec, aliases) {
+  const out = [];
+  for (const { pattern, targets } of aliases) {
+    const star = pattern.indexOf("*");
+    if (star === -1) {
+      if (spec === pattern) out.push(...targets);
+      continue;
+    }
+    const [head, tail] = [pattern.slice(0, star), pattern.slice(star + 1)];
+    if (spec.length < head.length + tail.length || !spec.startsWith(head) || !spec.endsWith(tail)) continue;
+    const matched = spec.slice(head.length, spec.length - tail.length);
+    out.push(...targets.map((t) => t.replace("*", matched)));
+  }
+  return out;
+}
+
+const flat = (v) => [v ?? []].flat();
+const given = (v) => v !== undefined && v !== null;
+
 function ruleApplies(rule, rel) {
-  return matchAny(rel, [rule.from ?? []].flat()) && !matchAny(rel, [rule.except ?? []].flat());
+  return matchAny(rel, flat(rule.from)) && !matchAny(rel, flat(rule.except));
+}
+
+/** A candidate path (a file, or a package directory) is inside one of the globs. */
+function inGlobs(candidate, globs) {
+  return matchAny(candidate, globs) || globs.some((g) => matchGlob(`${candidate}/x`, g));
+}
+
+function moduleIn(spec, globs) {
+  return globs.some((g) => matchGlob(spec, g) || matchGlob(spec.split(/[./]/)[0], g));
+}
+
+/**
+ * Whether an import refers to the project's own code rather than to an external module. Relative imports,
+ * resolved aliases and in-module Go imports do. A Python absolute import does when the module, or its
+ * top-level package, exists under one of the python roots.
+ */
+function isProjectImport(root, imp, lang, candidates, cfg) {
+  if (imp.kind === "relative") return true;
+  if (!candidates.length) return false;
+  if (lang !== "python") return true;
+  const top = imp.spec.split(".")[0];
+  const underRoot = (cfg.python_roots ?? ["src", "."]).some((r) => [top, `${top}.py`].some((n) => existsSync(path.join(root, r, n))));
+  return underRoot || candidates.some((c) => existsSync(path.join(root, c)));
+}
+
+/** Why `imp` breaks `rule`, or null. Forbidden imports first, then what an allow-list does not name. */
+function violationReason(root, rule, imp, candidates, project) {
+  const badPath = candidates.find((c) => inGlobs(c, flat(rule.forbid_paths)));
+  if (badPath) return `imports ${badPath}, forbidden by ${rule.id}`;
+  if (imp.kind === "module" && moduleIn(imp.spec, flat(rule.forbid_modules))) return `imports module "${imp.spec}", forbidden by ${rule.id}`;
+  if (project && given(rule.allow_only_paths)) {
+    // The files that exist say what the import is; before they exist, every candidate counts.
+    const existing = candidates.filter((c) => existsSync(path.join(root, c)));
+    const targets = existing.length ? existing : candidates;
+    const allowed = [...flat(rule.allow_only_paths), ...flat(rule.from)];
+    if (!targets.some((c) => inGlobs(c, allowed))) return `imports ${targets[0] ?? imp.spec}, outside the paths ${rule.id} allows`;
+  }
+  if (!project && imp.kind === "module" && given(rule.allow_only_modules) && !moduleIn(imp.spec, flat(rule.allow_only_modules))) {
+    return `imports module "${imp.spec}", not in the modules ${rule.id} allows`;
+  }
+  return null;
 }
 
 /** Check one file's content against the rules. Returns violations. */
@@ -155,32 +247,52 @@ export function checkContent(root, rulesDoc, rel, content) {
   if (!lang) return [];
   const rules = rulesDoc.rules.filter((r) => ruleApplies(r, rel));
   if (!rules.length) return [];
+  const cfg = lang === "js" && !rulesDoc.js_aliases ? { ...rulesDoc, js_aliases: loadJsAliases(root) } : rulesDoc;
   const imports = extractImports(content, lang);
   const violations = [];
   for (const imp of imports) {
-    const candidates = candidatePaths(root, rel, imp, lang, rulesDoc);
+    const candidates = candidatePaths(root, rel, imp, lang, cfg);
+    const project = isProjectImport(root, imp, lang, candidates, cfg);
     for (const rule of rules) {
-      const badPath = candidates.find((c) => matchAny(c, [rule.forbid_paths ?? []].flat()) || [rule.forbid_paths ?? []].flat().some((g) => matchGlob(`${c}/x`, g)));
-      const badModule = imp.kind === "module" && [rule.forbid_modules ?? []].flat().some((g) => matchGlob(imp.spec, g) || matchGlob(imp.spec.split(/[./]/)[0], g));
-      if ((badPath || badModule) && !violations.some((v) => v.rule === rule.id && v.line === imp.line)) {
-        violations.push({
-          rule: rule.id,
-          adr: rule.adr ?? null,
-          file: rel,
-          line: imp.line,
-          import: imp.spec,
-          reason: badPath ? `imports ${badPath}, forbidden by ${rule.id}` : `imports module "${imp.spec}", forbidden by ${rule.id}`,
-          description: rule.description ?? "",
-        });
+      const reason = violationReason(root, rule, imp, candidates, project);
+      if (reason && !violations.some((v) => v.rule === rule.id && v.line === imp.line)) {
+        violations.push({ rule: rule.id, adr: rule.adr ?? null, file: rel, line: imp.line, import: imp.spec, reason, description: rule.description ?? "" });
       }
     }
   }
   return violations;
 }
 
+/** What a rule demands, in one clause: "files in src/core/** must not import …; may import only …". */
+export function describeRule(rule) {
+  const named = (paths, modules) => [...flat(paths), ...flat(modules).map((m) => `module ${m}`)].join(", ");
+  const parts = [];
+  const forbid = named(rule.forbid_paths, rule.forbid_modules);
+  // A rule that only forbids keeps the wording it always had.
+  if (forbid || (!given(rule.allow_only_paths) && !given(rule.allow_only_modules))) parts.push(`must not import ${forbid}`);
+  if (given(rule.allow_only_paths) || given(rule.allow_only_modules)) {
+    const scope = [given(rule.allow_only_paths) ? "project paths" : null, given(rule.allow_only_modules) ? "external modules" : null].filter(Boolean).join(" and ");
+    parts.push(`may import only ${named(rule.allow_only_paths, rule.allow_only_modules) || "nothing"} (${scope} are denied by default${given(rule.allow_only_paths) ? "; their own area is allowed" : ""})`);
+  }
+  return `files in ${flat(rule.from).join(", ")} ${parts.join("; ")}`;
+}
+
+/**
+ * What each rule reaches among `files` (tracked paths): [{ id, matched, unsupported[] }]. `unsupported` are
+ * the code files (`isCode`) under the rule whose language the checker cannot read: the rule says nothing
+ * about them.
+ */
+export function ruleCoverage(doc, files, isCode = () => false) {
+  return doc.rules.filter((r) => r?.id).map((rule) => {
+    const matched = files.filter((f) => matchAny(f, flat(rule.from)));
+    return { id: rule.id, matched: matched.length, unsupported: matched.filter((f) => !languageOf(f) && isCode(f) && !matchAny(f, flat(rule.except))) };
+  });
+}
+
 export function checkFiles(root, gov, files) {
-  const doc = loadRules(root, gov);
-  if (!doc.rules.length) return { violations: [], checked: 0, rules: 0 };
+  const loaded = loadRules(root, gov);
+  if (!loaded.rules.length) return { violations: [], checked: 0, rules: 0 };
+  const doc = { ...loaded, js_aliases: loadJsAliases(root) };
   const targets = (files ?? lsFiles(root)).filter((f) => languageOf(f) && doc.rules.some((r) => ruleApplies(r, f)));
   const violations = [];
   for (const rel of targets) {
@@ -204,7 +316,13 @@ export function validateRules(doc, index) {
     else if (seen.has(r.id)) problems.push(`Duplicate architecture rule ${r.id}`);
     seen.add(r.id);
     if (![r.from ?? []].flat().length) problems.push(`${r.id}: "from" is empty`);
-    if (![r.forbid_paths ?? []].flat().length && ![r.forbid_modules ?? []].flat().length) problems.push(`${r.id}: forbids nothing`);
+    for (const key of ["allow_only_paths", "allow_only_modules"]) {
+      if (given(r[key]) && !flat(r[key]).every((x) => typeof x === "string")) problems.push(`${r.id}: "${key}" must be a list of strings`);
+    }
+    const forbids = flat(r.forbid_paths).length || flat(r.forbid_modules).length;
+    if (!forbids && !given(r.allow_only_paths) && !given(r.allow_only_modules)) {
+      problems.push(`${r.id}: forbids nothing and allows nothing (give forbid_paths, forbid_modules, allow_only_paths or allow_only_modules)`);
+    }
     if (exceptCoversFrom(r)) problems.push(`${r.id}: "except" covers every "from" pattern, so the rule can never fire; narrow the exception or remove the rule in a change request`);
     if (r.adr) {
       const adr = index.items.get(r.adr);

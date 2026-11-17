@@ -178,7 +178,7 @@ const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
 /** Flags of the agd CLI that take no value (its argument parser reads this same set). */
 export const BOOLEAN_FLAGS = new Set([
   "in-harness", "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help", "yes",
-  "check", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
+  "check", "checks", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync",
 ]);
 
 const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan"]);

@@ -19,6 +19,7 @@ test("init is idempotent, keeps user files and produces a valid project", () => 
   assert.ok(!second.actions.some((a) => a.path === "docs/product/requirements.md"), "seeded files are never overwritten");
   assert.equal(readFileSync(path.join(root, "docs/product/requirements.md"), "utf8"), "# mine\n");
   assert.match(readFileSync(path.join(root, ".github/CODEOWNERS"), "utf8"), /\/docs\/product\/ @me/);
+  assert.match(readFileSync(path.join(root, ".github/CODEOWNERS"), "utf8"), /^\/docs\/design\/ @me$/m);
   assert.match(readFileSync(path.join(root, ".gitignore"), "utf8"), /\.engineering\/local\//);
   const { report } = verifyProject(root, loadGovernance(root));
   assert.deepEqual(report.errors, []);

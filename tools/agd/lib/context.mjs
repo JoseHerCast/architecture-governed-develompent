@@ -7,7 +7,7 @@ import { bodyHash, isActive } from "./docs.mjs";
 import { acceptedFingerprints, activeChange, designWindow, listChanges } from "./changes.mjs";
 import { fileSha256 } from "./util.mjs";
 import { matchAny } from "./glob.mjs";
-import { loadRules } from "./archrules.mjs";
+import { describeRule, loadRules } from "./archrules.mjs";
 import { assessDocumentation } from "./docsplan.mjs";
 
 const STOPWORDS = new Set(
@@ -141,26 +141,33 @@ export function renderContext(root, gov, index, { ids = [], query = "", paths = 
   const rules = loadRules(root, gov).rules.filter((r) => paths.some((p) => matchAny(p.replace(/\\/g, "/").replace(/^\.\//, ""), [r.from ?? []].flat())) || ids.includes(r.adr));
   if (rules.length) {
     out.push(`\n## Architecture rules (enforced on every edit and in CI)`);
-    for (const r of rules) {
-      const forbid = [...[r.forbid_paths ?? []].flat(), ...[r.forbid_modules ?? []].flat().map((m) => `module ${m}`)].join(", ");
-      out.push(`- **${r.id}**${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — files in ${[r.from].flat().join(", ")} must not import ${forbid}`);
-    }
+    for (const r of rules) out.push(`- **${r.id}**${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — ${describeRule(r)}`);
   }
   for (const r of redirected) out.push(`> ${r.from} is ${r.status}${r.to.length ? `; using ${r.to.join(", ")} instead` : " and has no successor"}.`);
   if (missing.length) out.push(`> Not found in the baseline: ${missing.join(", ")}. Treat as NEW (needs a change request), never as implied.`);
   let used = out.join("\n").length;
-  const ordered = [...selected].sort((a, b) => Number(b.direct) - Number(a.direct) || a.item.id.localeCompare(b.item.id));
-  let truncated = 0;
-  for (const { item, direct } of ordered) {
+  // Items the caller named are always printed; the rest (found by path, search or reference) fill what is left.
+  // The successor of a named item that was superseded stands in for it.
+  const explicit = new Set([...ids, ...redirected.filter((r) => ids.includes(r.from)).flatMap((r) => r.to)]);
+  const rank = (s) => (explicit.has(s.item.id) ? 0 : s.direct ? 1 : 2);
+  const ordered = [...selected].sort((a, b) => rank(a) - rank(b) || a.item.id.localeCompare(b.item.id));
+  const omitted = [];
+  let exceeded = false;
+  for (const s of ordered) {
+    const { item, direct } = s;
     const block = `\n---\n<!-- ${item.id} · ${item.kind} · ${approval.label(item) ?? item.status} · ${item.file}:${item.line}${direct ? "" : " · related"} -->\n${item.text}\n`;
     if (used + block.length > maxChars) {
-      truncated++;
-      continue;
+      if (rank(s) !== 0) {
+        omitted.push(item.id);
+        continue;
+      }
+      exceeded = true;
     }
     out.push(block);
     used += block.length;
   }
-  if (truncated) out.push(`\n> ${truncated} related item(s) omitted for size. Request them explicitly by id.`);
+  if (exceeded) out.push(`\n> The explicitly requested items exceed the size limit (${maxChars} characters); they are printed in full.`);
+  if (omitted.length) out.push(`\n> Omitted for size (${omitted.length}): ${omitted.join(", ")}. Request them explicitly by id.`);
   if (!selected.length && !comps.length) out.push(`\nNo matching baseline items. If the request introduces behavior, it is NEW scope: open a change request.`);
   return out.join("\n");
 }

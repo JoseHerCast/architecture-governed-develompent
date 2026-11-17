@@ -35,7 +35,7 @@ Not fixable in agd: the instruction load added by the user's global Gentle AI co
   - `context`/`preflight` label unapproved text as UNAPPROVED
   - preflight: `--help` and empty requests do not count; shorter validity; edits outside declared paths logged
   - the `agd` agent uses the design model while a design window is open
-- [ ] T3 Gate and architecture rules
+- [x] T3 Gate and architecture rules
   - CI runs the base branch's CLI; `--strict` covers `--diff` warnings; CI runs strict with a tolerated list
   - optional human-set verification command run by the gate
   - `allow_only` rule type; warning for accepted ADRs with no rule and no review-only marker; warning when a
@@ -68,9 +68,10 @@ Not fixable in agd: the instruction load added by the user's global Gentle AI co
 |---|---|---|---|
 | T1 | delegated writer (2+ non-trivial files) | done | RED: 7 new tests failed plus plan.test.mjs failing to load; GREEN: npm test 133/133 (parent re-ran). Window state gains `snapshot` (hash per normative file at open); approval accepts every normative file changed since then and lists unrecorded ones as "Edited outside the agent". New codes `CR_NOT_PROPOSED`, `CR_OPEN_QUESTIONS`, `DESIGN_WINDOW_NO_SNAPSHOT`; flag `change new --criteria`; front matter `open_questions`; review lines `Verdict:` and `Reviewed:`. Open: another CR approved while a window is open can still take a human edit made during that window; `verify --strict` now fails on incomplete proposed CRs (matters for T3). |
 | T2 | delegated writer | done | RED: 12 new tests failed, then 1 more for the HEAD rule; GREEN: npm test 146/146 and loopback host test 5/5 on Windows (parent ran both). One classifier (`classifyAgd`) for direct and wrapped agd commands. `AGD_HUMAN_ONLY_PATHS` always merged. Shell snapshot: changed protected files are restored unless their content is what Git has at HEAD (`kept_committed`); discarded versions go to `.engineering/local/reverted/`; the note is appended to the tool result (the host cannot fail a completed call). New keys `runtime.protect_shell_writes`, `runtime.protect_shell_max_file_bytes`, top-level `design_window_role` in models.json; preflight validity default 4 h (projects seeded with 12 keep it). Known limits: text filter is bypassable by indirection (the snapshot is the backstop); text mentioning a human-only agd command is denied even in a commit message; write-and-commit in one call is kept (CI fingerprints catch it); session model reload on window open unverified. |
+| T3 | delegated writer | done | RED: 7 failures (two new test files failing to load, 4 index-kind tests, CODEOWNERS assertion); GREEN: npm test 163/163 (parent re-ran). Workflow materializes the base ref's `.engineering/agd` with `git archive` and falls back to the PR copy (with a warning) when the base has no agd or an agd without `tolerated_warnings`. CI runs `--strict`; `ci.tolerated_warnings` default lists work-in-progress and reviewer-notice codes; not tolerated: `OWNERS_PLACEHOLDER`, `RULE_UNSUPPORTED_FILES`, `NO_MODEL_POLICY` and structural codes. New: `verify --checks`, `ci.verification_command`, `allow_only_paths|modules`, `ADR_WITHOUT_RULE`, `RULE_UNSUPPORTED_FILES`, `RULE_MATCHES_NOTHING`, `COMPONENTS_EMPTY`, `COMPONENT_MATCHES_NOTHING`, kinds `UJ` and `AD`. Not tested: a real GitHub Actions run. Limit: the workflow file itself is PR-controlled; closing that needs a repository ruleset outside agd. |
 
 ## Residual (cannot be closed by a tool)
 
 ## Next step
 
-T3.
+T4.

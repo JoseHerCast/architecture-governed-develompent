@@ -44,7 +44,7 @@ import { liveProjects, listProjects, registerProject, registryFile } from "./lib
 import { doctorStack, executeInstall, loadStack, opencodeDebugAgents, planInstall, registerTuiPlugin, which, writeLauncher } from "./lib/stack.mjs";
 import { UPDATABLE, applyPlan, planUpdate, rollbackLock, writeLock } from "./lib/update.mjs";
 import { AGD_VERSION, AgdError, findProjectRoot, nowIso, readJsonc, requireProjectRoot, spawnPortable, writeJson } from "./lib/util.mjs";
-import { verifyDiff, verifyProject } from "./lib/verify.mjs";
+import { promoteWarnings, runVerification, verifyDiff, verifyProject } from "./lib/verify.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -105,8 +105,13 @@ Machine setup (run from the harness clone):
 
 Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mjs ...):
   status                                 Baseline, active change, open change requests, routing mode
-  verify  [--strict] [--json]            Baseline consistency + change requests + model policy
-  verify  --diff <base> [--cr CR-0001]   CI change-control gate for a branch/PR
+  verify  [--strict] [--json]            Baseline consistency + change requests + model policy. --strict turns
+                                         warnings into errors, except the codes in ci.tolerated_warnings
+  verify  --diff <base> [--cr CR-0001] [--strict]   CI change-control gate for a branch/PR (strict: also the
+                                         diff's warnings, with the tolerated list of the base ref)
+  verify  --checks [--diff <base>]       Run ci.verification_command from the project root (with --diff: the
+                                         command of the base ref); a non-zero exit is VERIFICATION_FAILED
+  (every project command accepts --cwd <dir> to name the project instead of the current directory)
   context <IDs...> [--search q] [--paths p] [--depth 1] [--all]
   preflight "<request>" [--paths p] [--ids a,b]
   plan <CR>                              Work order of an approved change request: scope, each acceptance
@@ -345,19 +350,29 @@ async function main(argv) {
       return;
     }
     case "verify": {
-      const { report } = verifyProject(root, gov, { strict: Boolean(flags.strict) });
-      let ok = report.ok;
-      if (flags.diff) {
-        const base = flags.diff === true ? process.env.AGD_BASE : flags.diff;
-        if (!base) throw new AgdError("--diff needs a base ref (e.g. origin/main)");
+      const strict = Boolean(flags.strict);
+      const base = flags.diff === true ? process.env.AGD_BASE : flags.diff;
+      if (flags.diff && !base) throw new AgdError("--diff needs a base ref (e.g. origin/main)");
+      if (flags.checks) {
+        // Only the human-set command: the structural checks are the other "agd verify" runs of the gate.
+        const v = runVerification(root, gov, { base });
+        if (v.status === null) return out(`ℹ No verification command configured (ci.verification_command in ${PATHS.governance}, read from the ${v.source}); nothing to run`);
+        if (v.ok) return out(`✓ verification command passed (from the ${v.source}): ${v.command}`);
+        out(`✗ VERIFICATION_FAILED: the verification command (from the ${v.source}) exited with code ${v.status}${v.error ? ` (${v.error})` : ""}: ${v.command}`);
+        process.exitCode = 1;
+        return;
+      }
+      // With --diff, strict mode is applied once, to both reports, with the governance of the base ref.
+      const { report } = verifyProject(root, gov, { strict: strict && !base });
+      if (base) {
         const d = verifyDiff(root, gov, { base, crs: list(flags.cr), prText: process.env.AGD_PR_TEXT ?? "", branch: process.env.AGD_BRANCH || undefined });
         report.errors.push(...d.report.errors);
         report.warnings.push(...d.report.warnings);
         report.notes.push(...d.report.notes);
-        ok = report.ok;
+        if (strict) promoteWarnings(report, d.governance);
       }
       printReport(report, flags.json);
-      if (!ok) process.exitCode = 1;
+      if (!report.ok) process.exitCode = 1;
       return;
     }
     case "context": {

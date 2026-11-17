@@ -1,6 +1,6 @@
 // The work order: what an approved change request asks the implementer to build, rendered from the change
 // request and the accepted baseline with no model in between. Same input, same bytes.
-import { loadRules } from "./archrules.mjs";
+import { describeRule, loadRules } from "./archrules.mjs";
 import { activeChange, changeCriteria, changeScope, findChange, listChanges } from "./changes.mjs";
 import { PATHS, loadBaseline } from "./config.mjs";
 import { buildIndex } from "./docs.mjs";
@@ -43,10 +43,7 @@ function ruleLines(root, gov, scope) {
   }
   const inScope = rules.filter((r) => flat(r.from).some((from) => scope.some((glob) => globsOverlap(from, glob))));
   if (!inScope.length) return ["- none"];
-  return inScope.map((r) => {
-    const forbid = [...flat(r.forbid_paths), ...flat(r.forbid_modules).map((m) => `module ${m}`)].join(", ");
-    return `- ${r.id}${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — files in ${flat(r.from).join(", ")} must not import ${forbid}`;
-  });
+  return inScope.map((r) => `- ${r.id}${r.adr ? ` (${r.adr})` : ""}: ${r.description ?? ""} — ${describeRule(r)}`);
 }
 
 /** The deterministic work order of an approved (or archived) change request. A proposed one has none yet. */

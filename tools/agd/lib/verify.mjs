@@ -1,14 +1,15 @@
 // Deterministic checks: the baseline is unambiguous, change requests are consistent,
 // and (in CI) a diff only changes normative content through approved, promoted drafts.
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { CHANGE_STATES, PATHS, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
+import { CHANGE_STATES, OPTIONAL_KIND_PREFIXES, PATHS, loadBaseline, loadModels, parseGovernance } from "./config.mjs";
 import { buildIndex, isActive } from "./docs.mjs";
 import { CHANGE_TYPES, CRITERION_FORMAT, acceptedFingerprints, changeCriteria, changeScope, listChanges, openQuestions } from "./changes.mjs";
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
-import { checkFiles, formatViolation, loadRules, validateRules } from "./archrules.mjs";
+import { checkFiles, formatViolation, loadRules, ruleCoverage, validateRules } from "./archrules.mjs";
 import { CODE_EXT, assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { contentSha256, fileSha256, parseJsonc } from "./util.mjs";
@@ -58,6 +59,8 @@ export function verifyProject(root, gov, { strict = false } = {}) {
   const { items } = index;
   const changes = listChanges(root, gov);
   const changeIds = new Set(changes.map((c) => c.id));
+  // User journeys and spine decisions the project keeps in a form the index does not read are not checked.
+  const undefinedKinds = new Set(OPTIONAL_KIND_PREFIXES.filter((p) => ![...items.keys()].some((id) => id.startsWith(`${p}-`))));
 
   for (const item of items.values()) {
     if (item.status === "superseded") {
@@ -81,6 +84,7 @@ export function verifyProject(root, gov, { strict = false } = {}) {
         continue;
       }
       const target = items.get(ref);
+      if (!target && undefinedKinds.has(ref.split("-")[0])) continue;
       if (!target) r.error("UNKNOWN_REF", `${item.id} references ${ref}, which is not defined in the baseline`, { file: item.file, line: item.line });
       else if (!isActive(target) && !item.supersedes.includes(ref)) {
         r.error("STALE_REF", `${item.id} (active) depends on ${ref}, which is ${target.status}${target.supersededBy.length ? ` → use ${target.supersededBy.join(", ")}` : ""}`, { file: item.file, line: item.line });
@@ -94,31 +98,72 @@ export function verifyProject(root, gov, { strict = false } = {}) {
     if (!Array.isArray(c.paths) || !c.paths.length) r.warn("COMPONENT_PATHS", `Component ${c.id} has no paths`);
     for (const ref of c.refs ?? []) {
       const t = items.get(ref);
+      if (!t && undefinedKinds.has(String(ref).split("-")[0])) continue;
       if (!t) r.error("UNKNOWN_REF", `Component ${c.id} references unknown ${ref}`, { file: gov.normative.components });
       else if (!isActive(t)) r.error("STALE_REF", `Component ${c.id} references ${ref}, which is ${t.status}`, { file: gov.normative.components });
     }
   }
+  const inGit = isGitRepo(root);
+  const tracked = inGit ? lsFiles(root) : [];
   const mode = gov.traceability?.unmapped_implementation ?? "warn";
-  if (mode !== "off" && index.components.components.length && isGitRepo(root)) {
-    const globs = index.components.components.flatMap((c) => c.paths ?? []);
-    const unmapped = lsFiles(root).filter((f) => matchAny(f, gov.implementation_paths) && !matchAny(f, globs));
-    if (unmapped.length) {
+  if (mode !== "off" && inGit) {
+    const components = index.components.components;
+    const globs = components.flatMap((c) => c.paths ?? []);
+    // The same notion of governed code as the change-control gate, not implementation_paths alone.
+    const governed = tracked.filter((f) => isGovernedImplementation(gov, f));
+    const unmapped = governed.filter((f) => !matchAny(f, globs));
+    if (!components.length) {
+      if (governed.length && loadBaseline(root).status === "accepted") {
+        r.warn("COMPONENTS_EMPTY", `${gov.normative.components} maps no component, so none of the ${governed.length} governed code file(s) is traced to the baseline (e.g. ${governed.slice(0, 3).join(", ")}); add components in a change request`);
+      }
+    } else if (unmapped.length) {
       const msg = `${unmapped.length} implementation file(s) are not mapped to any component in ${gov.normative.components} (e.g. ${unmapped.slice(0, 3).join(", ")})`;
       if (mode === "error") r.error("UNMAPPED_IMPLEMENTATION", msg);
       else r.warn("UNMAPPED_IMPLEMENTATION", msg);
     }
   }
+  if (inGit) {
+    for (const c of index.components.components) {
+      const paths = Array.isArray(c.paths) ? c.paths : [];
+      if (c.id && paths.length && !tracked.some((f) => matchAny(f, paths))) {
+        r.warn("COMPONENT_MATCHES_NOTHING", `Component ${c.id} matches no tracked file (${paths.join(", ")}): a renamed folder, or code that does not exist yet`, { file: gov.normative.components });
+      }
+    }
+  }
 
   // Executable architecture rules.
+  let rules = [];
   try {
     const doc = loadRules(root, gov);
+    rules = doc.rules;
     for (const p of validateRules(doc, index)) r.error("ARCH_RULES_INVALID", p, { file: doc.file });
-    if (doc.rules.length && isGitRepo(root)) {
+    if (doc.rules.length && inGit) {
       const { violations } = checkFiles(root, gov);
       for (const v of violations) r.error("ARCHITECTURE_VIOLATION", formatViolation(v), { file: v.file, line: v.line });
+      // What the rules say nothing about.
+      for (const c of ruleCoverage(doc, tracked, (f) => CODE_EXT.test(f))) {
+        if (!c.matched) r.warn("RULE_MATCHES_NOTHING", `${c.id}: "from" matches no tracked file, so the rule checks nothing (a renamed folder, or code that does not exist yet)`, { file: doc.file });
+        else if (c.unsupported.length) {
+          r.warn(
+            "RULE_UNSUPPORTED_FILES",
+            `${c.id} covers ${c.unsupported.length} file(s) in a language the import checker does not read, so the rule is not enforced on them: ${c.unsupported.slice(0, 5).join(", ")}${c.unsupported.length > 5 ? ", …" : ""}`,
+            { file: doc.file },
+          );
+        }
+      }
     }
   } catch (error) {
     r.error("ARCH_RULES_INVALID", error.message);
+  }
+  // An accepted decision is either checked by a rule or explicitly left to human review.
+  const ruled = new Set(rules.map((rule) => rule?.adr).filter(Boolean));
+  for (const item of items.values()) {
+    if (item.kind !== "decision" || item.status !== "accepted" || ruled.has(item.id) || isReviewOnly(item)) continue;
+    r.warn(
+      "ADR_WITHOUT_RULE",
+      `${item.id} is accepted but no rule in ${gov.normative.architecture_rules ?? "the architecture rules"} references it: add a rule with "adr": "${item.id}", or mark the decision "Enforcement: review-only" (front matter "enforcement: review-only") when only a human can check it`,
+      { file: item.file },
+    );
   }
 
   // Documentation happy path for the project's current size and features.
@@ -141,9 +186,9 @@ export function verifyProject(root, gov, { strict = false } = {}) {
   for (const id of Object.keys(baseline.ids ?? {})) {
     if (!items.has(id)) r.error("ID_REMOVED", `${id} is in the accepted ID registry (${PATHS.baseline}) but no longer in the baseline; mark it superseded or deprecated instead of deleting it`);
   }
-  if (isGitRepo(root)) {
-    const tracked = new Set(lsFiles(root));
-    const untracked = Object.keys(acceptedFingerprints(baseline)).filter((f) => !tracked.has(f) && existsSync(path.join(root, f)));
+  if (inGit) {
+    const committed = new Set(tracked);
+    const untracked = Object.keys(acceptedFingerprints(baseline)).filter((f) => !committed.has(f) && existsSync(path.join(root, f)));
     if (untracked.length) {
       r.warn(
         "BASELINE_UNTRACKED",
@@ -199,8 +244,54 @@ export function verifyProject(root, gov, { strict = false } = {}) {
   if ((gov.owners ?? []).some((o) => /your-github-user/.test(o))) r.warn("OWNERS_PLACEHOLDER", `${PATHS.governance}: set "owners" and .github/CODEOWNERS to real reviewers`);
   if (!existsSync(path.join(root, PATHS.policy))) r.error("NO_POLICY", `Missing ${PATHS.policy} (run "agd upgrade")`);
 
-  if (strict) for (const w of r.warnings.splice(0)) r.error(w.code, w.message);
+  if (strict) promoteWarnings(r, gov);
   return { report: r, index, changes };
+}
+
+const REVIEW_ONLY_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?enforcement(?:\*\*)?\s*:\s*(?:\*\*)?\s*review-only\b/im;
+
+/** An ADR marked "Enforcement: review-only" (front matter key or a metadata line) expects no executable rule. */
+function isReviewOnly(adr) {
+  return String(adr.enforcement ?? "").startsWith("review-only") || REVIEW_ONLY_LINE.test(adr.text ?? "");
+}
+
+/**
+ * Strict mode: every warning becomes an error, except the codes in `ci.tolerated_warnings` of `gov`, which
+ * a healthy project legitimately carries. Mutates and returns the report.
+ */
+export function promoteWarnings(report, gov) {
+  const tolerated = new Set(gov.ci?.tolerated_warnings ?? []);
+  const kept = [];
+  for (const { code, message, ...extra } of report.warnings.splice(0)) {
+    if (tolerated.has(code)) kept.push({ code, message, ...extra });
+    else report.errors.push({ code, message, ...extra });
+  }
+  report.warnings.push(...kept);
+  return report;
+}
+
+/**
+ * Run the human-set `ci.verification_command` from the project root, streaming its output. With `base`, the
+ * command is the one in the governance of the base ref (merge base with `head`), so a pull request cannot
+ * swap it; the working governance applies only when the base has none (first adoption).
+ * Returns { ok, command, status, source }; `status` is null when no command is configured.
+ */
+export function runVerification(root, working, { base, head = "HEAD", stdio = "inherit" } = {}) {
+  let gov = working;
+  let source = "working tree";
+  if (base) {
+    const ref = mergeBase(root, base, head);
+    const atBase = showFile(root, ref, PATHS.governance);
+    if (atBase) {
+      gov = parseGovernance(atBase.toString("utf8"), `${ref}:${PATHS.governance}`);
+      source = `base ref ${base}`;
+    }
+  }
+  const command = String(gov.ci?.verification_command ?? "").trim();
+  if (!command) return { ok: true, command, status: null, source };
+  const result = spawnSync(command, { cwd: root, shell: true, stdio });
+  const status = result.status ?? 1;
+  return { ok: status === 0, command, status, source, ...(result.error ? { error: result.error.message } : {}) };
 }
 
 function crRefsFrom(text, gov) {
@@ -330,7 +421,7 @@ function showTreeDirs(root, ref, dir) {
 
 /**
  * Change-control gate for a diff (used in CI on pull requests).
- * options: { base, head, branch, prText, crs[], governanceSource }
+ * options: { base, head, branch, prText, crs[], governanceSource, strict }
  * The diff is judged with the governance.json of the base ref; `working` is used only when the base has none,
  * or when the caller passes governanceSource: "given" (it already resolved the governance to apply).
  */
@@ -448,5 +539,7 @@ export function verifyDiff(root, working, options = {}) {
       checkScope(r, impl, authorizing);
     }
   }
-  return { report: r, base, files, refs: [...refs], implLines };
+  // Strict mode is judged with the tolerated list of the governance the diff is judged with (the base ref's).
+  if (options.strict) promoteWarnings(r, gov);
+  return { report: r, base, files, refs: [...refs], implLines, governance: gov };
 }
