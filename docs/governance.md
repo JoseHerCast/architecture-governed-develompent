@@ -1193,7 +1193,7 @@ medidas: el hallazgo del jardinero (dos criterios dispensados: un contrato) y el
 
 | Límite | Por qué |
 |---|---|
-| La simultaneidad se detecta por llamadas a `subagent` en curso | Si el host devolviera la llamada antes de que el subagente termine, el guard no vería la simultaneidad. No está verificado con OpenCode en vivo |
+| La simultaneidad se detecta por llamadas a `subagent` en curso | Verificado con OpenCode 2.2.5 el 2026-11-17: dos delegaciones en el mismo turno se bloquean. Pero OpenCode lanza los subagentes en segundo plano (`background: true`) y la llamada termina enseguida, así que una segunda delegación **en un turno posterior**, con el primer subagente aún trabajando, no se detecta. La instrucción del plan ("Parallel delegation: not allowed") es lo que la frena en ese caso |
 | La ventana depende de la fecha de hoy | El mismo día, cualquier máquina da el mismo valor; en días distintos puede cambiar |
 | Los CR implementados sin `scope` cuentan en `(unmapped)` | No se pueden atribuir a un componente |
 | `restricted_components` se resuelve con el `components.json` del árbol de trabajo | El gate de un PR no lo aplica; para el CI está `TRUST_RESTRICTED_COMPONENT` |

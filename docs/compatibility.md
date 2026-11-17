@@ -80,12 +80,34 @@ tokens de entrada), en un proyecto desechable.
 | Gate en local | `agd verify --strict --diff master` falló solo por `OWNERS_PLACEHOLDER` (esperado en un proyecto recién creado) |
 | Caso negativo | 60 líneas bajo `backend/` citando el mismo CR: `IMPLEMENTATION_OUT_OF_SCOPE` |
 
+### Prueba en vivo del 2026-11-17: verificación, confianza y delegación
+
+Windows 11, OpenCode 2.2.5, modelo `opencode-go/kimi-k2.7-code`, agente `agd`, proyecto desechable con una aplicación
+de tareas por línea de comandos, el recorrido `UJ-1` y el componente `tasks` (sin historial: confianza `unknown`,
+nivel `solo`). Unos 88 000 tokens de entrada en cuatro ejecuciones.
+
+| Paso | Resultado observado |
+|---|---|
+| Palanca de verificación | Con la skill `engineering-verify`, creó `tools/control-app.mjs` (`doctor`, salida JSON) y la entrada `UJ-1` del mapa con sus cuatro secciones; probó la CLI de verdad y pidió al humano la edición de `verification.control_cli` en `governance.json` (solo humana). `agd verify` sin avisos del mapa |
+| Orden de trabajo | `agd plan CR-0002` mostró `tasks: solo`, `Parallel delegation: not allowed` y la receta "Driving it" de `UJ-1` en cada criterio |
+| Petición de dos subagentes en paralelo | El modelo leyó la línea de confianza del plan y se negó por sí mismo; ofreció hacerlo en secuencia |
+| Paralelo forzado (prueba del guard) | Lanzó dos subagentes en el mismo turno: el guard bloqueó el segundo con `AGD_PARALLEL_NOT_TRUSTED`, registrado en `governance.jsonl`. La orden de trabajo llegó a los subagentes reales (`work_order.injected`, modo `plan`) |
+| Implementación | Terminó sin subagentes: 10 tests, `agd arch check`, `agd verify`, verificación de cada criterio con la CLI de control, commit con `Change-Request:` y el comando de cierre con `--evidence` por criterio, que se ejecutó tal cual |
+| Gate y jardinero | `agd verify --strict --diff master` pasó; `agd garden` atribuyó la denegación al componente `tasks` |
+
+Hallazgos de esta prueba:
+
+- OpenCode lanza los subagentes en segundo plano: la llamada termina enseguida. El guard detecta dos delegaciones
+  en el mismo turno, no una segunda en un turno posterior mientras la primera sigue trabajando
+  ([límites](governance.md#límites-conocidos)).
+- El modelo delegó en el subagente genérico `general`, no en `gentle-ai-worker`.
+- Un subagente en segundo plano se detiene si la ejecución de `opencode run` termina antes que él.
+
 Lo que **no** se ha ejercitado con un modelo real, en ninguna plataforma:
 
-- La delegación a subagentes de Gentle AI desde el agente `agd` (el agente implementó él mismo un cambio pequeño).
-- El cambio al modelo del rol de diseño al abrir una ventana (en la prueba, todos los roles usaban el mismo modelo).
-- La negación del guard y la restauración tras un comando de shell. Cubiertas por la prueba de host con modelo
-  simulado y por pruebas unitarias.
+- Un subagente en segundo plano que termine su trabajo dentro de una sesión interactiva.
+- El cambio al modelo del rol de diseño al abrir una ventana (en las pruebas, todos los roles usaban el mismo modelo).
+- La restauración tras un comando de shell. Cubierta por la prueba de host con modelo simulado y por pruebas unitarias.
 - Una ejecución real del workflow en GitHub Actions.
 
 ## Hallazgos que condicionaron el diseño
