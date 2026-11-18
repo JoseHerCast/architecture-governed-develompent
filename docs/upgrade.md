@@ -381,6 +381,26 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Si prefieres cerrar siempre tú: `"change_control": { "agent_close": false }` en `.engineering/governance.json` | Vuelve al cierre solo humano |
 | Si usas Claude Code: nada | `.claude/settings.json` sigue negando `change close`: allí el cierre es siempre tuyo |
 
+## Proyectos instalados antes de las métricas por CR
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| El guard añade `branch` y `cr` a cada línea nueva de `usage.jsonl`, `routing.jsonl` y `governance.jsonl` | El coste y los errores se atribuyen a un CR. Las líneas anteriores siguen leyéndose, pero no cuentan para ningún CR |
+| `agd change close` escribe `metrics.json` en la carpeta archivada del CR | Coste, errores y tiempos del CR entran en el repositorio con el commit del cierre ([detalle](governance.md#métricas-del-cr-metricsjson)) |
+| Clave nueva `ci.import_at_close` (`true`) | El cierre importa las ejecuciones del CI de la rama del CR con `gh` si está instalado y con sesión; si no, nota `CI_IMPORT_SKIPPED` y el cierre sigue |
+| La aprobación guarda `design_opened_at` cuando el CR pasó por una ventana de diseño | Los tiempos del CR empiezan a contar desde el diseño. Los CR aprobados antes tienen `design_opened: null` |
+| Un cierre por el agente conserva `.engineering/ci-results.json` si solo creció | El commit del cierre del agente puede llevar las ejecuciones importadas; quitar o reescribir un fallo se sigue restaurando |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Nada obligatorio | Sin `gh`, todo funciona igual que antes salvo la nota |
+| Opcional: `gh auth login` en la máquina donde cierras | Para que el cierre importe el CI sin comando manual |
+| Si no quieres que el cierre llame a `gh`: `"ci": { "import_at_close": false }` | `agd ci import` sigue siendo el camino manual |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

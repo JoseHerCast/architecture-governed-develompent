@@ -860,6 +860,8 @@ export function approveChange(root, gov, id, { by, note, validate, ack = false }
   }
   requireAcceptance(gov, cr, "approve", buildIndex(root, gov, { overlay: direct ? undefined : draftOverlay(cr) }).items);
   const fields = { status: "approved", approved_by: by, approved_at: nowIso() };
+  // When the design started: kept for the change request's metrics (the window file is local and removed below).
+  if (window?.cr === id && window.opened_at) fields.design_opened_at = window.opened_at;
   if (note) fields.approval_note = note;
   if (cr.meta.baseline && cr.meta.baseline !== baseline.version) fields.approved_against_baseline = baseline.version;
   let warnings = [];
@@ -932,7 +934,8 @@ export function openDesignWindow(root, gov, id, { by }) {
   // continues from its first snapshot, so edits made before it was closed are still accepted.
   const suspended = readSuspended(root)[id];
   const snapshot = suspended?.snapshot ?? Object.fromEntries(normativeFiles(root, gov).map((f) => [f, currentSha(root, f)]));
-  const value = { cr: id, title: cr.meta.title ?? null, opened_at: nowIso(), opened_by: by ?? null, files: suspended?.files ?? [], snapshot };
+  // A reopened window keeps the time it first opened: design time is measured from there (metrics.json).
+  const value = { cr: id, title: cr.meta.title ?? null, opened_at: suspended?.opened_at ?? nowIso(), opened_by: by ?? null, files: suspended?.files ?? [], snapshot };
   dropSuspended(root, id);
   writeJson(path.join(root, PATHS.designWindow), value);
   return value;
@@ -963,8 +966,10 @@ function dropSuspended(root, id) {
 export function closeDesignWindow(root, { suspend = false } = {}) {
   const window = designWindow(root);
   if (window?.cr) {
-    if (suspend && window.snapshot) writeJson(suspendedFile(root), { ...readSuspended(root), [window.cr]: { files: window.files ?? [], snapshot: window.snapshot } });
-    else dropSuspended(root, window.cr);
+    if (suspend && window.snapshot) {
+      const kept = { files: window.files ?? [], snapshot: window.snapshot, ...(window.opened_at ? { opened_at: window.opened_at } : {}) };
+      writeJson(suspendedFile(root), { ...readSuspended(root), [window.cr]: kept });
+    } else dropSuspended(root, window.cr);
   }
   rmSync(path.join(root, PATHS.designWindow), { force: true });
 }

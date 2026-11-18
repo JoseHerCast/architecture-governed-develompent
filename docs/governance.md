@@ -435,8 +435,10 @@ node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay
 
 Si falta algo, el guard lo niega con `AGD_HUMAN_COMMAND`, dice qué falta y el agente te da el comando para que
 cierres tú. El CR archivado registra `closed_by: agent`. La instantánea de rutas protegidas conserva solo los archivos
-de ese CR (`changes/approved/CR-0007-…` y `changes/archived/CR-0007-…`); cualquier otro archivo protegido que cambie
-el mismo comando se restaura (`kept_agent_close` en el registro de gobierno).
+de ese CR (`changes/approved/CR-0007-…` y `changes/archived/CR-0007-…`, con su `metrics.json`) y
+`.engineering/ci-results.json` si la importación del cierre solo lo hizo crecer (ninguna ejecución quitada, ningún
+fallo reescrito ni desligado de su CR). Cualquier otro archivo protegido que cambie el mismo comando se restaura
+(`kept_agent_close` en el registro de gobierno).
 
 **Cómo sabe la CLI quién cierra.** Por `--by agent`. El guard de OpenCode obliga a un agente a declararlo: un cierre
 de agente sin `--by agent` (o con otro nombre) se niega. La CLI no puede distinguir por sí misma a una persona de un
@@ -447,6 +449,33 @@ eso la garantía dura sigue siendo el PR: el CI repite los replays y CODEOWNERS 
 **Claude Code.** Sus permisos son patrones sobre el texto del comando y no pueden expresar "un replay por criterio".
 Por eso `.claude/settings.json` sigue negando `change close` entero: en Claude Code el cierre es siempre humano, y el
 cierre por el agente solo existe en OpenCode, donde el guard comprueba la condición.
+
+### Métricas del CR (`metrics.json`)
+
+Cada cierre (humano o del agente) deja en la carpeta archivada del CR un `metrics.json`: cuánto costó, cuántos errores
+hubo y cuánto tardó. Lo escribe `close` con los registros locales de **esta máquina**; al hacer commit del cierre, pasa
+a ser dato del repositorio, igual en todos los clones. No hay comando extra.
+
+| Campo | Qué es | De dónde sale |
+|---|---|---|
+| `timings` | `created`, `design_opened`, `approved`, `closed` y los días entre ellos (`days_to_approve`, `days_approve_to_close`, `days_total`, con dos decimales) | *Front matter* del CR: `created`, `design_opened_at` (lo guarda la aprobación desde la ventana de diseño; una ventana reabierta conserva su primera apertura), `approved_at`, `closed_at` |
+| `sessions`, `tokens`, `cost_usd`, `by_model` | Sesiones distintas, tokens (`input`, `output`, `reasoning`, `cache_read`, `cache_write`) y coste, en total y por modelo | Líneas de `.engineering/local/usage.jsonl` con `cr` igual al CR |
+| `mistakes` | Una cifra por señal del jardinero ([señales](#señales-y-de-dónde-salen)), en su orden | Locales: líneas de `governance.jsonl` y `routing.jsonl` con ese `cr`. Repositorio: historia del baseline (`ack`, `except`), *front matter* (`waived`, `dropped`), reverts con su *trailer* (`revert`), `ci-results.json` (`ci_failed`). `suppression` siempre es `null`: no se puede atribuir a un CR al cerrarlo |
+| `replays` | `criteria` (criterios del CR) y `run` (los que tienen `--replay`) | El CR |
+| `ci` | `runs` y `failed` del CR | `.engineering/ci-results.json`, después de la [importación del cierre](#resultados-del-ci-agd-ci-import) |
+
+**Cómo se atribuye una línea.** El guard añade a cada línea de `usage.jsonl`, `routing.jsonl` y `governance.jsonl` la
+rama (`branch`) y el CR (`cr`): primero `change_control.branch_pattern` sobre la rama (`feat/CR-0007-x` → `CR-0007`);
+si no nombra ninguno, el CR iniciado con `agd change start`; si no, `null`. Lee `.git/HEAD` directamente (sin lanzar
+`git`) como mucho cada 5 s. Una línea que ya tiene su propio `cr` (una edición en la ventana de diseño, una negación
+por confianza) lo conserva.
+
+**Lo que no se midió es `null`, nunca 0.** Sin ninguna línea de uso con ese CR en esta máquina, `sessions`, `tokens`,
+`cost_usd` y `by_model` son `null`; sin ninguna línea local con ese CR, las señales locales también. Las líneas
+escritas antes de esta versión no tienen `cr` y no cuentan. `ci` es `null` si no se importó nada del CR. Si varias
+personas trabajaron el CR, `metrics.json` solo cuenta las sesiones de quien lo cerró.
+
+**Determinista.** Claves en orden fijo, mapas ordenados, LF: los mismos registros dan los mismos bytes.
 
 ## Barreras y qué garantiza cada una
 
@@ -934,12 +963,15 @@ Cada señal se atribuye a un componente. Las del repositorio son iguales en todo
 
 `design.edit` no es una señal: editar el baseline dentro de una ventana abierta es el trabajo esperado.
 
+Las mismas señales, contadas solo para un CR, quedan en su `metrics.json` al cerrarlo: las locales dejan de vivir solo
+en esta máquina ([métricas del CR](#métricas-del-cr-metricsjson)).
+
 **Atribución.**
 
 | Caso | Componente |
 |---|---|
 | Señal con archivo (negación, restauración, revert, supresión) | El primer componente de `docs/architecture/components.json` cuyo `paths` incluye el archivo |
-| Señal ligada a un CR (`ack`, `waived`, `dropped`, `routing` con CR activo, `ci_failed`) | Cada componente que el `scope` del CR alcanza (sus globs comparten prefijo literal) |
+| Señal ligada a un CR (`ack`, `waived`, `dropped`, `routing` con el CR de su rama o el activo, `ci_failed`) | Cada componente que el `scope` del CR alcanza (sus globs comparten prefijo literal) |
 | `except` | El componente del patrón: por archivo si es literal, por prefijo si es un glob |
 | Nada coincide (o el CR no tiene `scope`) | `(unmapped)`. Su hallazgo pide además mapear esas rutas en `components.json` |
 
@@ -1157,9 +1189,23 @@ a `ci.strict_warnings`. Patrones por defecto (texto literal, distingue mayúscul
 
 ### Resultados del CI (`agd ci import`)
 
-agd no habla con GitHub: sigue sin red y sin dependencias. Los resultados del CI entran en el repositorio con un
-comando humano que lee la salida de `gh run list`. Desde ese momento son datos del repositorio: cada clon y el CI
-ven las mismas ejecuciones, y `agd garden` (`ci_failed`) y la confianza las cuentan igual en todas partes.
+agd no tiene dependencias ni guarda credenciales. Los resultados del CI entran en el repositorio de dos formas, las
+dos con la salida de `gh run list`. Desde ese momento son datos del repositorio: cada clon y el CI ven las mismas
+ejecuciones, y `agd garden` (`ci_failed`) y la confianza las cuentan igual en todas partes.
+
+**Al cerrar un CR (automático).** `agd change close` ejecuta, sin shell y con 20 s como máximo:
+
+```text
+gh run list --branch <rama del CR> --json databaseId,headBranch,headSha,conclusion,name,createdAt,event --limit 100
+```
+
+y lo importa como `agd ci import`. La rama del CR es la actual si su nombre lo cita; si no, la última rama que lo cita
+en los registros locales. El cierre imprime la línea `git add` exacta del commit de cierre, con
+`.engineering/ci-results.json` cuando importó algo. Nunca hace fallar el cierre: si `gh` no está instalado, no tiene
+sesión, no hay red, tarda demasiado, el clon no tiene remoto o ninguna rama cita el CR, dice `CI_IMPORT_SKIPPED` con el
+motivo y el comando manual equivalente. `"ci": { "import_at_close": false }` lo apaga.
+
+**A mano.** El equivalente manual, que además importa todas las ramas a la vez, es esta ruta:
 
 **Ruta rápida.**
 
@@ -1183,7 +1229,7 @@ de sobra una semana normal; importar dos veces lo mismo no cambia el archivo.
 | Rama por defecto | Una ejecución `push` de la rama por defecto (`main`, `master` y la rama a la que apunta `origin/HEAD` en este clon) prueba esa rama, no un CR: nunca se atribuye por *trailer*, aunque su commit sea el de aprobación o el merge de un CR. Queda con `cr: null`, así que un fallo en `main` no hace que ese CR deje de ser limpio. El patrón de rama se aplica igual |
 | Duplicados | Por `id` de la ejecución. Una ejecución que ya estaba se actualiza (por ejemplo, terminó después de la importación anterior). Si este clon no puede atribuirla y antes sí se atribuyó, conserva su CR. Las `push` de la rama por defecto se recalculan en cada importación: una que un agd anterior atribuyó por *trailer* pasa a `cr: null` (cuenta como actualizada) |
 | Archivo | `{ "version": 1, "runs": [{ id, cr, branch, sha, conclusion, name, at, event }] }`, ordenado por `id`, con claves en orden fijo: la misma entrada da los mismos bytes en cualquier clon |
-| Quién | Solo humano, como `change approve`: el archivo baja la confianza, así que un agente no puede escribirlo (`AGD_HUMAN_ONLY`) ni ejecutar `agd ci import` (`AGD_HUMAN_COMMAND`). `.engineering/ci-results.json` está en la lista fija de rutas humanas, también en proyectos con su propio `human_only_paths` |
+| Quién | Solo humano, como `change approve`: el archivo baja la confianza, así que un agente no puede escribirlo (`AGD_HUMAN_ONLY`) ni ejecutar `agd ci import` (`AGD_HUMAN_COMMAND`). `.engineering/ci-results.json` está en la lista fija de rutas humanas, también en proyectos con su propio `human_only_paths`. Única excepción: lo que escribe la importación de un [cierre por el agente](#cierre-por-el-agente), y solo si el archivo creció (el contenido viene de GitHub y se deduplica por `id`) |
 
 **Programarlo (opcional, solo documentado).** Un workflow programado puede importar y hacer commit por ti. agd no lo
 añade a las plantillas del harness:

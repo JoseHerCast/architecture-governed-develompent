@@ -38,6 +38,7 @@ import { userName } from "./lib/git.mjs";
 import { AGENT_ACTOR, BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
 import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { gardenReport, renderGarden } from "./lib/garden.mjs";
+import { closeCommitPaths, importCiAtClose, writeChangeMetrics } from "./lib/metrics.mjs";
 import { checkRuleFixtures } from "./lib/rulefixtures.mjs";
 import { importCiRuns } from "./lib/ci.mjs";
 import { USAGE_GROUPS, readUsageLog, renderUsage, summarizeUsage } from "./lib/usage.mjs";
@@ -226,6 +227,13 @@ Change requests:
                                          (none waived) and one --replay each, while
                                          change_control.agent_close is true (CR_AGENT_CLOSE_REFUSED);
                                          recorded as closed_by: agent
+                                         Every close then imports the CI runs of the CR's branch ("gh run
+                                         list", 20 s at most; ci.import_at_close) into
+                                         .engineering/ci-results.json, or notes CI_IMPORT_SKIPPED with the
+                                         manual command, and writes metrics.json in the archived CR folder:
+                                         tokens, cost by model, mistakes by signal, replays, timings and CI
+                                         runs from this machine's logs (lines carry branch and cr). It prints
+                                         the git add line of the close commit
 
 BMAD (discovery & design skills, implementation skills removed):
   bmad install [--force] [--dry-run] [--no-skill-registry]
@@ -960,6 +968,17 @@ function changeCommand(root, gov, sub, rest, flags) {
       for (const e of [cr.meta.criteria_replay ?? []].flat()) out(`  replay: ${e} (passed; CI replays it with the base ref's control CLI)`);
       for (const e of [cr.meta.criteria_evidence ?? []].flat()) out(`  evidence: ${e}`);
       for (const e of [cr.meta.criteria_waived_reasons ?? []].flat()) out(`  waived because: ${e}`);
+      // After the archive, never fatal: the close happened; what follows is measurement.
+      const ci = importCiAtClose(root, gov, cr);
+      if (ci.imported) out(`  CI runs of ${ci.branch}: ${ci.imported.imported} read, ${ci.imported.added} new, ${ci.imported.updated} updated → ${ci.imported.file}`);
+      else out(`ℹ CI_IMPORT_SKIPPED: ${ci.skipped}. Import them later with: ${ci.command}`);
+      try {
+        out(`  metrics: ${writeChangeMetrics(root, gov, cr, { ci }).file}`);
+      } catch (error) {
+        out(`⚠ metrics.json not written: ${error.message}`);
+      }
+      const trailer = gov.change_control?.cr_trailer ?? "Change-Request";
+      out(`  commit the close: git add ${closeCommitPaths(root, cr, ci).join(" ")} && git commit -m "docs: close ${cr.id}" -m "${trailer}: ${cr.id}"`);
       return;
     }
     default:

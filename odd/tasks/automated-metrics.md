@@ -47,7 +47,7 @@ merge is the final decision.
   - Claude Code settings: decide how the generated deny list expresses this (it is pattern-based) and document it
   - plan template and `agd` agent prompt: close it yourself when every criterion has a replay
   - docs: workflow (human steps per change type), governance, glossary, error codes, upgrade, README
-- [ ] T2 Attributable usage and per-CR metrics at close
+- [x] T2 Attributable usage and per-CR metrics at close
   - usage, governance and routing log lines carry `branch` and `cr` (from `change_control.branch_pattern`)
   - close writes `changes/archived/<CR>/metrics.json`: sessions, tokens, cost by model, mistakes by signal, timings
     (created → design opened → approved → closed)
@@ -76,12 +76,12 @@ merge is the final decision.
 
 | Task | Route | Status | Evidence |
 |---|---|---|---|
-| T1 | delegated writer, plus inline guard fix | done | RED: focused run failed the policy, CLI, plan and plugin tests, then the catalog; GREEN: npm test 271/271 and `npm run test:host` 5/5 (parent re-ran both after its fix). Agent close needs `--by agent`, every criterion met, no waived, a `--replay` per criterion and `change_control.agent_close` (default true); otherwise `AGD_HUMAN_COMMAND` naming what is missing. The CLI repeats the check (`CR_AGENT_CLOSE_REFUSED`) and records `closed_by: agent`; limit: the CLI cannot tell a person from an unguarded agent with the same git user, so the guarantee is the guard plus CI replay plus CODEOWNERS. The guard keeps only that CR's folders after an agent close. Claude Code keeps `change close` denied (patterns cannot express the condition). Commit messages are no longer scanned as paths, except when they can run a command substitution. Parent fix: a pre-existing gap let `"$(... > docs/x)"` inside double quotes pass the shell path check (the snapshot still restored it); segments with a command substitution are now never read-only. |
-| T2 | delegated writer | pending | |
+| T1 | delegated writer, plus inline guard fix | done (b6f0afa) | RED: focused run failed the policy, CLI, plan and plugin tests, then the catalog; GREEN: npm test 271/271 and `npm run test:host` 5/5 (parent re-ran both after its fix). Agent close needs `--by agent`, every criterion met, no waived, a `--replay` per criterion and `change_control.agent_close` (default true); otherwise `AGD_HUMAN_COMMAND` naming what is missing. The CLI repeats the check (`CR_AGENT_CLOSE_REFUSED`) and records `closed_by: agent`; limit: the CLI cannot tell a person from an unguarded agent with the same git user, so the guarantee is the guard plus CI replay plus CODEOWNERS. The guard keeps only that CR's folders after an agent close. Claude Code keeps `change close` denied (patterns cannot express the condition). Commit messages are no longer scanned as paths, except when they can run a command substitution. Parent fix: a pre-existing gap let `"$(... > docs/x)"` inside double quotes pass the shell path check (the snapshot still restored it); segments with a command substitution are now never read-only. |
+| T2 | delegated writer | done | RED: metrics.test.mjs failed to load and plugin tests failed (248/250); GREEN: npm test 285/285 (parent re-ran) and `npm run test:host` 5/5 (writer). Guard log lines carry `branch` and `cr` (branch from `.git/HEAD`, cached 5 s; CR from branch_pattern, else the started change). Approval writes `design_opened_at`. Close writes `changes/archived/<CR>/metrics.json` (timings, sessions, tokens, cost by model, mistakes, replays, CI), nulls when data is missing, byte-stable; counts only this machine's sessions (documented). Close imports CI with `gh run list --branch` (no shell, 20 s timeout, skipped without a remote) or notes `CI_IMPORT_SKIPPED` with the manual command; switch `ci.import_at_close`. After an agent close the guard keeps metrics.json and keeps ci-results.json only when it only grew. |
 | T3 | delegated writer | pending | |
 | T4 | delegated writer | pending | |
 | T5 | delegated (bounded live run) | pending | |
 
 ## Next step
 
-T2 with one delegated writer.
+T3 with one delegated writer.

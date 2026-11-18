@@ -8,9 +8,10 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 
-async function setup(mode) {
+async function setup(mode, { before } = {}) {
   const root = path.join(mkdtempSync(path.join(os.tmpdir(), "agd-plugin-")), "p");
   initProject(root, {});
+  before?.(root);
   writeFileSync(
     path.join(root, ".engineering/models.json"),
     JSON.stringify({
@@ -718,4 +719,58 @@ test("agent close: allowed with a replay per criterion; the archived CR survives
   assert.ok(!existsSync(path.join(root, WORKFLOW)), "a protected file outside the closed CR is still undone");
   const event = log(GOV_LOG).find((e) => e.event === "shell.protected_change" && e.kept_agent_close);
   assert.equal(event?.kept_agent_close, cr.id, JSON.stringify(log(GOV_LOG)));
+});
+
+test("agent close: metrics.json in the CR folder is kept; CI results are kept only when they grow", async () => {
+  const { root, fire, log } = await setup("correct");
+  const { approveChange, createChange } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/changes.mjs")).href);
+  const { loadGovernance } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/config.mjs")).href);
+  const file = path.join(root, ".engineering/governance.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), verification: { control_cli: "node tools/ctl.mjs" } }, null, 2));
+  touch(file);
+  mkdirSync(path.join(root, "tools"), { recursive: true });
+  writeFileSync(path.join(root, "tools/ctl.mjs"), "process.exit(0);\n");
+  const CI = path.join(root, ".engineering/ci-results.json");
+  const failed = { id: 1, cr: "CR-0001", branch: "CR-0001-x", sha: "a".repeat(40), conclusion: "failure", name: "agd", at: "2026-11-01T00:00:00.000Z", event: "push" };
+  writeFileSync(CI, JSON.stringify({ version: 1, runs: [failed] }, null, 2) + "\n");
+  const gov = loadGovernance(root);
+  const ids = [];
+  for (const title of ["One", "Two"]) {
+    const cr = createChange(root, gov, { title, type: "patch", scope: ["src/fix/**"], acceptance: [{ ids: ["ADR-0001"], text: "The defect no longer happens." }] });
+    approveChange(root, gov, cr.id, { by: "Owner" });
+    ids.push(cr);
+  }
+  const closeBy = async (cr, ciRuns) => {
+    const command = `node .engineering/agd/agd.mjs change close ${cr.id} --by agent --met all --replay AC-1=pass`;
+    assert.equal((await ask(fire, "bash", [command])).effect, "allow");
+    await shell(fire, command, () => {
+      const r = spawnSync(process.execPath, [path.join(root, ".engineering/agd/agd.mjs"), "change", "close", cr.id, "--by", "agent", "--met", "all", "--replay", "AC-1=pass"], { cwd: root, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      writeFileSync(CI, JSON.stringify({ version: 1, runs: ciRuns }, null, 2) + "\n"); // what an import at close would write
+    });
+    return path.join(root, `changes/archived/${path.basename(cr.dir)}/metrics.json`);
+  };
+  const grown = [failed, { ...failed, id: 2, conclusion: "success" }];
+  const metrics = await closeBy(ids[0], grown);
+  assert.ok(existsSync(metrics), "the CR's metrics.json is kept");
+  assert.equal(JSON.parse(readFileSync(metrics, "utf8")).closed_by, "agent");
+  assert.deepEqual(JSON.parse(readFileSync(CI, "utf8")).runs.map((r) => r.id), [1, 2], "grown CI results are kept");
+  await closeBy(ids[1], [{ ...failed, conclusion: "success" }]);
+  assert.deepEqual(JSON.parse(readFileSync(CI, "utf8")).runs, grown, "a rewritten failure is restored");
+  assert.ok(log(GOV_LOG).some((e) => e.event === "shell.protected_change" && (e.restored ?? []).includes(".engineering/ci-results.json")));
+});
+
+test("log lines carry the branch and the change request resolved from it", async () => {
+  const { fire, log } = await setup("correct", { before: (root) => {
+    mkdirSync(path.join(root, ".git"), { recursive: true });
+    writeFileSync(path.join(root, ".git/HEAD"), "ref: refs/heads/feat/CR-0005-login\n");
+  } });
+  await fire("session.model.request", { agent: "gentle-ai-worker", model: { id: "glm-5.3-flash", providerID: "opencode-go" }, kind: "primary", sessionID: "s" });
+  const request = log(".engineering/local/routing.jsonl").find((e) => e.event === "model.request");
+  assert.equal(request.branch, "feat/CR-0005-login");
+  assert.equal(request.cr, "CR-0005");
+  await ask(fire, "edit", [".engineering/governance.json"]);
+  const denied = log(GOV_LOG).find((e) => e.event === "denied");
+  assert.equal(denied.branch, "feat/CR-0005-login");
+  assert.equal(denied.cr, "CR-0005");
 });

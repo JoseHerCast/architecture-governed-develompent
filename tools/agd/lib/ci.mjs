@@ -123,6 +123,33 @@ export function importCiRuns(root, gov, text) {
   return { file: PATHS.ciResults, imported: runs.length, added, updated, unattributed, total: all.length };
 }
 
+/**
+ * Whether ci-results.json only grew between two contents (Buffers or strings; null = absent): the new one is
+ * readable, keeps every run of the old one by id and leaves every failure as it was (conclusion and change request).
+ * An import does exactly that; the guard keeps the file after an agent close only then, so an agent cannot erase
+ * its own failures.
+ */
+export function ciResultsOnlyGrew(before, after) {
+  const runs = (content) => {
+    const data = JSON.parse(String(content).replace(/^﻿/, ""));
+    if (!Array.isArray(data?.runs)) throw new Error("no runs");
+    return new Map(data.runs.map((r) => [r?.id, r]));
+  };
+  if (after === null || after === undefined) return false;
+  try {
+    const next = runs(after);
+    if (before === null || before === undefined) return true;
+    for (const [id, old] of runs(before)) {
+      const now = next.get(id);
+      if (!now) return false;
+      if (old?.conclusion === "failure" && (now.conclusion !== "failure" || now.cr !== old.cr)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Failed runs (conclusion "failure"; not cancelled, skipped or still running) attributed to a change request. */
 export function failedCiRuns(root, { since = 0 } = {}) {
   let runs;

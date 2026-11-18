@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { AgdError } from "./util.mjs";
 
 export function git(root, args, { allowFail = false, raw = false } = {}) {
@@ -36,6 +38,35 @@ export function commitMessages(root, base, head = "HEAD") {
 
 export function currentBranch(root) {
   return git(root, ["rev-parse", "--abbrev-ref", "HEAD"], { allowFail: true });
+}
+
+/**
+ * The checked-out branch read from .git/HEAD (null when detached, outside Git or unreadable). No process is
+ * spawned: the guard calls it on model steps, where a git call per step would block the host's event loop.
+ * Worktrees (.git is a file with "gitdir: …") read their own HEAD.
+ */
+export function headBranch(root) {
+  try {
+    let dir = path.resolve(root);
+    for (;;) {
+      const dotGit = path.join(dir, ".git");
+      if (existsSync(dotGit)) {
+        let gitDir = dotGit;
+        if (statSync(dotGit).isFile()) {
+          const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
+          if (!m) return null;
+          gitDir = path.resolve(dir, m[1].trim());
+        }
+        const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(readFileSync(path.join(gitDir, "HEAD"), "utf8").trim());
+        return ref ? ref[1] : null;
+      }
+      const up = path.dirname(dir);
+      if (up === dir) return null;
+      dir = up;
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** File content at a ref as a Buffer, or null when absent. */

@@ -1,6 +1,6 @@
 # Códigos de error, aviso y nota
 
-Catálogo completo de los códigos que agd puede emitir: 113 códigos distintos. Busca el código que te salió
+Catálogo completo de los códigos que agd puede emitir: 114 códigos distintos. Busca el código que te salió
 (Ctrl+F) y lee su fila: cuándo aparece y qué hacer. Una prueba (`tests/unit/error-codes.test.mjs`) extrae los
 códigos del código fuente y falla si aquí falta alguno o sobra alguno.
 
@@ -253,6 +253,7 @@ equivoca y cómo relajarlo: [governance.md](governance.md#recuperación).
 | `NOT_HARNESS` | error | `init` o `upgrade` ejecutados desde el CLI vendorizado del proyecto | Usar el lanzador `agd` del clon del harness |
 | `INIT_IN_HARNESS` | error | `agd init` dentro del clon de agd | Gobernar el proyecto en su propia carpeta (o `--in-harness`) |
 | `CHECKSUM` | error | Un binario descargado no coincide con el SHA-256 de `stack.lock.json` | No instalar; reintentar la descarga y, si persiste, revisar el lock |
+| `CI_IMPORT_SKIPPED` | nota | `agd change close` no importó las ejecuciones del CI del CR: `gh` no está instalado, no tiene sesión, no hay red o tardó más de 20 s, el clon no tiene remoto, ninguna rama cita el CR, la salida no es válida o `ci.import_at_close` es `false`. El cierre sí se hizo y `metrics.json` se escribió (con `ci` en `null` si no había nada importado) | Nada obligatorio. Para importarlas: el comando manual del mensaje (`gh run list --branch <rama> … > runs.json && agd ci import --file runs.json`) ([governance.md](governance.md#resultados-del-ci-agd-ci-import)) |
 | `CI_IMPORT_INVALID` | error | `agd ci import` recibió algo que no es el arreglo JSON de `gh run list --json databaseId,headBranch,headSha,conclusion,name,createdAt,event` (no es JSON, no es un arreglo, falta un campo o tiene otro tipo, `headSha` no es hexadecimal), o `.engineering/ci-results.json` no se puede leer. No se escribe nada | Repetir con exactamente esos campos de `--json`; si el archivo está dañado, restaurarlo desde Git ([governance.md](governance.md#resultados-del-ci-agd-ci-import)) |
 
 Los errores que no llevan código propio (por ejemplo, un uso incorrecto de un comando) muestran solo el mensaje

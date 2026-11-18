@@ -115,6 +115,8 @@ When unsure between patch and design needed, choose design needed.
   commit the close:
   `node .engineering/agd/agd.mjs change close CR-XXXX --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"`
   `git add changes && git commit -m "docs: close CR-XXXX" -m "Change-Request: CR-XXXX"`
+  The close prints the exact `git add` line to use: it adds `.engineering/ci-results.json` when it imported the CR's
+  CI runs (`metrics.json` is already inside the CR folder). A `CI_IMPORT_SKIPPED` note is not a failure; mention it.
   Then tell the user the CR is closed and the PR is ready for review and merge.
   If any of the three is false, do not close: give the user the exact command to type, listing what was met with its
   evidence and what was not delivered with its reason:

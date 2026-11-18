@@ -17,6 +17,8 @@
 //    not an empty request) ran in their root session (subagents inherit their parent's preflight).
 // 4. Executable architecture rules (docs/architecture/rules.json): edits that add forbidden imports are blocked.
 // 5. Usage: tokens and cost of every model step, with its agent, role and model, in .engineering/local/usage.jsonl.
+//    Every log line carries the checked-out branch and the change request it names (`branch`, `cr`), so
+//    `agd change close` can write that change request's metrics.json from this machine's lines.
 // 6. Subscription limits: the 5-hour and weekly windows that Claude and ChatGPT report in their responses,
 //    kept per user in <state>/agd/limits.json (no credentials read, no extra requests).
 // 7. Fallback: role chains (profiles in models.json) end in OpenCode Go; agents start on the first link with
@@ -56,7 +58,8 @@ import {
 } from "../../.engineering/agd/lib/policy.mjs";
 import { WORK_ORDER_MARKER, currentChange, workOrderBlock } from "../../.engineering/agd/lib/plan.mjs";
 import { changeTrust, formatTrust } from "../../.engineering/agd/lib/trust.mjs";
-import { usageEntry } from "../../.engineering/agd/lib/usage.mjs";
+import { attributionCache, usageEntry } from "../../.engineering/agd/lib/usage.mjs";
+import { ciResultsOnlyGrew } from "../../.engineering/agd/lib/ci.mjs";
 import { cooldownUntil, parseLimitHeaders, parseRateLimitFrame, providerStatus, readLimits, recordCooldown, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
 import { agentRole, chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
@@ -74,6 +77,15 @@ export default {
     const readGov = cachedReader(() => loadGovernance(root));
     const readModels = cachedReader(() => loadModels(root));
 
+    // Branch and change request of every log line: .git/HEAD read at most every 5 s (no git process per step).
+    // governance.json is read directly, not through gov(): its error path logs, and logging reads this.
+    const attr = attributionCache(root, () => {
+      try {
+        return readGov(governanceFile) ?? DEFAULT_GOVERNANCE;
+      } catch {
+        return DEFAULT_GOVERNANCE;
+      }
+    });
     // AGD_GUARD_QUIET=1 is set by agd for the OpenCode it spawns to read state ("agd models check|show",
     // "agd doctor --deep"): those reads must not append to the audit logs. Only logging is skipped;
     // every decision below is taken exactly as without it.
@@ -81,7 +93,8 @@ export default {
       if (process.env.AGD_GUARD_QUIET === "1") return;
       try {
         mkdirSync(path.join(root, PATHS.local), { recursive: true });
-        appendFileSync(path.join(root, file), JSON.stringify({ ts: nowIso(), ...entry }) + "\n");
+        // An entry's own `cr` (the design window's, a denial's) wins over the branch's.
+        appendFileSync(path.join(root, file), JSON.stringify({ ts: nowIso(), ...attr(), ...entry }) + "\n");
       } catch {
         // auditing must never break the session
       }
@@ -106,7 +119,7 @@ export default {
       const p = parseModelRef(str);
       return p ? { id: p.id, providerID: p.providerID, ...(p.variant ? { variant: p.variant } : {}) } : null;
     };
-    const cr = () => activeChange(root)?.id ?? null;
+    const cr = () => attr().cr;
     // A provider is skipped while a quota error paused it or one of its usage windows is (nearly) full.
     const availability = (m) => {
       const data = readLimits();
@@ -328,7 +341,7 @@ export default {
           for (;;) {
             const { value: e, done } = await usageEvents.next();
             if (done) return;
-            if (e?.data?.tokens) log(PATHS.usageLog, usageEntry(e.data, lastRoute.get(e.data.sessionID)));
+            if (e?.data?.tokens) log(PATHS.usageLog, usageEntry(e.data, lastRoute.get(e.data.sessionID), nowIso(), attr()));
           }
         } catch {
           // the subscription ends when OpenCode stops or the plugin reloads
@@ -593,9 +606,22 @@ export default {
             log(PATHS.governanceLog, { ...base, ...denied, restored: [], removed: [], unrestorable: [], kept_human_command: true });
             return;
           }
-          // An agent close the permission check allowed (every criterion replayed): only that CR's own files are kept.
+          // An agent close the permission check allowed (every criterion replayed): only that CR's own files are kept
+          // (change.md, metrics.json), plus the CI results its import wrote when they only grew (no run removed,
+          // no failure rewritten).
           if (stamp?.actor === "agent") {
-            const inChange = ofChange(g, String(stamp.cr ?? ""));
+            const inFolder = ofChange(g, String(stamp.cr ?? ""));
+            const ciGrew = (rel) => {
+              if (rel !== PATHS.ciResults) return false;
+              const before = taken.snapshot.files.get(rel);
+              if (before && !before.content) return false; // too large to snapshot: never kept
+              try {
+                return ciResultsOnlyGrew(before?.content ?? null, readFileSync(path.join(root, rel)));
+              } catch {
+                return false;
+              }
+            };
+            const inChange = (rel) => inFolder(rel) || ciGrew(rel);
             const closeFiles = Object.fromEntries(Object.entries(denied).map(([kind, files]) => [kind, files.filter(inChange)]));
             if (some(closeFiles)) log(PATHS.governanceLog, { ...base, ...closeFiles, restored: [], removed: [], unrestorable: [], kept_agent_close: stamp.cr });
             denied = Object.fromEntries(Object.entries(denied).map(([kind, files]) => [kind, files.filter((rel) => !inChange(rel))]));

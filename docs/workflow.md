@@ -42,9 +42,11 @@ siempre el mismo:
   `IMPLEMENTATION_BEFORE_APPROVAL`.
 - El commit de aprobación también lo puedes hacer tú, con el mismo comando que usa el agente:
   `git add docs changes .engineering/baseline.json && git commit -m "docs: approve CR-0007" -m "Change-Request: CR-0007"`.
-- El commit del cierre contiene el traslado del CR a `changes/archived/`:
-  `git add changes && git commit -m "docs: close CR-0007" -m "Change-Request: CR-0007"`. Hazlo tú o pídeselo a `agd`
-  (puede hacer `git add` y `git commit` de esos archivos; no editarlos).
+- El commit del cierre contiene el traslado del CR a `changes/archived/`, con su `metrics.json` (coste, errores y
+  tiempos del CR, [detalle](governance.md#métricas-del-cr-metricsjson)):
+  `git add changes && git commit -m "docs: close CR-0007" -m "Change-Request: CR-0007"`. Si el cierre importó las
+  ejecuciones del CI del CR, añade `.engineering/ci-results.json` al `git add`: `close` imprime la línea exacta. Hazlo
+  tú o pídeselo a `agd` (puede hacer `git add` y `git commit` de esos archivos; no editarlos).
 - Si un CR se implementa en más de un PR, el cierre va en la rama que termina la implementación. Un CR ya archivado
   en la rama por defecto no autoriza código nuevo (`CR_CLOSED`).
 - Un *patch* por debajo del umbral trivial no tiene CR, pero también va en una rama corta y un PR.
@@ -70,6 +72,9 @@ El comando que ejecuta `agd` (lo da `agd plan`):
 node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"
 git add changes && git commit -m "docs: close CR-0007" -m "Change-Request: CR-0007"
 ```
+
+(con `.engineering/ci-results.json` en el `git add` cuando el cierre importó ejecuciones del CI; `close` imprime la
+línea exacta).
 
 El guard de OpenCode solo lo permite si se cumplen **todas** estas condiciones; si no, lo niega con
 `AGD_HUMAN_COMMAND`, dice qué falta y `agd` te da el comando para que cierres tú:

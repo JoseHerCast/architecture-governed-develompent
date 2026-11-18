@@ -9,18 +9,73 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { PATHS } from "./config.mjs";
+import { headBranch } from "./git.mjs";
 import { parseSince } from "./routing.mjs";
 
 export const USAGE_GROUPS = ["model", "agent", "role", "day", "session"];
 
-/** One usage.jsonl line from a `session.step.ended` / `session.step.failed` event and the route seen for its session. */
-export function usageEntry(data, route = {}, ts = new Date().toISOString()) {
+/**
+ * The change request a branch names (change_control.branch_pattern, first capture group), or null. An invalid
+ * pattern is reported by "agd verify"; here it attributes nothing instead of throwing.
+ */
+export function crOfBranch(gov, branch) {
+  const pattern = gov?.change_control?.branch_pattern;
+  if (!pattern || !branch) return null;
+  try {
+    return new RegExp(pattern).exec(String(branch))?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Who a log line belongs to: the checked-out branch and the change request it names; when it names none, the
+ * change request started with "agd change start" (this clone only); otherwise null.
+ */
+export function attribution(root, gov) {
+  const branch = headBranch(root);
+  let cr = crOfBranch(gov, branch);
+  if (!cr) {
+    try {
+      const id = JSON.parse(readFileSync(path.join(root, PATHS.activeChange), "utf8"))?.id;
+      cr = /^CR-\d+$/.test(String(id ?? "")) ? id : null;
+    } catch {
+      cr = null;
+    }
+  }
+  return { branch, cr };
+}
+
+/**
+ * attribution() read at most once per `ttlMs` (default 5 s): two small file reads, no process, so a branch
+ * switch shows in the logs within seconds. `gov` is a function: the guard re-reads governance.json when it changes.
+ */
+export function attributionCache(root, gov, { ttlMs = 5000, now = Date.now } = {}) {
+  let cached = null;
+  let at = 0;
+  return () => {
+    const t = now();
+    if (!cached || t - at >= ttlMs) {
+      cached = attribution(root, gov());
+      at = t;
+    }
+    return cached;
+  };
+}
+
+/**
+ * One usage.jsonl line from a `session.step.ended` / `session.step.failed` event, the route seen for its session
+ * and the line's attribution ({ branch, cr }, see attribution()). Lines written before attribution have neither field.
+ */
+export function usageEntry(data, route = {}, ts = new Date().toISOString(), attr = {}) {
   const t = data?.tokens ?? {};
   return {
     ts,
     event: "usage",
     session: data?.sessionID ?? null,
     message: data?.assistantMessageID ?? null,
+    branch: attr.branch ?? null,
+    cr: attr.cr ?? null,
     agent: route.agent ?? null,
     role: route.role ?? null,
     model: route.model ?? null,

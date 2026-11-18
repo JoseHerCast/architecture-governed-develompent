@@ -163,6 +163,9 @@ export const DEFAULT_GOVERNANCE = {
     // Human-set command the gate runs from the project root ("agd verify --checks"): tests, linters, a build.
     // Empty: nothing runs. On a pull request the command of the base ref is the one that runs.
     verification_command: "",
+    // "agd change close" imports the change request's CI runs with "gh run list" when gh is installed and
+    // authenticated (bounded, never fails the close; CI_IMPORT_SKIPPED otherwise). false: "agd ci import" only.
+    import_at_close: true,
     // Codes a project makes strict on purpose: removed from the tolerated list below.
     strict_warnings: [],
     // Warnings "agd verify --strict" leaves as warnings: states a healthy project legitimately carries. A project's
