@@ -401,6 +401,23 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Opcional: `gh auth login` en la máquina donde cierras | Para que el cierre importe el CI sin comando manual |
 | Si no quieres que el cierre llame a `gh`: `"ci": { "import_at_close": false }` | `agd ci import` sigue siendo el camino manual |
 
+## Proyectos instalados antes de `agd metrics`
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Comando nuevo `agd metrics [--since 30d] [--json\|--markdown]` en el CLI vendorizado | El piloto en decisiones, con datos del repositorio ([metrics.md](metrics.md)). Lo puede ejecutar el agente |
+| `.github/workflows/engineering-gates.yml` añade el paso `Metrics summary (default branch)` | En cada push a `main` o `master`, el resumen del job muestra `agd metrics --markdown`. Si falla, solo avisa (`::warning::`); el job no falla. Sigue con `permissions: contents: read` |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Commit de lo que cambió `agd upgrade`, en una rama y un PR | El workflow es un archivo gestionado: llega con `agd upgrade` y se versiona como el resto |
+| Si `agd upgrade` dice `skipped-modified` para el workflow | Lo modificaste a mano. Copia el paso nuevo de `harness/github/workflows/engineering-gates.yml` al tuyo, o vuelve a la versión gestionada con `agd upgrade --force` (pierdes tus cambios) |
+| Nada más | El informe sale solo en el primer push a la rama por defecto después del merge |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

@@ -187,7 +187,7 @@ function stepScript(name) {
 test("workflow: the pull-request gate runs the base branch's CLI, strict, plus the verification command", () => {
   assert.match(WORKFLOW, /fetch-depth: 0/);
   const steps = [...WORKFLOW.matchAll(/^ {6}- name: (.+)$/gm)].map((m) => m[1]);
-  assert.deepEqual(steps, ["Gate CLI from the base branch", "Baseline consistency", "Change control (pull requests)", "Verification command (pull requests)"]);
+  assert.deepEqual(steps, ["Gate CLI from the base branch", "Baseline consistency", "Change control (pull requests)", "Verification command (pull requests)", "Metrics summary (default branch)"]);
   const base = stepScript("Gate CLI from the base branch");
   assert.match(base, /git archive "\$AGD_BASE" \.engineering\/agd/);
   assert.match(base, /::warning::/, "the fallback to the pull request's copy is visible");
@@ -199,6 +199,17 @@ test("workflow: the pull-request gate runs the base branch's CLI, strict, plus t
     'node "$AGD_CLI" verify --checks --diff "$AGD_BASE" --cwd "$GITHUB_WORKSPACE"',
   ]);
   assert.doesNotMatch(WORKFLOW, /run:.*\$\{\{/, "nothing from the event is interpolated into a script");
+});
+
+test("workflow: pushes to the default branch publish agd metrics as the job summary, and metrics never fail the job", () => {
+  assert.match(WORKFLOW, /^permissions:\n  contents: read\n/m, "no write permission: the summary needs none");
+  const at = WORKFLOW.indexOf("- name: Metrics summary (default branch)");
+  const step = WORKFLOW.slice(at).split(/\n {6}- /)[0];
+  assert.match(step, /if: github\.event_name == 'push' && !cancelled\(\)/, "only on pushes (to main/master), also after a failed gate");
+  const script = stepScript("Metrics summary (default branch)");
+  assert.match(script, /node "\$\{AGD_CLI:-\.engineering\/agd\/agd\.mjs\}" metrics --markdown --cwd "\$GITHUB_WORKSPACE" >> "\$GITHUB_STEP_SUMMARY"/);
+  assert.match(script, /::warning::/, "a failure is visible");
+  assert.match(script, /^if ! /m, "and does not fail the job");
 });
 
 function posixShell() {

@@ -96,6 +96,19 @@ function reasonsOf(cr, { acked, reverted, ciFailed, requireEvidence }) {
 }
 
 /**
+ * Why each implemented change request is not clean, from repository data only: returns cr => reasons ([] when
+ * clean). The one definition of "clean on the first try" for trust and agd metrics.
+ */
+export function cleanReasons(root, gov) {
+  const acked = new Set((loadBaseline(root).history ?? []).filter((h) => flat(h.acknowledged).length).map((h) => h.change));
+  const reverted = new Map();
+  for (const r of revertCommits(root, gov)) for (const id of r.crs) if (!reverted.has(id)) reverted.set(id, r.sha);
+  const ciFailed = failedRunsByChange(root);
+  const requireEvidence = gov.verification?.require_evidence === true;
+  return (cr) => reasonsOf(cr, { acked, reverted, ciFailed, requireEvidence });
+}
+
+/**
  * Trust per component, from repository data only. options.now: epoch ms (the end of the window; default now).
  * Returns { settings, lever, components: [{ component, trust, clean, total, level, restricted_by_governance, evidence }] }.
  * evidence: the change requests counted, newest first, each { cr, status, closed_at, clean, reasons }.
@@ -105,11 +118,7 @@ export function trustReport(root, gov, { now = Date.now(), components: given } =
   const components = (given ?? loadComponents(root, gov).components).filter((c) => c?.id);
   // Only implemented change requests: rejecting or withdrawing a proposal is a design decision, not an implementation outcome.
   const archived = listChanges(root, gov).filter((c) => c.state === "archived" && c.meta.status === "implemented");
-  const acked = new Set((loadBaseline(root).history ?? []).filter((h) => flat(h.acknowledged).length).map((h) => h.change));
-  const reverted = new Map();
-  for (const r of revertCommits(root, gov)) for (const id of r.crs) if (!reverted.has(id)) reverted.set(id, r.sha);
-  const ciFailed = failedRunsByChange(root);
-  const requireEvidence = gov.verification?.require_evidence === true;
+  const reasonsFor = cleanReasons(root, gov);
   const closedAt = (cr) => Date.parse(cr.meta.closed_at ?? "") || 0;
   const byComponent = new Map([...components.map((c) => c.id), UNMAPPED].map((id) => [id, []]));
   for (const cr of archived) for (const id of componentsOfScope(components, changeScope(cr.meta))) byComponent.get(id).push(cr);
@@ -122,7 +131,7 @@ export function trustReport(root, gov, { now = Date.now(), components: given } =
     // The window, reaching back to the last min_crs change requests when it holds fewer.
     const sample = inWindow.length >= settings.min_crs ? inWindow : sorted.filter((c) => closedAt(c) <= now).slice(0, settings.min_crs);
     const evidence = sample.map((cr) => {
-      const reasons = reasonsOf(cr, { acked, reverted, ciFailed, requireEvidence });
+      const reasons = reasonsFor(cr);
       return { cr: cr.id, status: cr.meta.status ?? null, closed_at: cr.meta.closed_at ?? null, clean: !reasons.length, reasons };
     });
     const clean = evidence.filter((e) => e.clean).length;

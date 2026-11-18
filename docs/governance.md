@@ -477,6 +477,9 @@ personas trabajaron el CR, `metrics.json` solo cuenta las sesiones de quien lo c
 
 **Determinista.** Claves en orden fijo, mapas ordenados, LF: los mismos registros dan los mismos bytes.
 
+**Quién lo lee.** `agd metrics` junta los `metrics.json` de los CR cerrados en un periodo y los convierte en
+decisiones (coste y días por *feature*, espera al humano, tendencia): [metrics.md](metrics.md).
+
 ## Barreras y qué garantiza cada una
 
 | Barrera | Dónde | Qué impide |
@@ -587,7 +590,8 @@ del gate: [error-codes.md](error-codes.md#gate-de-un-pr-agd-verify---diff-base).
 | Control de cambios | `agd verify --strict --diff origin/<base>` | `governance.json` y lista tolerada de la rama base |
 | Comando de verificación | `agd verify --checks --diff origin/<base>` | `ci.verification_command` de la rama base |
 
-En cada push a `main` o `master` ejecuta `agd verify --strict`.
+En cada push a `main` o `master` ejecuta `agd verify --strict` y publica `agd metrics --markdown` en el resumen del
+job (paso `Metrics summary (default branch)`; si falla, solo avisa). Qué dice el informe: [metrics.md](metrics.md).
 
 Si la rama base todavía no tiene agd, o tiene uno anterior al modo estricto, el workflow usa la copia del PR y lo
 avisa en el log (`::warning::`). Es lo esperado solo en el PR que adopta o actualiza agd.
@@ -774,6 +778,7 @@ depende de que un agente o una persona concreta esté disponible.
 | Regenerar la configuración de OpenCode y Claude Code | `agd upgrade` | `agd configure` |
 | Juzgar un PR | El workflow de CI | `agd verify --strict --diff origin/main` y `agd verify --checks --diff origin/main` |
 | Indexar las skills del proyecto | `agd init`, `agd bmad install` | `gentle-ai skill-registry refresh` en el proyecto |
+| Publicar las métricas del piloto | El workflow, en cada push a la rama por defecto | `agd metrics` en cualquier clon ([metrics.md](metrics.md)) |
 
 ### Deshacer una aprobación
 

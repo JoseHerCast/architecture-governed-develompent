@@ -129,6 +129,18 @@ el código respeta el diseño:
 
 Guía completa: [verification.md](verification.md). Si no lo usas, agd no te avisa de nada.
 
+## Un piloto sin esfuerzo extra
+
+Para saber en 2–4 semanas si agd compensa, no hace falta ningún paso nuevo:
+
+1. Cierra cada CR como siempre: el cierre escribe su `metrics.json` (coste, errores, tiempos) y, con `gh`, importa
+   sus ejecuciones del CI.
+2. Haz merge: en cada push a la rama por defecto, el CI publica `agd metrics` en el resumen del job.
+3. Lee la sección **Decisions**. Mientras haya menos de 3 CR implementados en el periodo dirá
+   `not enough data yet`.
+
+A mano, en cualquier clon: `agd metrics`. Qué significa cada cifra y qué no se mide: [metrics.md](metrics.md).
+
 ## Comprobar que todo está bien
 
 - [ ] `agd verify` pasa.
@@ -141,3 +153,4 @@ Guía completa: [verification.md](verification.md). Si no lo usas, agd no te avi
 - [opencode.md](opencode.md): comandos `/` y `!` dentro de OpenCode.
 - [governance.md](governance.md): reglas de la línea base, los CR y el CI.
 - [verification.md](verification.md): CLI de control, mapa de funcionalidades y evidencia al cerrar.
+- [metrics.md](metrics.md): las cifras del piloto y las decisiones que sostienen.

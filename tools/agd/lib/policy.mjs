@@ -186,10 +186,10 @@ const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
 /** Flags of the agd CLI that take no value (its argument parser reads this same set). */
 export const BOOLEAN_FLAGS = new Set([
   "in-harness", "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help",
-  "check", "checks", "close", "ack", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync", "no-skill-registry",
+  "check", "checks", "close", "ack", "markdown", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync", "no-skill-registry",
 ]);
 
-const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan", "garden"]);
+const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan", "garden", "metrics"]);
 const AGD_AGENT_CHANGE_SUBCOMMANDS = new Set(["new", "draft", "adr", "list", "show", "rebase", "digest", "diff"]);
 const AGD_AGENT_BMAD_SUBCOMMANDS = new Set(["import", "status"]);
 // Human-only: they approve, open design windows, or write human-only files (installs, managed files, policy).

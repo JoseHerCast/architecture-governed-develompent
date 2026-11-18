@@ -128,10 +128,11 @@ export function suppressionsAdded(root, gov, base, head = "HEAD") {
 }
 
 /**
- * The gardener's report. options: { since: "30d" | "2026-10-01" | ISO, component, threshold, now (epoch ms) }.
+ * The gardener's report. options: { since: "30d" | "2026-10-01" | ISO, component, threshold, now (epoch ms), local }.
+ * local: false leaves out this machine's logs (.engineering/local/), so the report is the same on every clone (agd metrics).
  * Returns { period, threshold, weights, sources, components[], findings[], rules }; nothing is written.
  */
-export function gardenReport(root, gov, { since, component, threshold, now = Date.now() } = {}) {
+export function gardenReport(root, gov, { since, component, threshold, now = Date.now(), local = true } = {}) {
   const from = since ? sinceTime(String(since), now) : 0;
   if (since && !from) throw new AgdError(`Invalid --since "${since}": use a duration (7d, 12h, 2w) or a date (2026-10-01)`);
   const inPeriod = (ts) => !from || Date.parse(ts) >= from;
@@ -160,7 +161,7 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
   const ofChange = (id) => ofGlobs(scopeOf.get(id) ?? []);
 
   // Local machine: the guard's audit logs.
-  for (const e of readJsonl(path.join(root, PATHS.governanceLog))) {
+  for (const e of local ? readJsonl(path.join(root, PATHS.governanceLog)) : []) {
     if (!inCollect(e.ts)) continue;
     const at = e.ts;
     if (e.event === "denied") {
@@ -176,7 +177,7 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
       add(ofFile(e.file), "outside", { file: e.file, at });
     }
   }
-  for (const e of readJsonl(path.join(root, PATHS.routingLog))) {
+  for (const e of local ? readJsonl(path.join(root, PATHS.routingLog)) : []) {
     if (e.event !== "model.request" || !inCollect(e.ts) || !(e.status === "violation" || e.blocked)) continue;
     for (const id of e.cr ? ofChange(e.cr) : [UNMAPPED]) add(id, "routing", { code: e.agent ? `agent ${e.agent}` : undefined, cr: e.cr, at: e.ts });
   }
@@ -296,7 +297,7 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
     weights,
     sources: {
       repository: [`${PATHS.baseline} (history)`, `${gov.changes_dir}/archived/ (closed change requests)`, `${gov.normative?.architecture_rules ?? "rules.json"} (except)`, git_ ? "Git history (reverts, suppressions)" : "Git history (absent: not a Git repository)", ciRuns === null ? `${PATHS.ciResults} (unreadable)` : existsSync(path.join(root, PATHS.ciResults)) ? `${PATHS.ciResults} (${ciRuns} runs)` : `${PATHS.ciResults} (absent: agd ci import)`],
-      local: [PATHS.governanceLog, PATHS.routingLog].map((f) => (existsSync(path.join(root, f)) ? f : `${f} (absent)`)),
+      local: local ? [PATHS.governanceLog, PATHS.routingLog].map((f) => (existsSync(path.join(root, f)) ? f : `${f} (absent)`)) : [],
     },
     trust: { settings: trust.settings, lever: trust.lever },
     components: list,

@@ -2,6 +2,8 @@
 # Deterministic gates: the baseline is consistent, normative changes equal approved drafts,
 # and non-trivial implementation references a change request approved before the code.
 # On pull requests the judge is the agd of the base branch, so a pull request cannot change its own gate.
+# On pushes to the default branch the job summary shows "agd metrics" (decisions from repository data); a metrics
+# failure only warns: it never fails the job, and it needs no write permission.
 name: engineering-gates
 
 on:
@@ -62,3 +64,12 @@ jobs:
           AGD_BASE: origin/${{ github.base_ref }}
         # ci.verification_command of the base ref's governance.json, run from the project root.
         run: node "$AGD_CLI" verify --checks --diff "$AGD_BASE" --cwd "$GITHUB_WORKSPACE"
+
+      - name: Metrics summary (default branch)
+        # Pushes only: a merged change request (its metrics.json, its CI runs) is repository data from then on; a
+        # pull request's numbers are not merged yet. It also runs when a gate above failed, but not when cancelled.
+        if: github.event_name == 'push' && !cancelled()
+        run: |
+          if ! node "${AGD_CLI:-.engineering/agd/agd.mjs}" metrics --markdown --cwd "$GITHUB_WORKSPACE" >> "$GITHUB_STEP_SUMMARY"; then
+            echo "::warning::engineering-gates: agd metrics failed; the job summary has no metrics (run agd metrics locally to see why)"
+          fi
