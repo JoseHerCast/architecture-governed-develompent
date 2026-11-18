@@ -133,13 +133,17 @@ Guía completa: [verification.md](verification.md). Si no lo usas, agd no te avi
 
 Para saber en 2–4 semanas si agd compensa, no hace falta ningún paso nuevo:
 
-1. Cierra cada CR como siempre: el cierre escribe su `metrics.json` (coste, errores, tiempos) y, con `gh`, importa
+1. Haz commit de lo que dejó `agd init`, incluido `.engineering/baseline-metrics.json`: el historial de Git antes de
+   agd, con el que se compara el piloto.
+2. Cierra cada CR como siempre: el cierre escribe su `metrics.json` (coste, errores, tiempos) y, con `gh`, importa
    sus ejecuciones del CI.
-2. Haz merge: en cada push a la rama por defecto, el CI publica `agd metrics` en el resumen del job.
-3. Lee la sección **Decisions**. Mientras haya menos de 3 CR implementados en el periodo dirá
+3. Haz merge: en cada push a la rama por defecto, el CI publica `agd metrics` en el resumen del job, con la sección
+   **Before agd** (antes de agd frente a ahora).
+4. Abre sesiones como siempre: el agente `agd` te dice al empezar lo que espera por ti, una línea por decisión. Si
+   no dice nada, no hay nada que decidir. Mientras haya menos de 3 CR implementados en el periodo, el informe dirá
    `not enough data yet`.
 
-A mano, en cualquier clon: `agd metrics`. Qué significa cada cifra y qué no se mide: [metrics.md](metrics.md).
+A mano, en cualquier clon: `agd metrics` (todo) o `agd metrics --pending` (solo lo pendiente). Qué significa cada cifra y qué no se mide: [metrics.md](metrics.md).
 
 ## Comprobar que todo está bien
 

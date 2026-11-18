@@ -168,6 +168,11 @@ cambio (registrar la CLI), `agd` te da el JSON y lo editas tú. Detalle: [verifi
 
 ## Qué te protege mientras trabajas así
 
+- **Decisiones pendientes al empezar:** en cada sesión del agente `agd`, el guard añade a su prompt de sistema lo que
+  espera por ti (`agd metrics --pending`: reglas sin efecto, componentes restringidos o que pasaron a paralelo,
+  hallazgos del jardinero, criterios sin replay, esperas). El agente te lo dice en una línea por decisión y nunca
+  actúa sobre ello sin ti; si no hay nada, no dice nada. Se calcula aparte, una vez por commit y día, con un límite de
+  tiempo ([detalle](metrics.md#decisiones-al-empezar-la-sesión)).
 - **Preflight obligatorio:** un agente de implementación no puede editar ningún archivo hasta que se ejecutó
   `agd preflight` con una petición real en su sesión (los subagentes lo heredan de la sesión que los delegó); vale
   4 horas. Si lo intenta, recibe el mensaje `AGD_PREFLIGHT_REQUIRED` con el comando exacto a ejecutar.

@@ -10,6 +10,8 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { configureProject, initProject } from "../../tools/agd/lib/scaffold.mjs";
 import { startLoopback, toolCall } from "./loopback.mjs";
+import { PATHS } from "../../tools/agd/lib/config.mjs";
+import { sessionDecisionsKey } from "../../tools/agd/lib/report.mjs";
 
 const ENABLED = process.env.AGD_HOST_TEST === "1";
 const BIN = process.env.AGD_OPENCODE_BIN ?? "opencode";
@@ -103,6 +105,7 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
       third: [toolCall("write", { path: "src/no_preflight.py", content: "x = 1\n" }), { content: "THIRD_DONE" }],
       quota: [{ status: 429, error: "You have reached your usage limit" }],
       cushion: [{ content: "CUSHION_DONE" }],
+      decide: [{ content: "DECIDE_DONE" }],
     }, {
       // Subscription limit headers as Claude sends them, to check the guard's passive capture.
       headers: { "anthropic-ratelimit-unified-5h-utilization": "0.25", "anthropic-ratelimit-unified-7d-utilization": "0.6", "anthropic-ratelimit-unified-7d-reset": String(Math.floor(Date.now() / 1000) + 86400) },
@@ -117,7 +120,7 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
             name: "Loopback",
             package: "@opencode/ai/providers/openai-compatible",
             settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
-            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel, quota: fixtureModel },
+            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel, quota: fixtureModel, decide: fixtureModel },
           },
           // A second provider plays the OpenCode Go cushion of the fallback chain.
           spare: {
@@ -249,6 +252,18 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     assert.match(again.output, /CUSHION_DONE/);
     const quotaCalls = loop.requests.filter((r) => r.model === "quota").length;
     assert.equal(quotaCalls, 1, "the paused provider was not asked again");
+  });
+
+  test("pending decisions reach the agd agent's system prompt at session start", async () => {
+    setPolicy("correct");
+    // The guard's cache for this HEAD (none: no commit yet) and day, as `agd metrics --pending` would leave it.
+    const line = "- AR-9: no change after 30 days (score 3 → 3 in core): consider removing it";
+    writeFileSync(path.join(project, PATHS.sessionDecisions), JSON.stringify({ key: sessionDecisionsKey(null, new Date()), lines: ["agd: pending decisions for the human (host test):", line] }));
+    const { output } = await run("agd", { model: "fixture/decide" });
+    assert.match(output, /DECIDE_DONE/, output.slice(-400));
+    const request = loop.requests.find((r) => r.model === "decide" && !r.isTitle);
+    assert.ok(JSON.stringify(request?.body.messages[0]).includes("AR-9: no change after 30 days"), "the block is part of the system prompt");
+    assert.ok(readLog(".engineering/local/governance.jsonl").some((e) => e.event === "decisions.shown" && e.agent === "agd"));
   });
 
   test("enforce mode blocks agents outside the policy", async () => {

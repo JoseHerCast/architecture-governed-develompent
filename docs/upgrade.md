@@ -418,6 +418,26 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Si `agd upgrade` dice `skipped-modified` para el workflow | Lo modificaste a mano. Copia el paso nuevo de `harness/github/workflows/engineering-gates.yml` al tuyo, o vuelve a la versión gestionada con `agd upgrade --force` (pierdes tus cambios) |
 | Nada más | El informe sale solo en el primer push a la rama por defecto después del merge |
 
+## Proyectos instalados antes de las decisiones al empezar la sesión
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| El guard añade las decisiones pendientes al prompt de sistema del agente `agd` al empezar cada sesión | El agente te las dice una línea cada una; nada si no hay ninguna ([detalle](metrics.md#decisiones-al-empezar-la-sesión)) |
+| Prompt del agente `agd`: sección 0 y `agd metrics` como resumen (`agd garden` para el detalle) | Te las transmite sin actuar sobre ellas |
+| `agd upgrade` escribe `.engineering/baseline-metrics.json` si falta | `agd metrics` muestra **Before agd**: el historial de Git de los 90 días antes del commit que añadió `.engineering/governance.json` frente al periodo actual ([detalle](metrics.md#antes-de-agd-la-línea-de-partida)) |
+| `agd metrics --pending` y `agd metrics --baseline` en el CLI vendorizado | El primero lo puede ejecutar el agente; el segundo es humano |
+| `.claude/settings.json` niega `agd metrics --baseline` al agente de Claude Code | Igual que en OpenCode |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Commit de lo que cambió `agd upgrade`, incluido `.engineering/baseline-metrics.json` | Es dato del repositorio: todos los clones y el CI comparan con la misma línea de partida |
+| Si `agd upgrade` no lo escribió (proyecto sin Git en ese momento) | `agd metrics --baseline` cuando ya haya commits |
+| Opcional: `"runtime": { "session_decisions": false }` | Si no quieres el bloque al empezar la sesión |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

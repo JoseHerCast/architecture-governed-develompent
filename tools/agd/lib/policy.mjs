@@ -186,7 +186,7 @@ const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
 /** Flags of the agd CLI that take no value (its argument parser reads this same set). */
 export const BOOLEAN_FLAGS = new Set([
   "in-harness", "json", "strict", "all", "force", "dry-run", "deep", "setup-gentle-ai", "help",
-  "check", "checks", "close", "ack", "markdown", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync", "no-skill-registry",
+  "check", "checks", "close", "ack", "markdown", "allow-major", "no-install", "all-projects", "rollback", "self", "locked", "no-bmad", "no-sync", "no-skill-registry", "baseline", "pending",
 ]);
 
 const AGD_AGENT_SUBCOMMANDS = new Set(["context", "preflight", "verify", "status", "routing", "usage", "limits", "models", "doctor", "help", "version", "list", "arch", "plan", "garden", "metrics"]);
@@ -295,13 +295,15 @@ export function agdArguments(args) {
  * (human-only) or "unknown" (not an agd command). `design`: the baseline is open to this agent.
  */
 export function classifyAgd(args, { design = false } = {}) {
-  const { positionals } = agdArguments(args);
+  const { positionals, flags } = agdArguments(args);
   const [cmd, sub, name] = positionals;
   const kind = (() => {
     if (!cmd) return "agent"; // prints the help
     // `agd docs new` writes into the baseline: only with an open design window or as a design agent.
     if (cmd === "docs") return sub === "new" && !design ? "human" : "agent";
     // Switching the profile or seeding profiles edits models.json (human-only); listing them is a read.
+    // `metrics --baseline` writes .engineering/baseline-metrics.json (human-only); the report itself is a read.
+    if (cmd === "metrics") return flags.baseline ? "human" : "agent";
     if (cmd === "models") return sub === "profiles" || (sub === "profile" && name) ? "human" : "agent";
     if (cmd === "change") return AGD_AGENT_CHANGE_SUBCOMMANDS.has(sub ?? "list") ? "agent" : AGD_HUMAN_CHANGE_SUBCOMMANDS.includes(sub) ? "human" : "unknown";
     if (cmd === "bmad") return AGD_AGENT_BMAD_SUBCOMMANDS.has(sub ?? "status") ? "agent" : AGD_HUMAN_BMAD_SUBCOMMANDS.has(sub) ? "human" : "unknown";

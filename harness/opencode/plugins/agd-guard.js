@@ -23,10 +23,14 @@
 //    kept per user in <state>/agd/limits.json (no credentials read, no extra requests).
 // 7. Fallback: role chains (profiles in models.json) end in OpenCode Go; agents start on the first link with
 //    quota left, and on a quota error the session moves to the next available model and retries at once.
+// 8. Pending decisions: the agd agent's sessions start with the decisions waiting for the human
+//    (`agd metrics --pending`), added to its system prompt. Computed in a child process once per HEAD commit and
+//    day (runtime.session_decisions_budget_ms), cached in .engineering/local/; nothing is added when nothing waits.
 //
 // Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before"/"execute.after",
 // session "context" / "model.request" / "retry" / "http.response", session.switchModel, permission
 // "evaluate", session.get (parentID), event.subscribe.
+import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +61,7 @@ import {
   snapshotProtected,
 } from "../../.engineering/agd/lib/policy.mjs";
 import { WORK_ORDER_MARKER, currentChange, workOrderBlock } from "../../.engineering/agd/lib/plan.mjs";
+import { SESSION_DECISIONS_AGENT, sessionDecisionsKey } from "../../.engineering/agd/lib/report.mjs";
 import { changeTrust, formatTrust } from "../../.engineering/agd/lib/trust.mjs";
 import { attributionCache, usageEntry } from "../../.engineering/agd/lib/usage.mjs";
 import { ciResultsOnlyGrew } from "../../.engineering/agd/lib/ci.mjs";
@@ -403,6 +408,97 @@ export default {
     } catch {
       // hook not offered by this OpenCode version
     }
+
+    // --- 1h. Pending decisions at the start of an agd session ------------------------------------------
+    // `agd metrics --pending` reads the whole repository history (seconds on a large one), so it runs in a child
+    // process, never on the event loop: started when the plugin loads, at most once per HEAD commit and day, killed
+    // over runtime.session_decisions_budget_ms. Its lines are cached in .engineering/local/ and frozen per session,
+    // so every request of a session carries the same text (the provider's prompt cache keeps working). A failure or
+    // a timeout only means the session starts without them.
+    const decisionsFile = path.join(root, PATHS.sessionDecisions);
+    const decisionsEnabled = () => gov().runtime?.session_decisions !== false;
+    let decisionsJob = null; // { key, promise of string[] | null }
+    const pendingLines = () => {
+      const key = sessionDecisionsKey(git(root, ["rev-parse", "--verify", "-q", "HEAD"], { allowFail: true }) || null, new Date());
+      if (decisionsJob?.key === key) return decisionsJob.promise;
+      let cached = null;
+      try {
+        const data = JSON.parse(readFileSync(decisionsFile, "utf8"));
+        if (data?.key === key && Array.isArray(data.lines)) cached = data.lines.map(String);
+      } catch {
+        // no cache yet
+      }
+      const budget = Math.max(1, Number(gov().runtime?.session_decisions_budget_ms ?? 10000) || 10000);
+      const promise = cached
+        ? Promise.resolve(cached)
+        : new Promise((resolve) => {
+            const child = execFile(
+              "node",
+              [path.join(root, PATHS.vendoredCli), "metrics", "--pending"],
+              { cwd: root, timeout: budget, windowsHide: true, maxBuffer: 1024 * 1024 },
+              (error, stdout) => {
+                if (error) {
+                  log(PATHS.governanceLog, { event: "guard.error", message: `pending decisions not computed (agd metrics --pending): ${error.killed ? `over the ${budget} ms budget` : String(error.message ?? error).split("\n")[0]}` });
+                  return resolve(null);
+                }
+                const lines = String(stdout).split(/\r?\n/).filter((l) => l.trim());
+                try {
+                  mkdirSync(path.join(root, PATHS.local), { recursive: true });
+                  writeFileSync(decisionsFile, JSON.stringify({ key, lines }, null, 2) + "\n");
+                } catch {
+                  // the cache only saves time
+                }
+                resolve(lines);
+              },
+            );
+            child.unref?.();
+          });
+      decisionsJob = { key, promise };
+      return promise;
+    };
+    // Not for the OpenCode that agd spawns to read state (AGD_GUARD_QUIET): it never runs an agd session.
+    if (decisionsEnabled() && process.env.AGD_GUARD_QUIET !== "1") {
+      try {
+        void pendingLines();
+      } catch {
+        // computed on the first agd request instead
+      }
+    }
+    /** Append a part to OpenCode's system prompt, shaped like the parts already there (they carry `text`). */
+    const appendSystem = (system, text) => {
+      if (!Array.isArray(system)) return false;
+      const sample = system.find((p) => p && typeof p === "object" && typeof p.text === "string");
+      if (sample) {
+        const { metadata: _metadata, ...fields } = sample;
+        system.push(Object.assign(Object.create(Object.getPrototypeOf(sample)), fields, { text }));
+        return true;
+      }
+      if (system.every((p) => typeof p === "string")) {
+        system.push(text);
+        return true;
+      }
+      return false;
+    };
+    const sessionDecisions = new Map(); // sessionID → the block frozen for that session ("" when nothing waits)
+    registrations.push(
+      await ctx.session.hook("context", async (call) => {
+        if (call.agent !== SESSION_DECISIONS_AGENT) return;
+        try {
+          if (!decisionsEnabled()) return;
+          let text = sessionDecisions.get(call.sessionID);
+          if (text === undefined) {
+            const lines = await pendingLines();
+            text = lines?.length ? lines.join("\n") : "";
+            sessionDecisions.set(call.sessionID, text);
+            while (sessionDecisions.size > 256) sessionDecisions.delete(sessionDecisions.keys().next().value);
+            if (text) log(PATHS.governanceLog, { event: "decisions.shown", agent: call.agent, session: call.sessionID, lines: lines.length - 1 });
+          }
+          if (text) appendSystem(call.system, text);
+        } catch (error) {
+          log(PATHS.governanceLog, { event: "guard.error", message: `pending decisions not shown: ${error?.message ?? error}` });
+        }
+      }),
+    );
 
     // --- Preflight tracking (per root session, persisted so restarts keep it) -------------------------
     const preflightFile = path.join(root, PATHS.local, "preflight.json");

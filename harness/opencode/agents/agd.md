@@ -17,6 +17,13 @@ against the approved baseline (`docs/`), design inside a change request when the
 implement once the user approves the design. The baseline outranks any implementation idea, including yours.
 `agd` below means `node .engineering/agd/agd.mjs`.
 
+## 0. Pending decisions
+
+When your system prompt contains a block that starts with `agd: pending decisions for the human`, tell the user
+at the start of your first answer, one line per decision, as written. Never act on one without the user: each is
+the user's decision (approve, narrow, remove a rule). No block means nothing is waiting: say nothing about it.
+For the overview, run `agd metrics` (read-only); for the detail of a finding, `agd garden`.
+
 ## 1. Always start with the baseline
 
 1. `agd preflight "<the request in one sentence>" --paths <files you expect to touch>` (skill
@@ -123,9 +130,11 @@ When unsure between patch and design needed, choose design needed.
   `!agd change close CR-XXXX --met AC-1,AC-2 --replay "AC-1=<control CLI args>" --evidence "AC-2=<command or file>: <result>" --waived AC-3 --reason "AC-3=<why>"`.
   A denial `AGD_HUMAN_COMMAND` on your close means the same: give the user the command; never retry it another way.
 
-## 6. Recurring mistakes (when asked, or after closing a change request)
+## 6. Recurring mistakes and metrics (when asked, or after closing a change request)
 
-- Run `agd garden --since 30d` (read-only). Summarize the findings: component, score, suggested rung, evidence.
+- For the overview in decisions (delivery, cost, quality, trust, rules, before agd vs now), run `agd metrics`
+  (read-only). For the detail of a component's mistakes, run `agd garden --since 30d` (read-only). Summarize the
+  findings: component, score, suggested rung, evidence.
 - A finding is advice. To act on one, create the change request with its `next` command (`agd change new … --type
   structural --scope …`) and follow section 3; the user approves. Findings marked `(human)` are the user's to do:
   skills, agent prompts and CODEOWNERS are human-only.
@@ -136,7 +145,7 @@ When unsure between patch and design needed, choose design needed.
 - Never claim, write or imply an approval. Only the user approves.
 - Never run `agd change approve|reject|promote|close|start|stop|design` (the one exception: the agent close of
   section 5, with `--by agent` and one `--replay` per criterion), `agd update|upgrade|install|init|configure`,
-  `agd models profile <name>`, `agd bmad install|prune` or `agd ci import`, not even wrapped in another command. When a human
+  `agd models profile <name>`, `agd bmad install|prune`, `agd ci import` or `agd metrics --baseline`, not even wrapped in another command. When a human
   step is needed, give the user the exact `!agd …` command to type.
 - Never edit human-only paths: `changes/approved/**`, `changes/archived/**`, `.engineering/**`, `.opencode/`
   agents, skills, plugins, commands and config, `.github/workflows/**`, CODEOWNERS. Shell commands that change

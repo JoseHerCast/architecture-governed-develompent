@@ -4,8 +4,11 @@
 // for the same commit and the same "now". Read-only.
 //
 // A decision is printed only when the data supports it; otherwise the report says how much data is missing.
+// The decisions that need the human (`pending`) are also the block the guard shows the agd agent at session start
+// (`agd metrics --pending`): nothing when nothing needs deciding.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { currentMeasures, readBaselineMetrics } from "./baseline-metrics.mjs";
 import { PATHS } from "./config.mjs";
 import { listChanges } from "./changes.mjs";
 import { loadCiResults } from "./ci.mjs";
@@ -24,6 +27,13 @@ export const TREND_MIN_USD = 0.1;
 const DAY = 86400e3;
 const TYPES = ["feature", "structural", "patch"];
 const TOKEN_FIELDS = ["input", "output", "reasoning"];
+
+/** The agent whose sessions start with the pending decisions (the guard adds them to its system prompt). */
+export const SESSION_DECISIONS_AGENT = "agd";
+/** Lines of the pending-decisions block, header included. */
+export const PENDING_MAX_LINES = 5;
+/** The guard's cache key: the block is recomputed when HEAD moves or the day changes (periods are counted in days). */
+export const sessionDecisionsKey = (head, date = new Date()) => `${head || "none"}@${date.toISOString().slice(0, 10)}`;
 
 /** What the report cannot see. Printed with the sources, so nobody reads a missing number as zero. */
 export const NOT_MEASURED = [
@@ -180,10 +190,15 @@ const d1 = (n) => (n === null || n === undefined ? "n/a" : n.toFixed(1));
 const usd = (n) => (n === null || n === undefined ? "n/a" : `$${n.toFixed(2)}`);
 const int = (n) => (n === null || n === undefined ? "n/a" : Math.round(n).toLocaleString("en-US"));
 
-/** The decision lines, in a fixed order: data, delivery and cost, quality, trust, rules, gardener. */
-function decisions({ cur, prev, settings, trust, rules, findings }) {
+/**
+ * The decision lines, in a fixed order: data, delivery and cost, quality, trust, rules, gardener. `pending: true`
+ * marks the ones that wait for the human: waiting longer than building, replay gaps, a component restricted or that
+ * reached parallel during the period (`levelsBefore`: level per component at the start of the period), rules with
+ * no effect or a worse one, and the gardener's findings. Trends, "not enough data" and stable levels are information.
+ */
+function decisions({ cur, prev, settings, trust, levelsBefore, rules, findings }) {
   const out = [];
-  const add = (kind, subject, text) => out.push({ kind, subject, text });
+  const add = (kind, subject, text, pending = false) => out.push({ kind, subject, text, ...(pending ? { pending: true } : {}) });
   const min = settings.min_crs;
   const implemented = cur.quality.clean.implemented;
   if (implemented < min) {
@@ -203,12 +218,12 @@ function decisions({ cur, prev, settings, trust, rules, findings }) {
         if (t.change !== null && Math.abs(t.change) >= TREND_CHANGE && Math.abs(t.current - t.previous) >= TREND_MIN_USD) add("trend", type, `cost per ${type} ${t.change > 0 ? "rose" : "fell"} ${pct(Math.abs(t.change))} vs the previous period (median ${usd(pc.cost_median)} → ${usd(cc.cost_median)})`);
       }
       if (c && c.count >= min && c.waiting_median !== null && c.building_median !== null && c.waiting_median >= 1 && c.waiting_median > c.building_median) {
-        add("delivery", type, `${type} change requests wait for the human longer than they take to build (median ${d1(c.waiting_median)} vs ${d1(c.building_median)} days): approve sooner`);
+        add("delivery", type, `${type} change requests wait for the human longer than they take to build (median ${d1(c.waiting_median)} vs ${d1(c.building_median)} days): approve sooner`, true);
       }
     }
     const r = cur.quality.replay;
     if (r.met && r.replayed < r.met) {
-      add("quality", "replay", `${r.met - r.replayed} of ${r.met} met criteria ${r.met - r.replayed === 1 ? "has" : "have"} no replay (${pct(1 - r.share)}): the agent cannot close those change requests itself and CI cannot replay them; add --replay`);
+      add("quality", "replay", `${r.met - r.replayed} of ${r.met} met criteria ${r.met - r.replayed === 1 ? "has" : "have"} no replay (${pct(1 - r.share)}): the agent cannot close those change requests itself and CI cannot replay them; add --replay`, true);
     }
   }
   const unknown = [];
@@ -218,20 +233,20 @@ function decisions({ cur, prev, settings, trust, rules, findings }) {
     const counted = `${row.clean} of ${row.total} change requests clean`;
     if (row.trust === null) unknown.push(row.component);
     else if (row.restricted_by_governance) {
-      if (row.level !== "restricted") add("trust", row.component, `${row.component}: trust ${t} while in restricted_components (${counted}): consider removing it from restricted_components`);
-    } else if (row.level === "parallel") add("trust", row.component, `${row.component}: may run in parallel (trust ${t}): ${counted}`);
+      if (row.level !== "restricted") add("trust", row.component, `${row.component}: trust ${t} while in restricted_components (${counted}): consider removing it from restricted_components`, true);
+    } else if (row.level === "parallel") add("trust", row.component, `${row.component}: may run in parallel (trust ${t}): ${counted}`, levelsBefore.get(row.component) !== "parallel");
     else if (row.trust >= settings.parallel_min && !trust.lever) add("trust", row.component, `${row.component}: trust ${t} but no verification lever: set verification.control_cli or ci.verification_command to let it run in parallel`);
     else if (row.level === "solo") add("trust", row.component, `${row.component}: one subagent at a time (trust ${t}, parallel needs ${settings.parallel_min.toFixed(2)}): ${counted}`);
-    else add("trust", row.component, `${row.component}: restricted (trust ${t}): ${counted}; narrow it (agd garden), and as a last resort consider restricted_components`);
+    else add("trust", row.component, `${row.component}: restricted (trust ${t}): ${counted}; narrow it (agd garden), and as a last resort consider restricted_components`, true);
   }
   if (unknown.length) add("trust", "unknown", `trust unknown for ${unknown.join(", ")}: fewer than ${min} implemented change requests each, so they stay solo`);
   for (const r of rules) {
     const scores = `score ${r.before.score} → ${r.after.score} in ${r.components.join(", ")}`;
-    if (r.verdict === "no change") add("rule", r.rule, `${r.rule}: no change after ${r.window_days} days (${scores}): consider removing it`);
-    else if (r.verdict === "worse") add("rule", r.rule, `${r.rule}: more mistakes after it in ${r.window_days} days (${scores}): review it or remove it`);
+    if (r.verdict === "no change") add("rule", r.rule, `${r.rule}: no change after ${r.window_days} days (${scores}): consider removing it`, true);
+    else if (r.verdict === "worse") add("rule", r.rule, `${r.rule}: more mistakes after it in ${r.window_days} days (${scores}): review it or remove it`, true);
     else if (r.verdict === "effective") add("rule", r.rule, `${r.rule}: effective after ${r.window_days} days (${scores}): keep it`);
   }
-  for (const f of findings) add("garden", f.component, `${f.component}: recurring mistakes (garden score ${f.score}): suggested correction: ${f.rung} (agd garden --component ${f.component})`);
+  for (const f of findings) add("garden", f.component, `${f.component}: recurring mistakes (garden score ${f.score}): suggested correction: ${f.rung} (agd garden --component ${f.component})`, true);
   return out;
 }
 
@@ -261,22 +276,28 @@ export function metricsReport(root, gov, { since = DEFAULT_SINCE, now = Date.now
   const prev = periodStats(previous, ctx);
   const settings = trustSettings(gov);
   const trust = trustReport(root, gov, { now });
+  const levelsBefore = new Map(trustReport(root, gov, { now: from }).components.map((row) => [row.component, row.level]));
   // Rules: every rule an acceptance added (not only those of the period); findings: the period's repository signals.
   const rules = gardenReport(root, gov, { now, local: false }).rules.items;
   const garden = gardenReport(root, gov, { since: new Date(from).toISOString(), now, local: false });
   const withMetrics = current.filter((c) => metricsOf.get(c.id)).length;
+  const baseline = readBaselineMetrics(root);
   return {
     period: { since: String(since), from: new Date(from).toISOString(), to: new Date(now).toISOString(), days: round((now - from) / DAY, 1) },
     previous: { from: new Date(prevFrom).toISOString(), to: new Date(from).toISOString() },
     settings: { min_crs: settings.min_crs, trend_change: TREND_CHANGE, trend_min_days: TREND_MIN_DAYS, trend_min_usd: TREND_MIN_USD, parallel_min: settings.parallel_min, solo_min: settings.solo_min, garden_min_score: garden.threshold },
-    decisions: decisions({ cur, prev, settings, trust, rules, findings: garden.findings }),
+    decisions: decisions({ cur, prev, settings, trust, levelsBefore, rules, findings: garden.findings }),
     current: cur,
     previous_stats: prev,
     trend: trend(cur, prev),
+    before_agd: baseline ? { baseline, current: currentMeasures(root, from, now) } : null,
     sources: [
       `${gov.changes_dir ?? "changes"}/archived/ (${plural(current.length, "change request")} closed in the period, ${previous.length} in the previous one)`,
       `${METRICS_FILE} in ${withMetrics} of the ${current.length} closed in the period`,
       ciSource,
+      baseline
+        ? `${PATHS.baselineMetrics} (Git history, ${baseline.window_days} days before ${baseline.to ? baseline.to.slice(0, 10) : "agd"}: ${plural(baseline.commits ?? 0, "commit")})`
+        : `${PATHS.baselineMetrics} (absent: agd init and agd upgrade record it; or run agd metrics --baseline)`,
       ...garden.sources.repository.filter((s) => !s.startsWith(PATHS.ciResults) && !s.startsWith(`${gov.changes_dir ?? "changes"}/archived/`)),
     ],
     not_measured: NOT_MEASURED,
@@ -324,6 +345,42 @@ function trendLines(r) {
   return lines;
 }
 
+/** The decisions that wait for the human (a subset of r.decisions, same order). */
+export const pendingDecisions = (r) => r.decisions.filter((d) => d.pending);
+
+/**
+ * The session-start block: [] when nothing waits for the human; otherwise a header and one line per decision, at
+ * most PENDING_MAX_LINES lines in all (the rest summarised as "... and N more").
+ */
+export function renderPending(r) {
+  const items = pendingDecisions(r).map((d) => `- ${d.text}`);
+  if (!items.length) return [];
+  const room = PENDING_MAX_LINES - 1;
+  const shown = items.length <= room ? items : [...items.slice(0, room - 1), `- … and ${items.length - room + 1} more: run agd metrics`];
+  return ["agd: pending decisions for the human (agd metrics; tell the human one line each, never act on them alone):", ...shown];
+}
+
+/** The "before agd" comparison rows: [label, before, this period], formatted. */
+function beforeAgdRows(r) {
+  const b = r.before_agd.baseline;
+  const c = r.before_agd.current ?? {};
+  const share = (n) => (typeof n === "number" ? pct(n) : "n/a");
+  const num = (n) => (typeof n === "number" ? String(n) : "n/a");
+  const perWeek = (n) => (typeof n === "number" ? n.toFixed(2) : "n/a");
+  return [
+    ["commits per week", perWeek(b.commits_per_week), perWeek(c.commits_per_week)],
+    ["revert commits", share(b.revert_share), share(c.revert_share)],
+    ["fix commits", share(b.fix_share), share(c.fix_share)],
+    ["files changed per commit (median)", num(b.files_changed_median), num(c.files_changed_median)],
+  ];
+}
+
+function beforeAgdTitle(r) {
+  const b = r.before_agd.baseline;
+  if (!b.to) return "no Git history before agd";
+  return `Git history, ${b.window_days} days before ${day(b.to)} (${plural(b.commits ?? 0, "commit")}) → commits of this period on HEAD; merges excluded`;
+}
+
 const decisionTexts = (r) => (r.decisions.length ? r.decisions.map((d) => d.text) : ["no decision needed: nothing crossed a threshold"]);
 
 /** Plain text, the decisions first. */
@@ -340,6 +397,7 @@ export function renderMetrics(r) {
   for (const t of TYPES) if (r.current.cost[t]) out.push(`  ${costLine(t, r.current.cost[t])}`);
   out.push("", "Quality", ...qualityLines(r.current.quality).map((l) => `  ${l}`));
   out.push("", "Trend (previous period → this one)", ...trendLines(r).map((l) => `  ${l}`));
+  if (r.before_agd) out.push("", `Before agd (${beforeAgdTitle(r)})`, ...beforeAgdRows(r).map(([label, before, now]) => `  ${label}: ${before} → ${now}`));
   out.push("", "Sources (repository data only; the same on every clone)", ...r.sources.map((s) => `  ${s}`), "  Not measured:", ...r.not_measured.map((s) => `    - ${s}`));
   return out.join("\n");
 }
@@ -366,6 +424,7 @@ export function renderMetricsMarkdown(r) {
   }
   out.push("### Quality", "", ...qualityLines(r.current.quality).map((l) => `- ${l}`), "");
   out.push("### Trend", "", ...trendLines(r).map((l) => `- ${l}`), "");
+  if (r.before_agd) out.push("### Before agd", "", `${beforeAgdTitle(r)}.`, "", ...table(["Measure", "Before agd", "This period"], beforeAgdRows(r)), "");
   out.push("### Sources", "", ...r.sources.map((s) => `- ${s}`), "", "Not measured:", "", ...r.not_measured.map((s) => `- ${s}`));
   return out.join("\n");
 }

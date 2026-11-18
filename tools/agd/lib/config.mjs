@@ -28,6 +28,10 @@ export const PATHS = {
   ciResults: ".engineering/ci-results.json",
   // Regression fixtures of the architecture rules (agd verify --checks): the mistakes each rule must keep catching.
   ruleFixtures: ".engineering/rule-fixtures",
+  // Git history before agd was installed (agd init, agd upgrade, agd metrics --baseline): what agd metrics compares "now" with.
+  baselineMetrics: ".engineering/baseline-metrics.json",
+  // The guard's cache of `agd metrics --pending`, per HEAD commit and day.
+  sessionDecisions: ".engineering/local/session-decisions.json",
 };
 
 // FR-1 (BMAD PRDs) and FR-001 (hand-written) are both valid; IDs are compared as written.
@@ -133,6 +137,11 @@ export const DEFAULT_GOVERNANCE = {
     enforce_architecture_rules: true,
     // Append the work order of the approved change request ("agd plan") to every subagent delegation.
     inject_work_order: true,
+    // Add the pending decisions (`agd metrics --pending`) to the agd agent's system prompt at session start. They are
+    // computed in a child process at most once per HEAD commit and day, within this budget; over it, the session
+    // starts without them.
+    session_decisions: true,
+    session_decisions_budget_ms: 10000,
     work_order_max_chars: 8000,
     // Snapshot the protected trees (normative and human-only paths) around every agent shell call and
     // restore what the command changed there (inside a design window, normative changes are recorded instead).

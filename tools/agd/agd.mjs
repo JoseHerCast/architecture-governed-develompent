@@ -38,7 +38,8 @@ import { userName } from "./lib/git.mjs";
 import { AGENT_ACTOR, BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
 import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { gardenReport, renderGarden } from "./lib/garden.mjs";
-import { metricsReport, renderMetrics, renderMetricsMarkdown } from "./lib/report.mjs";
+import { metricsReport, renderMetrics, renderMetricsMarkdown, renderPending } from "./lib/report.mjs";
+import { writeBaselineMetrics } from "./lib/baseline-metrics.mjs";
 import { closeCommitPaths, importCiAtClose, writeChangeMetrics } from "./lib/metrics.mjs";
 import { checkRuleFixtures } from "./lib/rulefixtures.mjs";
 import { importCiRuns } from "./lib/ci.mjs";
@@ -173,7 +174,7 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
   garden  --fixture <component>          Print only the fixture skeleton of that component's architecture-
                                          rule finding, to redirect into .engineering/rule-fixtures/<name>.json
                                          (human-only) once the rule is accepted
-  metrics [--since 30d|2026-10-01] [--json|--markdown]
+  metrics [--since 30d|2026-10-01] [--json|--markdown|--pending]
                                          The pilot in decisions, from repository data only (archived change
                                          requests and their metrics.json, ci-results.json, baseline history,
                                          trust, garden's repository signals): the same on every clone.
@@ -181,9 +182,18 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
                                          restricted, rules to keep or remove, trends of days and cost per
                                          feature/patch), or "not enough data yet" below trust.min_crs; then
                                          delivery (waiting for the human vs building), cost, quality and the
-                                         trend against the previous period of the same length. --markdown:
-                                         for a GitHub job summary (the workflow publishes it on pushes to the
-                                         default branch). Read-only
+                                         trend against the previous period of the same length, and "Before
+                                         agd" (Git history before agd vs this period) when
+                                         .engineering/baseline-metrics.json exists. --markdown: for a GitHub job
+                                         summary (the workflow publishes it on pushes to the default branch).
+                                         --pending: only the decisions waiting for the human, at most 5 lines,
+                                         nothing when there are none (the guard shows them to the agd agent at
+                                         session start). Read-only
+  metrics --baseline [--force]           (human only) Record the pre-agd baseline from Git history (the 90
+                                         days before the commit that added .engineering/governance.json):
+                                         commits per week, revert and fix shares, median files per commit, in
+                                         .engineering/baseline-metrics.json. Only when absent (agd init and
+                                         agd upgrade write it); --force recomputes it
   ci import [--file <path>|-]           (human only) Merge the JSON of "gh run list --json databaseId,
                                          headBranch,headSha,conclusion,name,createdAt,event" (stdin by
                                          default) into .engineering/ci-results.json (human-only, deduplicated
@@ -654,7 +664,22 @@ async function main(argv) {
       return;
     }
     case "metrics": {
+      if (flags.baseline) {
+        const r = writeBaselineMetrics(root, { force: Boolean(flags.force) });
+        if (!r.baseline) return out(`No Git repository at ${root}: nothing to measure. Run "agd metrics --baseline" again after the first commit.`);
+        const b = r.baseline;
+        const summary = b.to
+          ? `${b.commits} commits in the ${b.window_days} days before ${b.to.slice(0, 10)}: ${b.commits_per_week} per week, ${b.revert_share === null ? "n/a" : `${Math.round(b.revert_share * 100)}%`} reverts, ${b.fix_share === null ? "n/a" : `${Math.round(b.fix_share * 100)}%`} fixes, median ${b.files_changed_median ?? "n/a"} files per commit`
+          : "no Git history before agd";
+        out(r.written ? `✓ ${r.file} written: ${summary}\n  Commit it: agd metrics compares this period with it ("Before agd").` : `${r.file} already recorded (${summary}); it is kept. Recompute it with --force.`);
+        return;
+      }
       const report = metricsReport(root, gov, { since: flags.since === undefined ? undefined : String(flags.since) });
+      if (flags.pending) {
+        const lines = renderPending(report);
+        if (lines.length) out(lines.join("\n"));
+        return;
+      }
       if (flags.json) return out(JSON.stringify(report, null, 2));
       out(flags.markdown ? renderMetricsMarkdown(report) : renderMetrics(report));
       return;

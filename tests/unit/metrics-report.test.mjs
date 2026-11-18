@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { PATHS, loadGovernance } from "../../tools/agd/lib/config.mjs";
 import { classifyAgd } from "../../tools/agd/lib/policy.mjs";
-import { metricsReport, renderMetrics, renderMetricsMarkdown } from "../../tools/agd/lib/report.mjs";
+import { metricsReport, pendingDecisions, renderMetrics, renderMetricsMarkdown, renderPending } from "../../tools/agd/lib/report.mjs";
 import { initProject } from "../../tools/agd/lib/scaffold.mjs";
 import { readJsonc, writeJson } from "../../tools/agd/lib/util.mjs";
 
@@ -210,4 +210,45 @@ test("agd metrics CLI: --json and --markdown, an invalid --since is refused, and
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /Invalid --since "yesterday"/);
   assert.equal(classifyAgd(["metrics", "--markdown"]).kind, classifyAgd(["garden"]).kind, "read-only like garden: allowed to agents");
+});
+
+test("pending decisions: only what needs the human, in at most five lines, the same on every run", () => {
+  const { root, gov } = project();
+  const r = metricsReport(root, gov, { since: "30d", now: NOW });
+  const pending = pendingDecisions(r);
+  assert.ok(pending.length > 0);
+  assert.ok(pending.every((d) => r.decisions.includes(d)), "a subset of the report's decisions");
+  const texts = pending.map((d) => d.text).join("\n");
+  assert.match(texts, /AR-1: no change after/, "a rule with no effect");
+  assert.match(texts, /tasks: restricted/, "a restricted component");
+  assert.match(texts, /tasks: recurring mistakes \(garden score 9\)/, "a garden finding at or above min_score");
+  assert.match(texts, /1 of 4 met criteria has no replay/, "a replay gap");
+  assert.doesNotMatch(texts, /rose|fell/, "trends are information, not a pending decision");
+  assert.doesNotMatch(texts, /cli: may run in parallel/, "cli was already parallel when the period started: nothing changed");
+  const lines = renderPending(r);
+  assert.ok(lines.length <= 5, lines.join("\n"));
+  assert.match(lines[0], /^agd: pending decisions for the human/);
+  assert.match(lines.at(-1), /^- (… and \d+ more: run agd metrics|.+)/);
+  assert.deepEqual(renderPending(metricsReport(root, gov, { since: "30d", now: NOW })), lines);
+});
+
+test("pending decisions: a component that reached parallel during the period is one", () => {
+  const { root, gov } = project({ previous: false });
+  // No failed CI run: cli is clean in all three of its change requests now, and had none when the period started.
+  writeJson(path.join(root, PATHS.ciResults), { version: 1, runs: [] });
+  const r = metricsReport(root, gov, { since: "30d", now: NOW });
+  assert.ok(pendingDecisions(r).some((d) => /^cli: may run in parallel/.test(d.text)), JSON.stringify(r.decisions, null, 2));
+});
+
+test("pending decisions: nothing to decide prints nothing (agd metrics --pending)", () => {
+  const { root, gov } = project({ current: false, previous: false });
+  assert.deepEqual(renderPending(metricsReport(root, gov, { since: "30d", now: NOW })), []);
+  const quiet = spawnSync(process.execPath, [CLI, "metrics", "--pending"], { cwd: root, encoding: "utf8" });
+  assert.equal(quiet.status, 0, quiet.stderr);
+  assert.equal(quiet.stdout, "");
+  const full = project();
+  const loud = spawnSync(process.execPath, [CLI, "metrics", "--pending"], { cwd: full.root, encoding: "utf8" });
+  assert.equal(loud.status, 0, loud.stderr);
+  assert.match(loud.stdout, /^agd: pending decisions for the human/);
+  assert.equal(classifyAgd(["metrics", "--pending"]).kind, "agent");
 });
