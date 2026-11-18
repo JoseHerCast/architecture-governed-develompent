@@ -100,6 +100,15 @@ function project({ current = true, previous = true } = {}) {
   return { root, gov: loadGovernance(root) };
 }
 
+test("metrics: waiting days start at created_at when the CR has it, at the date of created otherwise", () => {
+  const { root, gov } = project({ current: false, previous: false });
+  archived(root, { ...feature("CR-0021", { created: "2026-11-10", approved: "2026-11-10T18:00:00.000Z", closed: "2026-11-11T18:00:00.000Z" }), created_at: "2026-11-10T12:00:00.000Z" });
+  archived(root, feature("CR-0022", { created: "2026-11-10", approved: "2026-11-11T00:00:00.000Z", closed: "2026-11-12T00:00:00.000Z" }));
+  const f = metricsReport(root, gov, { since: "30d", now: NOW }).current.delivery.days.feature;
+  assert.equal(f.waiting_median, 0.625, "0.25 days from created_at (CR-0021) and 1 day from the date (CR-0022)");
+  assert.equal(f.total_median, 1.625);
+});
+
 const decision = (report, pattern) => report.decisions.find((d) => pattern.test(d.text));
 
 test("metrics: delivery splits waiting for the human from building, by type, with the share closed by the agent", () => {

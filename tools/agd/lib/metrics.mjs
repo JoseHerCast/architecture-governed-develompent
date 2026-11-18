@@ -108,6 +108,7 @@ function mistakes(root, gov, cr, local, ci) {
  */
 export function changeMetrics(root, gov, cr, { ci = { skipped: "not attempted" } } = {}) {
   const m = cr.meta;
+  const created = text(m.created_at) ?? text(m.created); // CRs created before created_at existed have the date only
   const local = localLines(root, cr.id);
   const ciRuns = ciCounts(root, cr.id, ci);
   const usage = local.usage;
@@ -121,13 +122,13 @@ export function changeMetrics(root, gov, cr, { ci = { skipped: "not attempted" }
     cr: cr.id,
     closed_by: text(m.closed_by),
     timings: {
-      created: text(m.created),
+      created,
       design_opened: text(m.design_opened_at),
       approved: text(m.approved_at),
       closed: text(m.closed_at),
-      days_to_approve: daysBetween(m.created, m.approved_at),
+      days_to_approve: daysBetween(created, m.approved_at),
       days_approve_to_close: daysBetween(m.approved_at, m.closed_at),
-      days_total: daysBetween(m.created, m.closed_at),
+      days_total: daysBetween(created, m.closed_at),
     },
     sessions: usage.length ? new Set(usage.map((e) => e.session).filter(Boolean)).size : null,
     tokens: usage.length ? tokenTotals(usage) : null,
@@ -172,17 +173,28 @@ export function runGh(args, { cwd, timeout }) {
 const ghArgs = (branch) => ["run", "list", "--branch", branch, "--json", GH_FIELDS.join(","), "--limit", String(GH_RUN_LIMIT)];
 const manualCommand = (branch) => `gh ${ghArgs(branch ?? "<branch>").join(" ")} > runs.json && agd ci import --file runs.json`;
 
+/** True when an executable named `name` is on PATH (PATHEXT on Windows). Reads the file system; runs nothing. */
+export function onPath(name, env = process.env) {
+  const dirs = String(env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean);
+  const exts = process.platform === "win32" ? ["", ...String(env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)] : [""];
+  return dirs.some((dir) => exts.some((ext) => existsSync(path.join(dir, `${name}${ext}`))));
+}
+
 /**
  * Import the change request's CI runs into .engineering/ci-results.json at close. Never throws: returns
- * { imported, branch, command } or { code: "CI_IMPORT_SKIPPED", skipped: reason, branch, command }. options.run: the gh runner (tests inject one).
+ * { imported, branch, command } or { code: "CI_IMPORT_SKIPPED", skipped: reason, branch, command }. options.run: the gh
+ * runner, options.ghOnPath: whether gh is installed when gh is not run (tests inject both).
  */
-export function importCiAtClose(root, gov, cr, { run = runGh, timeoutMs = GH_TIMEOUT_MS } = {}) {
+export function importCiAtClose(root, gov, cr, { run = runGh, timeoutMs = GH_TIMEOUT_MS, ghOnPath = () => onPath("gh") } = {}) {
   const branch = changeBranch(root, gov, cr.id);
   const command = manualCommand(branch);
   const skip = (reason) => ({ code: "CI_IMPORT_SKIPPED", skipped: reason, branch, command });
   if (gov.ci?.import_at_close === false) return skip("ci.import_at_close is false");
   if (!branch) return skip(`no branch names ${cr.id} (change_control.branch_pattern) in this clone`);
-  if (!isGitRepo(root) || !git(root, ["remote"], { allowFail: true })) return skip("this clone has no Git remote for gh to read");
+  if (!isGitRepo(root) || !git(root, ["remote"], { allowFail: true })) {
+    // gh is not run without a remote: say whether it is missing too, so the human fixes both at once.
+    return skip(`this clone has no Git remote for gh to read${ghOnPath() ? "" : " and gh is not installed (not on PATH)"}`);
+  }
   let r;
   try {
     r = run(ghArgs(branch), { cwd: root, timeout: timeoutMs });

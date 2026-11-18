@@ -153,6 +153,39 @@ test("agent close CLI: full proof closes, runs every replay and records closed_b
   assert.equal(stamp.cr, cr.id);
 });
 
+test("agent close CLI: refused while the implementation is not committed (the replays would prove the working tree, CI replays the commit)", () => {
+  const FULL_PROOF = { by: "agent", met: ["all"], replay: ["AC-1=pass", "AC-2=pass"] };
+  for (const dirty of [
+    (root) => write(root, "tools/ctl.mjs", `${CONTROL}// changed\n`), // a tracked modification (the control CLI itself)
+    (root) => write(root, "src/triage/enrich.mjs", "export const x = 1;\n"), // an untracked file in the CR scope
+  ]) {
+    const { root, gov, cr } = project();
+    dirty(root);
+    assert.throws(
+      () => closeChange(root, gov, cr.id, FULL_PROOF),
+      (e) => e.code === "CR_AGENT_CLOSE_REFUSED" && /commit the implementation first/.test(e.message) && /(tools\/ctl\.mjs|src\/triage\/enrich\.mjs)/.test(e.message) && /Change-Request: CR-0002/.test(e.message),
+    );
+    assert.equal(findChange(root, gov, cr.id).state, "approved", "nothing archived");
+    assert.ok(!existsSync(path.join(root, "out/args.json")), "no replay ran before the refusal");
+  }
+});
+
+test("agent close CLI: uncommitted files under changes/ and ignored files do not block the close", () => {
+  const { root, gov, cr } = project();
+  write(root, "changes/notes.md", "left by the approval\n");
+  write(root, "out/stale.json", "{}\n"); // ignored by .gitignore
+  assert.equal(closeChange(root, gov, cr.id, { by: "agent", met: ["all"], replay: ["AC-1=pass", "AC-2=pass"] }).meta.closed_by, "agent");
+});
+
+test("agent close CLI: a human close with uncommitted files closes and warns to commit them", () => {
+  const { root, cr } = project();
+  write(root, "src/triage/enrich.mjs", "export const x = 1;\n");
+  const r = agd(root, "change", "close", cr.id, "--by", "Owner", "--met", "all", "--replay", "AC-1=pass", "--replay", "AC-2=pass");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /⚠ uncommitted files outside changes\/: src\/triage\/enrich\.mjs/);
+  assert.equal(findChange(root, loadGovernance(root), cr.id).state, "archived");
+});
+
 test("agent close CLI: a failing replay still refuses with CR_REPLAY_FAILED", () => {
   const { root, gov, cr } = project();
   assert.throws(() => closeChange(root, gov, cr.id, { by: "agent", met: ["all"], replay: ["AC-1=pass", "AC-2=fail"] }), { code: "CR_REPLAY_FAILED" });
@@ -176,6 +209,8 @@ test("plan: with a control CLI the work order gives the agent close command and 
   const plan = renderPlan(root, gov, cr.id);
   assert.match(plan, /node \.engineering\/agd\/agd\.mjs change close CR-0002 --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"/);
   assert.match(plan, /git add changes && git commit -m "docs: close CR-0002" -m "Change-Request: CR-0002"/);
+  assert.match(plan, /First commit the implementation[^\n]*-m "Change-Request: CR-0002"[^\n]*refuses while/, "the implementation is committed before the agent close");
+  assert.ok(plan.indexOf("First commit the implementation") < plan.indexOf("--by agent"), "commit, then close");
   assert.match(plan, /agd change close CR-0002 --met AC-1,AC-2/, "the human command stays for anything short of full proof");
   assert.doesNotMatch(renderPlan(root, setGovernance(root, { change_control: { agent_close: false } }), cr.id), /--by agent/);
   assert.doesNotMatch(renderPlan(root, setGovernance(root, { change_control: { agent_close: true }, verification: { control_cli: "" } }), cr.id), /--by agent/);

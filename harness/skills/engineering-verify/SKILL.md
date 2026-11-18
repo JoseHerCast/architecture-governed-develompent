@@ -63,8 +63,9 @@ closes as implemented, on the maintenance routine, or when `agd verify` reports 
 - Feature map files changed, and any remaining `FEATURE_MAP_*` warning.
 - The close. Run each replay yourself first (`CLI <args>`, exit code 0) so the close does not fail with
   `CR_REPLAY_FAILED`. When every criterion is met and each one has a replay that passed (none waived), the agent that
-  owns the CR closes it itself (`change close CR-XXXX --by agent --met all --replay "AC-1=<args>" …`, one `--replay`
-  per criterion) and commits the close. Otherwise give the exact close command for the user:
+  owns the CR commits the implementation first (`Change-Request: CR-XXXX`; the agent close refuses while files outside
+  `changes/` are uncommitted), then closes it itself (`change close CR-XXXX --by agent --met all --replay "AC-1=<args>" …`,
+  one `--replay` per criterion) and commits the close. Otherwise give the exact close command for the user:
   `!agd change close CR-XXXX --met AC-1,AC-2 --replay "AC-1=<control CLI args>" --evidence "AC-2=<file>: <result>"`
   (`--replay` for what the control CLI proves, `--evidence` for the rest; add `--waived AC-3 --reason "AC-3=<why>"`
   for what was not delivered).

@@ -274,6 +274,7 @@ export function createChange(root, gov, { title, type = "feature", affects = [],
   const id = nextChangeId(root, gov);
   const baseline = loadBaseline(root);
   const dir = path.join(changesRoot(root, gov), "proposed", `${id}-${slugify(title)}`);
+  const createdAt = nowIso();
   ensureDir(path.join(dir, "drafts"));
   const front = renderFrontmatter({
     id,
@@ -281,7 +282,9 @@ export function createChange(root, gov, { title, type = "feature", affects = [],
     type,
     status: "proposed",
     baseline: baseline.version,
-    created: today(),
+    created: createdAt.slice(0, 10),
+    // The time too: agd metrics measures the days waiting for the human from it (created is only a date).
+    created_at: createdAt,
     author,
     risk,
     affects,
@@ -1214,6 +1217,8 @@ export function closeChange(root, gov, id, { by, status = "implemented", note, m
         { code: "CR_AGENT_CLOSE_REFUSED" },
       );
     }
+    const uncommitted = uncommittedProblem(root, gov, cr);
+    if (uncommitted) throw new AgdError(uncommitted, { code: "CR_AGENT_CLOSE_REFUSED" });
     by = AGENT_ACTOR;
   }
   if (!criteria.length && (met.length || waived.length || evidence.length || replay.length)) {
@@ -1226,6 +1231,52 @@ export function closeChange(root, gov, id, { by, status = "implemented", note, m
   if (!proof.criteria_evidence?.length && !proof.criteria_waived_reasons?.length && !proof.criteria_replay?.length) return closed;
   writeFileSync(closed.file, setFrontmatterLists(readFileSync(closed.file, "utf8"), proof));
   return readChange(closed.dir, closed.state, root);
+}
+
+/**
+ * Files the working tree has outside the changes folder and .engineering/local/ that are not committed: tracked
+ * modifications (staged or not), deletions and untracked files (ignored files excluded). Replays run on the working
+ * tree while CI replays the commit, so an agent close needs this empty. null outside Git (nothing to compare with).
+ */
+export function uncommittedOutsideChanges(root, gov) {
+  const out = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { allowFail: true });
+  if (out === null) return null;
+  const changesDir = `${toPosix(gov.changes_dir ?? "changes").replace(/\/+$/, "")}/`;
+  const skip = [changesDir, `${PATHS.local}/`];
+  const files = [];
+  const entries = out.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.length < 4) continue;
+    const file = entry.slice(3);
+    if (/^[RC]/.test(entry)) i++; // a rename or copy is followed by its source path
+    if (!skip.some((prefix) => file.startsWith(prefix))) files.push(file);
+  }
+  return files;
+}
+
+function uncommittedSummary(files, max = 5) {
+  return `${files.slice(0, max).join(", ")}${files.length > max ? ` and ${files.length - max} more` : ""}`;
+}
+
+/** The refusal of an agent close over an uncommitted implementation (empty when the tree is committed or not in Git). */
+function uncommittedProblem(root, gov, cr) {
+  const files = uncommittedOutsideChanges(root, gov);
+  if (!files?.length) return null;
+  const trailer = gov.change_control?.cr_trailer ?? "Change-Request";
+  return (
+    `Cannot close ${cr.id} as an agent (CR_AGENT_CLOSE_REFUSED): the implementation is not committed ` +
+    `(${files.length} file(s) outside ${toPosix(gov.changes_dir ?? "changes")}/: ${uncommittedSummary(files)}). ` +
+    `The replays would prove the working tree, but CI replays the commit. Nothing was archived: ` +
+    `commit the implementation first (git add <files> && git commit -m "<type>: <summary>" -m "${trailer}: ${cr.id}"), then close again.`
+  );
+}
+
+/** The CLI's warning for a human close over uncommitted files (null when there are none); `exclude`: paths the close commit adds. */
+export function uncommittedWarning(root, gov, exclude = []) {
+  const files = uncommittedOutsideChanges(root, gov)?.filter((f) => !exclude.includes(f));
+  if (!files?.length) return null;
+  return `uncommitted files outside ${toPosix(gov.changes_dir ?? "changes")}/: ${uncommittedSummary(files)}. Commit them before the close commit: CI replays and checks the committed code.`;
 }
 
 export function activeChange(root) {

@@ -95,7 +95,8 @@ function delivery(crs) {
   const implemented = crs.filter((c) => c.meta.status === "implemented");
   const days = {};
   for (const type of presentTypes(implemented)) {
-    const of = implemented.filter((c) => typeOf(c) === type).map((c) => c.meta);
+    // created_at is the creation time; CRs created before it existed have only the date (created).
+    const of = implemented.filter((c) => typeOf(c) === type).map((c) => ({ ...c.meta, created: c.meta.created_at ?? c.meta.created }));
     days[type] = {
       count: of.length,
       waiting_median: median(of.map((m) => daysBetween(m.created, m.approved_at))),
@@ -378,7 +379,10 @@ function beforeAgdRows(r) {
 function beforeAgdTitle(r) {
   const b = r.before_agd.baseline;
   if (!b.to) return "no Git history before agd";
-  return `Git history, ${b.window_days} days before ${day(b.to)} (${plural(b.commits ?? 0, "commit")}) → commits of this period on HEAD; merges excluded`;
+  const now = r.before_agd.current?.clipped_to_adoption
+    ? `commits on HEAD since agd was adopted (${day(r.before_agd.current.from)}; the period starts earlier)`
+    : "commits of this period on HEAD";
+  return `Git history, ${b.window_days} days before ${day(b.to)} (${plural(b.commits ?? 0, "commit")}) → ${now}; merges excluded`;
 }
 
 const decisionTexts = (r) => (r.decisions.length ? r.decisions.map((d) => d.text) : ["no decision needed: nothing crossed a threshold"]);

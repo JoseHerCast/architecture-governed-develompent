@@ -147,6 +147,7 @@ export function renderPlan(root, gov, id, options = {}) {
           ...(controlCli ? [`--replay runs "${controlCli} <args>" from the project root without a shell before closing; it must exit 0 and create its own state.`] : []),
           ...(controlCli && gov.change_control?.agent_close !== false
             ? [
+                `First commit the implementation: git add <files> && git commit -m "<type>: <summary>" -m "${gov.change_control?.cr_trailer ?? "Change-Request"}: ${cr.id}". The agent close refuses while any file outside changes/ is uncommitted (CI replays the commit, not your working tree).`,
                 `Close it yourself only when every criterion is met and each one has a replay that exits 0 (none waived, no --evidence-only criterion): ` +
                   `${CLI} change close ${cr.id} --by agent --met all ${criteria.map((c) => `--replay "${c.id}=<args>"`).join(" ")}`,
                 `Then commit the close: git add changes && git commit -m "docs: close ${cr.id}" -m "${gov.change_control?.cr_trailer ?? "Change-Request"}: ${cr.id}". Add ${PATHS.ciResults} to that git add when the close says it imported CI runs (it prints the exact line; metrics.json is in the CR folder). Otherwise give the user the close command above.`,

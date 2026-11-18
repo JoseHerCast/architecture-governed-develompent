@@ -66,9 +66,11 @@ rama base.
 | *Patch* con criterios | 2: aprobar, hacer merge | 3: además, el cierre |
 | *Patch* sin criterios | — | 3: no hay nada que repetir, así que el cierre es tuyo |
 
-El comando que ejecuta `agd` (lo da `agd plan`):
+Los comandos que ejecuta `agd`, en este orden (los da `agd plan`): primero el commit de la implementación, después el
+cierre y por último el commit del cierre.
 
 ```text
+git add <archivos> && git commit -m "feat: <resumen>" -m "Change-Request: CR-0007"
 node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"
 git add changes && git commit -m "docs: close CR-0007" -m "Change-Request: CR-0007"
 ```
@@ -85,8 +87,12 @@ El guard de OpenCode solo lo permite si se cumplen **todas** estas condiciones; 
 - Un `--replay` por criterio. Una evidencia `--evidence` sola no basta: solo tú aceptas una evidencia que no se
   puede repetir.
 
-La CLI repite la comprobación para `--by agent` (`CR_AGENT_CLOSE_REFUSED`), ejecuta los replays y registra
-`closed_by: agent` en el CR archivado. En Claude Code el cierre sigue siendo solo tuyo
+La CLI repite la comprobación para `--by agent` (`CR_AGENT_CLOSE_REFUSED`) y además rechaza el cierre mientras haya
+archivos sin commit fuera de `changes/` (modificados o nuevos; los ignorados por Git y `.engineering/local/` no
+cuentan): los replays se ejecutan sobre el árbol de trabajo y el CI los repite sobre el commit, así que el código que
+prueban tiene que estar en el commit. Después ejecuta los replays y registra `closed_by: agent` en el CR archivado. Tu
+cierre (sin `--by agent`) no se rechaza por esto, pero `close` avisa con `⚠ uncommitted files outside changes/` y
+la lista. En Claude Code el cierre sigue siendo solo tuyo
 ([governance.md](governance.md#cierre-por-el-agente)).
 
 ## 1. Bootstrap del baseline (una vez por proyecto)

@@ -429,6 +429,12 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | `agd upgrade` escribe `.engineering/baseline-metrics.json` si falta | `agd metrics` muestra **Before agd**: el historial de Git de los 90 días antes del commit que añadió `.engineering/governance.json` frente al periodo actual ([detalle](metrics.md#antes-de-agd-la-línea-de-partida)) |
 | `agd metrics --pending` y `agd metrics --baseline` en el CLI vendorizado | El primero lo puede ejecutar el agente; el segundo es humano |
 | `.claude/settings.json` niega `agd metrics --baseline` al agente de Claude Code | Igual que en OpenCode |
+| El cierre por el agente se rechaza (`CR_AGENT_CLOSE_REFUSED`) con archivos sin commit fuera de `changes/` | Los replays prueban el código del commit, que es el que repite el CI. `agd plan` y el prompt del agente `agd` piden el commit de la implementación antes del cierre. Tu cierre no se rechaza: avisa con `⚠ uncommitted files outside changes/` ([detalle](governance.md#cierre-por-el-agente)) |
+| **Before agd** empieza el lado "ahora" en el commit de adopción cuando `--since` llega antes | Los commits anteriores a agd ya no cuentan como "ahora"; el título lo indica |
+| `agd change new` guarda `created_at` (fecha y hora) | Los días esperando al humano se miden desde la hora real. Los CR anteriores siguen usando `created` (medianoche UTC) |
+| `agd preflight` avisa si la petición tiene menos de 3 palabras | Ese preflight no habilita la edición; la negación `AGD_PREFLIGHT_REQUIRED` también dice el mínimo |
+| Las negaciones `AGD_HUMAN_COMMAND` sugieren `!agd …` con los argumentos originales | Puedes copiar el comando tal cual (sin `--by agent` en un cierre) |
+| `CI_IMPORT_SKIPPED` sin remoto dice también si `gh` no está en el `PATH` | Un solo intento para arreglar los dos motivos |
 
 **Lo que haces tú**
 

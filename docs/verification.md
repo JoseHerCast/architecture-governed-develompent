@@ -193,6 +193,7 @@ Verify against the running app (feature map, not normative):
 Report: one line per criterion ID, met or not met, with the test or evidence.
 Close command for the user (one --evidence per met criterion, or --replay when the control CLI proves it (preferred: CI re-runs it); --reason for a waived one): agd change close CR-0002 --met AC-1,AC-2 --replay "AC-n=<args>" --evidence "AC-n=<command or file>: <result>"
 --replay runs "node tools/control-app.mjs <args>" from the project root without a shell before closing; it must exit 0 and create its own state.
+First commit the implementation: git add <files> && git commit -m "<type>: <summary>" -m "Change-Request: CR-0002". The agent close refuses while any file outside changes/ is uncommitted (CI replays the commit, not your working tree).
 Close it yourself only when every criterion is met and each one has a replay that exits 0 (none waived, no --evidence-only criterion): node .engineering/agd/agd.mjs change close CR-0002 --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"
 Then commit the close: git add changes && git commit -m "docs: close CR-0002" -m "Change-Request: CR-0002". Add .engineering/ci-results.json to that git add when the close says it imported CI runs (it prints the exact line; metrics.json is in the CR folder). Otherwise give the user the close command above.
 ```

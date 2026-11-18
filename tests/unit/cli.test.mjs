@@ -40,6 +40,16 @@ function project({ branch } = {}) {
   return { root, gov: loadGovernance(root) };
 }
 
+test("preflight: a request shorter than three words runs but warns that it does not unlock editing", () => {
+  const { root } = project();
+  const short = agd(["preflight", "Implement CR-0002"], { cwd: root });
+  assert.equal(short.status, 0, short.stderr);
+  assert.match(short.stdout + short.stderr, /⚠ .*2 words.*at least 3.*does not unlock editing/);
+  const enough = agd(["preflight", "implement the CR-0002 removal"], { cwd: root });
+  assert.equal(enough.status, 0, enough.stderr);
+  assert.doesNotMatch(enough.stdout + enough.stderr, /does not unlock editing/);
+});
+
 function sources(dir, pattern) {
   const out = [];
   for (const e of readdirSync(dir)) {

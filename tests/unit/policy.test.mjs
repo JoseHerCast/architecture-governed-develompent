@@ -228,6 +228,17 @@ test("human-only commands: one classifier for direct and wrapped forms; read-onl
   assert.equal(effect('bash -c "agd docs new prd"', { designWindow: { cr: "CR-0001", files: [] } }), null, "docs new inside a design window");
 });
 
+test("human-command denials keep the original arguments in the suggested !agd command", () => {
+  const msg = (c) => evaluateShell(gov, c).message;
+  assert.match(msg("node .engineering/agd/agd.mjs metrics --baseline --force"), /!agd metrics --baseline --force$/);
+  assert.match(msg('agd change approve CR-0002 --note "looks good"'), /!agd change approve CR-0002 --note "looks good"$/);
+  assert.match(msg("agd ci import --file runs.json"), /!agd ci import --file runs\.json$/);
+  assert.match(msg("agd metrics --baseline"), /metrics baseline/, "the categories name the baseline too");
+  // A close the agent may not run: the human's command keeps the criteria and replays, without --by agent.
+  const close = msg('agd change close CR-0009 --by agent --met all --replay "AC-1=check a"');
+  assert.match(close, /!agd change close CR-0009 --met all --replay "AC-1=check a"$/);
+});
+
 test("default human-only paths cover the agents' own governance; older governance files keep them", async () => {
   const { parseGovernance } = await import("../../tools/agd/lib/config.mjs");
   const owned = [".opencode/agents/agd.md", ".opencode/skills/engineering-preflight/SKILL.md", ".opencode/plugins/agd-guard.js", ".opencode/plugins/other.js",

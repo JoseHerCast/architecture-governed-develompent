@@ -152,6 +152,27 @@ test("metrics: a Before agd section compares the baseline with the period on the
   assert.equal(renderMetrics(metricsReport(root, loadGovernance(root), { since: "30d", now: NOW })), text, "deterministic");
 });
 
+test("metrics: when --since reaches before the adoption commit, the 'now' side starts at the adoption and says so", () => {
+  const root = repo();
+  preAgdHistory(root);
+  initProject(root, { name: "baseline", owners: ["@owner"] });
+  run(root, ["add", "-A"]);
+  run(root, ["commit", "-q", "-m", "chore: add agd governance"], { GIT_AUTHOR_DATE: iso(ADOPTION), GIT_COMMITTER_DATE: iso(ADOPTION) });
+  for (const [i, m] of ["feat: x", "fix: y", "feat: z", "docs: w"].entries()) commit(root, ADOPTION + (i + 1) * 5 * DAY, m, 1);
+  // 60 days back from NOW reaches five pre-agd commits (one of them the "revert: e"): none of them is "now".
+  const r = metricsReport(root, loadGovernance(root), { since: "60d", now: NOW });
+  assert.equal(r.before_agd.current.commits, 5, "the adoption commit and the four after it");
+  assert.equal(r.before_agd.current.revert_share, 0);
+  assert.equal(r.before_agd.current.from, iso(ADOPTION));
+  assert.equal(r.before_agd.current.clipped_to_adoption, true);
+  assert.match(renderMetrics(r), /commits on HEAD since agd was adopted \(2026-08-02; the period starts earlier\)/);
+  assert.match(renderMetrics(r), /commits per week: 0\.78 → 1\.17/, "the rate is over the days since adoption, not the 60-day period");
+  assert.match(renderMetricsMarkdown(r), /since agd was adopted/);
+  const inside = metricsReport(root, loadGovernance(root), { since: "20d", now: NOW });
+  assert.equal(inside.before_agd.current.clipped_to_adoption, false);
+  assert.doesNotMatch(renderMetrics(inside), /since agd was adopted/);
+});
+
 test("metrics: without a baseline file there is no Before agd section, and the report says how to record one", () => {
   const root = repo();
   preAgdHistory(root);

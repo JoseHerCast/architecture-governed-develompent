@@ -122,6 +122,7 @@ test("mandatory preflight: implementation edits wait for a preflight in the root
   const before = await ask(fire, "edit", ["src/app.py"], { sessionID: "grandchild" });
   assert.equal(before.effect, "deny");
   assert.match(before.message, /no preflight in this session/);
+  assert.match(before.message, /at least 3 words/, "the denial says what makes a preflight count");
   assert.equal((await ask(fire, "edit", ["changes/proposed/CR-0002-x/change.md"], { sessionID: "grandchild" })).effect, "allow", "exempt paths");
   assert.equal((await ask(fire, "edit", ["docs/design/epics.md"], { agent: "agd-analyst", sessionID: "other" })).effect, "allow", "design agents are exempt");
   await fire("tool.execute.after", { tool: "shell", status: "completed", sessionID: "root", input: { command: "echo preflight" } });

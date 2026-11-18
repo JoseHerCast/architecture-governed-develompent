@@ -115,6 +115,10 @@ Before agd (Git history, 90 days before 2026-08-01 (10 commits) → commits of t
 - "Antes de agd" termina en el último commit anterior al que añadió `.engineering/governance.json`. Mientras ese
   archivo no está en ningún commit (justo después de `agd init`), en `HEAD`. Los dos casos dan el mismo resultado.
 - La ventana son los 90 días que terminan en la fecha de ese commit.
+- El lado "ahora" son los commits de `HEAD` en el periodo (`--since`). Si el periodo empieza antes del commit que
+  añadió agd, empieza en ese commit: ningún commit anterior a agd cuenta como "ahora", y los commits por semana se
+  dividen entre las semanas desde la adopción. El título lo dice: `commits on HEAD since agd was adopted (<fecha>; the
+  period starts earlier)`.
 - Solo depende de Git: el mismo historial da los mismos bytes en cualquier clon.
 
 **Quién lo escribe**
@@ -142,7 +146,7 @@ anterior tiene la misma duración y termina donde empieza este.
 |---|---|---|---|
 | Delivery | Cerrados | CR archivados en el periodo, por estado y por tipo | `changes/archived/*/change.md` |
 | Delivery | Cerrados por el agente | `closed_by: agent` frente al resto | *Front matter* del CR |
-| Delivery | Esperando al humano | Mediana de días de `created` a `approved_at`; si hubo ventana de diseño, separada en "hasta abrirla" (`created` → `design_opened_at`) y "dentro" (`design_opened_at` → `approved_at`) | *Front matter* del CR |
+| Delivery | Esperando al humano | Mediana de días de `created_at` a `approved_at`; si hubo ventana de diseño, separada en "hasta abrirla" (`created_at` → `design_opened_at`) y "dentro" (`design_opened_at` → `approved_at`). Un CR anterior sin `created_at` (fecha y hora) usa `created` (solo la fecha: medianoche UTC) | *Front matter* del CR |
 | Delivery | Construyendo | Mediana de días de `approved_at` a `closed_at` | *Front matter* del CR |
 | Cost | Coste y tokens | Mediana y total por tipo, solo de CR implementados con coste conocido. Tokens = `input` + `output` + `reasoning` (sin caché) | `metrics.json` de cada CR |
 | Cost | Cobertura | CR con coste conocido frente a CR implementados | `metrics.json` |

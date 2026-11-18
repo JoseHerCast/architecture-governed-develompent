@@ -178,15 +178,18 @@ test("metrics: tokens, cost by model, mistakes by signal, replays and timings co
   assert.equal(m.closed_by, "Owner");
   const meta = closed.meta;
   assert.ok(meta.design_opened_at, "approval records when the design window opened");
+  assert.match(meta.created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, "change new records the creation time, not only the date");
+  assert.equal(meta.created_at.slice(0, 10), meta.created);
   assert.deepEqual(m.timings, {
-    created: meta.created,
+    created: meta.created_at,
     design_opened: meta.design_opened_at,
     approved: meta.approved_at,
     closed: meta.closed_at,
-    days_to_approve: days(meta.created, meta.approved_at),
+    days_to_approve: days(meta.created_at, meta.approved_at),
     days_approve_to_close: days(meta.approved_at, meta.closed_at),
-    days_total: days(meta.created, meta.closed_at),
+    days_total: days(meta.created_at, meta.closed_at),
   });
+  assert.ok(m.timings.days_to_approve < 0.01, "created and approved in the same test: seconds, not hours since midnight UTC");
   assert.equal(m.sessions, 2);
   assert.deepEqual(m.tokens, { input: 1400, output: 300, reasoning: 50, cache_read: 4000, cache_write: 10 });
   assert.equal(m.cost_usd, 0.85);
@@ -273,6 +276,10 @@ test("CI at close: no Git remote or no branch naming the CR → skipped without 
   const never = () => assert.fail("gh must not run");
   const local = project({ remote: false });
   assert.match(importCiAtClose(local.root, local.gov, local.cr, { run: never }).skipped, /remote/);
+  // Both reasons when gh is missing too (read from PATH, gh is not run).
+  const both = importCiAtClose(local.root, local.gov, local.cr, { run: never, ghOnPath: () => false }).skipped;
+  assert.match(both, /no Git remote for gh to read and gh is not installed \(not on PATH\)/);
+  assert.doesNotMatch(importCiAtClose(local.root, local.gov, local.cr, { run: never, ghOnPath: () => true }).skipped, /not installed/);
   const other = project();
   // CR-0003 is closed on CR-0002's branch: no branch names it.
   assert.match(importCiAtClose(other.root, other.gov, other.patch, { run: never }).skipped, /no branch/);

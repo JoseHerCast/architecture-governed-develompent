@@ -387,7 +387,7 @@ cierra sin `--met` ni `--waived`: usarlos ahí es un error. Un cierre con `--sta
 | `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` / `--evidence` / `--replay` en un CR sin criterios; o una evidencia, reproducción o razón no empieza por un criterio que corresponda | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
 | `CR_EVIDENCE_MISSING` | Con `verification.require_evidence: true`, falta la evidencia (o la reproducción) de un criterio cumplido o la razón de uno dispensado | Añadir la opción que da el mensaje |
 | `CR_REPLAY_FAILED` | Un `--replay` terminó con salida distinta de 0, superó el tiempo o no arrancó; o no hay `verification.control_cli`. No se archiva nada | Corregir el comportamiento o los argumentos y cerrar de nuevo |
-| `CR_AGENT_CLOSE_REFUSED` | Un cierre con `--by agent` sin la prueba completa: algún criterio sin `--replay`, no declarado como cumplido o dispensado; un estado distinto de `implemented`; un CR sin criterios; o `change_control.agent_close: false`. No se archiva nada | Que cierre el humano, con su nombre ([cierre por el agente](#cierre-por-el-agente)) |
+| `CR_AGENT_CLOSE_REFUSED` | Un cierre con `--by agent` sin la prueba completa: algún criterio sin `--replay`, no declarado como cumplido o dispensado; un estado distinto de `implemented`; un CR sin criterios; o `change_control.agent_close: false`. También, archivos sin commit fuera de `changes/` (la implementación no está en el commit). No se archiva nada | Que cierre el humano, con su nombre; o, si solo falta el commit, hacer el commit de la implementación y cerrar de nuevo ([cierre por el agente](#cierre-por-el-agente)) |
 
 **Evidencia.** `--evidence "AC-1=<comando o archivo>: <resultado>"` (se repite, una por criterio cumplido) y
 `--reason "AC-3=<por qué>"` (una por criterio dispensado; sin `AC-n=`, vale para todos los dispensados) quedan en el
@@ -422,8 +422,12 @@ Si cada criterio está cumplido y tiene un `--replay` que pasa, el agente cierra
 merge. El interruptor es `change_control.agent_close` (por defecto `true`; `false` deja el cierre solo para humanos).
 
 ```text
+git add src tests && git commit -m "feat: triage enrichment" -m "Change-Request: CR-0007"
 node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay "AC-1=check-triage --alert 42" --replay "AC-2=check-duplicates"
 ```
+
+Primero el commit de la implementación y después el cierre: los replays se ejecutan sobre el árbol de trabajo y el CI
+los repite sobre el commit.
 
 | Condición | Quién la comprueba |
 |---|---|
@@ -431,6 +435,7 @@ node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay
 | `--by agent`, estado `implemented`, sin `--cwd`, forma directa (no envuelta en otro comando) | guard (la CLI comprueba el estado) |
 | `--met all` (o todos los criterios), ningún `--waived` ni `--reason` | guard y CLI |
 | Un `--replay` por criterio; un CR sin criterios no se puede cerrar así (no hay nada que repetir) | guard y CLI |
+| Ningún archivo sin commit fuera de `changes/` (modificado o nuevo, también los del alcance del CR; no cuentan los ignorados por Git ni `.engineering/local/`) | CLI |
 | Cada replay sale con 0 al cerrar (`CR_REPLAY_FAILED`) y otra vez en el CI con la CLI de control de la rama base | CLI y gate |
 
 Si falta algo, el guard lo niega con `AGD_HUMAN_COMMAND`, dice qué falta y el agente te da el comando para que
@@ -458,7 +463,7 @@ a ser dato del repositorio, igual en todos los clones. No hay comando extra.
 
 | Campo | Qué es | De dónde sale |
 |---|---|---|
-| `timings` | `created`, `design_opened`, `approved`, `closed` y los días entre ellos (`days_to_approve`, `days_approve_to_close`, `days_total`, con dos decimales) | *Front matter* del CR: `created`, `design_opened_at` (lo guarda la aprobación desde la ventana de diseño; una ventana reabierta conserva su primera apertura), `approved_at`, `closed_at` |
+| `timings` | `created`, `design_opened`, `approved`, `closed` y los días entre ellos (`days_to_approve`, `days_approve_to_close`, `days_total`, con dos decimales) | *Front matter* del CR: `created_at` (fecha y hora; `change new` lo escribe junto a `created`, que es solo la fecha; un CR anterior sin `created_at` usa `created`, medianoche UTC), `design_opened_at` (lo guarda la aprobación desde la ventana de diseño; una ventana reabierta conserva su primera apertura), `approved_at`, `closed_at` |
 | `sessions`, `tokens`, `cost_usd`, `by_model` | Sesiones distintas, tokens (`input`, `output`, `reasoning`, `cache_read`, `cache_write`) y coste, en total y por modelo | Líneas de `.engineering/local/usage.jsonl` con `cr` igual al CR |
 | `mistakes` | Una cifra por señal del jardinero ([señales](#señales-y-de-dónde-salen)), en su orden | Locales: líneas de `governance.jsonl` y `routing.jsonl` con ese `cr`. Repositorio: historia del baseline (`ack`, `except`), *front matter* (`waived`, `dropped`), reverts con su *trailer* (`revert`), `ci-results.json` (`ci_failed`). `suppression` siempre es `null`: no se puede atribuir a un CR al cerrarlo |
 | `replays` | `criteria` (criterios del CR) y `run` (los que tienen `--replay`) | El CR |
@@ -1208,7 +1213,8 @@ y lo importa como `agd ci import`. La rama del CR es la actual si su nombre lo c
 en los registros locales. El cierre imprime la línea `git add` exacta del commit de cierre, con
 `.engineering/ci-results.json` cuando importó algo. Nunca hace fallar el cierre: si `gh` no está instalado, no tiene
 sesión, no hay red, tarda demasiado, el clon no tiene remoto o ninguna rama cita el CR, dice `CI_IMPORT_SKIPPED` con el
-motivo y el comando manual equivalente. `"ci": { "import_at_close": false }` lo apaga.
+motivo y el comando manual equivalente. Sin remoto, `gh` no se ejecuta, pero el motivo dice también si falta en el
+`PATH` ("no Git remote for gh to read and gh is not installed"). `"ci": { "import_at_close": false }` lo apaga.
 
 **A mano.** El equivalente manual, que además importa todas las ramas a la vez, es esta ruta:
 

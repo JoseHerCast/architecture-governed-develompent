@@ -54,6 +54,7 @@ import {
   isShellAction,
   mayEditBaseline,
   modelMatches,
+  PREFLIGHT_MIN_WORDS,
   parseModelRef,
   preflightDeclaration,
   restoreProtected,
@@ -790,7 +791,7 @@ export default {
                   message:
                     `AGD: no preflight in this session. Before editing, consult the approved baseline: ` +
                     `node ${PATHS.vendoredCli} preflight "<the task in one sentence>" --paths <files you will touch> ` +
-                    `(skill engineering-preflight), read the governing items with "agd context", then retry.`,
+                    `(a request of at least ${PREFLIGHT_MIN_WORDS} words; skill engineering-preflight), read the governing items with "agd context", then retry.`,
                 };
                 break;
               }

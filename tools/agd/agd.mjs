@@ -28,6 +28,7 @@ import {
   renderDigest,
   startChange,
   stopChange,
+  uncommittedWarning,
 } from "./lib/changes.mjs";
 import { bmadStatus, importBmad, installBmad, pruneBmad, bmadConfig } from "./lib/bmad.mjs";
 import { renderContext, renderPreflight } from "./lib/context.mjs";
@@ -35,7 +36,7 @@ import { renderPlan } from "./lib/plan.mjs";
 import { checkFiles, formatViolation } from "./lib/archrules.mjs";
 import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
-import { AGENT_ACTOR, BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
+import { AGENT_ACTOR, BOOLEAN_FLAGS, PREFLIGHT_MIN_WORDS, classifyAgd, preflightWords } from "./lib/policy.mjs";
 import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { gardenReport, renderGarden } from "./lib/garden.mjs";
 import { metricsReport, renderMetrics, renderMetricsMarkdown, renderPending } from "./lib/report.mjs";
@@ -151,6 +152,8 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
                                          Baseline items by ID, search or code path. --all includes superseded
                                          and deprecated items; --max-chars caps the output
   preflight "<request>" [--paths p] [--ids a,b]
+                                         A request of fewer than 3 words does not unlock
+                                         editing (the CLI warns)
   plan <CR>                              Work order of an approved change request: scope, each acceptance
                                          criterion (CR-XXXX/AC-n) with its governing IDs, components and code
                                          paths, architecture rules, required checks. With a feature map
@@ -183,7 +186,8 @@ Project (run anywhere inside a governed repo; also: node .engineering/agd/agd.mj
                                          feature/patch), or "not enough data yet" below trust.min_crs; then
                                          delivery (waiting for the human vs building), cost, quality and the
                                          trend against the previous period of the same length, and "Before
-                                         agd" (Git history before agd vs this period) when
+                                         agd" (Git history before agd vs this period, from the adoption
+                                         commit when the period starts earlier) when
                                          .engineering/baseline-metrics.json exists. --markdown: for a GitHub job
                                          summary (the workflow publishes it on pushes to the default branch).
                                          --pending: only the decisions waiting for the human, at most 5 lines,
@@ -248,7 +252,9 @@ Change requests:
                                          --by agent: an agent close, allowed only with every criterion met
                                          (none waived) and one --replay each, while
                                          change_control.agent_close is true (CR_AGENT_CLOSE_REFUSED);
-                                         recorded as closed_by: agent
+                                         refused too while files outside changes/ are uncommitted (commit
+                                         the implementation first); recorded as closed_by: agent. A human
+                                         close over uncommitted files warns
                                          Every close then imports the CI runs of the CR's branch ("gh run
                                          list", 20 s at most; ci.import_at_close) into
                                          .engineering/ci-results.json, or notes CI_IMPORT_SKIPPED with the
@@ -555,6 +561,10 @@ async function main(argv) {
       const request = [sub, ...rest].filter(Boolean).join(" ");
       if (!request) throw new AgdError('Usage: agd preflight "<request>" [--paths a,b]');
       out(renderPreflight(root, gov, buildIndex(root, gov), { request, paths: list(flags.paths), ids: list(flags.ids) }));
+      const words = preflightWords(request);
+      if (words < PREFLIGHT_MIN_WORDS) {
+        out(`⚠ this request has ${words} ${words === 1 ? "word" : "words"}; a preflight needs at least ${PREFLIGHT_MIN_WORDS} to count, so it does not unlock editing. Run it again with the task in one sentence.`);
+      }
       return;
     }
     case "plan": {
@@ -1021,7 +1031,10 @@ function changeCommand(root, gov, sub, rest, flags) {
         out(`⚠ metrics.json not written: ${error.message}`);
       }
       const trailer = gov.change_control?.cr_trailer ?? "Change-Request";
-      out(`  commit the close: git add ${closeCommitPaths(root, cr, ci).join(" ")} && git commit -m "docs: close ${cr.id}" -m "${trailer}: ${cr.id}"`);
+      const commitPaths = closeCommitPaths(root, cr, ci);
+      const uncommitted = uncommittedWarning(root, gov, commitPaths);
+      if (uncommitted) out(`⚠ ${uncommitted}`);
+      out(`  commit the close: git add ${commitPaths.join(" ")} && git commit -m "docs: close ${cr.id}" -m "${trailer}: ${cr.id}"`);
       return;
     }
     default:

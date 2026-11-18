@@ -410,7 +410,10 @@ export function splitShell(command) {
   return parts.map((s) => s.trim()).filter(Boolean);
 }
 
-const PREFLIGHT_MIN_WORDS = 3;
+export const PREFLIGHT_MIN_WORDS = 3;
+
+/** Words of a preflight request that count (holding a letter or a digit). */
+export const preflightWords = (request) => String(request ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 
 /**
  * What an `agd preflight` in the command declares: { request, paths, ids }, or null when the command runs no
@@ -424,7 +427,7 @@ export function preflightDeclaration(command) {
     const { positionals, flags } = agdArguments(args);
     if (positionals[0] !== "preflight" || flags.help) continue;
     const request = positionals.slice(1).join(" ").trim();
-    if (request.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length < PREFLIGHT_MIN_WORDS) continue;
+    if (preflightWords(request) < PREFLIGHT_MIN_WORDS) continue;
     return { request, paths: list(flags.paths).map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "")), ids: list(flags.ids) };
   }
   return null;
@@ -437,15 +440,25 @@ export function runsPreflight(command) {
 
 const SESSION_SHELL_API = /\/api\/session\/[^\s/]+\/shell/;
 
-const humanCommand = (positionals, closeProblems = null) =>
+/** One argument as the human types it after "!agd": quoted when the shell would split or expand it. */
+const shellArg = (a) => (/^[\w./:=,@%+-]+$/.test(a) ? a : `"${a.replace(/(["\\$`])/g, "\\$1")}"`);
+
+/** The arguments without --by (an agent's "--by agent" is not what the human closes with). */
+const withoutBy = (args) => args.filter((a, i) => !(a === "--by" || a.startsWith("--by=") || (args[i - 1] === "--by" && !a.startsWith("--"))));
+
+/**
+ * The denial of a human-only command, with the command the human types: the original arguments when the command
+ * was read directly (`args`), the positionals when it was found inside another command (its quoting is lost there).
+ */
+const humanCommand = (positionals, closeProblems = null, args = positionals) =>
   DENY(
     "AGD_HUMAN_COMMAND",
     closeProblems
       ? `AGD: you may close ${positionals[2] ?? "a change request"} yourself only with every criterion met and proved by a replay: ` +
           `node ${PATHS.vendoredCli} change close <CR> --by ${AGENT_ACTOR} --met all --replay "AC-1=<args>" … (one --replay per criterion, direct form, not wrapped). ` +
-          `Missing: ${closeProblems.join("; ")}. Otherwise ask the human to close: !agd ${positionals.join(" ")}`
-      : `AGD: "agd ${positionals.slice(0, 3).join(" ")}" is a human-only command (approvals, design windows, promotion, installs, upgrades, model profiles), ` +
-          `also when wrapped in another command or quoted in its text. Do not run it: ask the user to type it in OpenCode's shell mode: !agd ${positionals.join(" ")}`,
+          `Missing: ${closeProblems.join("; ")}. Otherwise ask the human to close: !agd ${withoutBy(args).map(shellArg).join(" ")}`
+      : `AGD: "agd ${positionals.slice(0, 3).join(" ")}" is a human-only command (approvals, design windows, promotion, closes, installs, upgrades, model profiles, CI imports, the metrics baseline), ` +
+          `also when wrapped in another command or quoted in its text. Do not run it: ask the user to type it in OpenCode's shell mode: !agd ${args.map(shellArg).join(" ")}`,
   );
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -502,9 +515,9 @@ export function evaluateShell(gov, command, _ctx = {}) {
     if (!args) continue;
     const { kind, positionals } = classifyAgd(args, { design });
     if (kind === "agent") continue;
-    if (positionals[0] !== "change" || positionals[1] !== "close") return humanCommand(positionals);
+    if (positionals[0] !== "change" || positionals[1] !== "close") return humanCommand(positionals, null, args);
     const problems = agentCloseDenial(gov, positionals, agdArguments(args).flags, _ctx);
-    if (problems) return humanCommand(positionals, problems);
+    if (problems) return humanCommand(positionals, problems, args);
     // The allowed close is not scanned again below, but what its arguments hide (a $(…) in a quoted replay) is.
     rest = rest.split(segment).join(" ");
     nested.push(...findAgdInvocations(segment).slice(1));

@@ -118,8 +118,10 @@ When unsure between patch and design needed, choose design needed.
   1. every criterion of the CR is met (none waived, none left out);
   2. every criterion has its own `--replay` that you ran and that exited 0;
   3. `change_control.agent_close` is not `false`.
-  If all three are true, close it yourself with exactly this form (one `--replay` per criterion, nothing else), then
-  commit the close:
+  If all three are true, first commit the implementation (the close refuses with `CR_AGENT_CLOSE_REFUSED` while any
+  file outside `changes/` is uncommitted: CI replays the commit, not your working tree):
+  `git add <files> && git commit -m "<type>: <summary>" -m "Change-Request: CR-XXXX"`
+  Then close it yourself with exactly this form (one `--replay` per criterion, nothing else), and commit the close:
   `node .engineering/agd/agd.mjs change close CR-XXXX --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"`
   `git add changes && git commit -m "docs: close CR-XXXX" -m "Change-Request: CR-XXXX"`
   The close prints the exact `git add` line to use: it adds `.engineering/ci-results.json` when it imported the CR's

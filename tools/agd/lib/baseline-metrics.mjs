@@ -81,12 +81,20 @@ function spanDays(root, tip, from, to) {
   return (to - Math.max(from, first)) / DAY;
 }
 
-/** Measures of the commits reachable from HEAD in [from, to]: "now", for the comparison in agd metrics. */
+/**
+ * Measures of the commits reachable from HEAD in [from, to]: "now", for the comparison in agd metrics. A period that
+ * starts before the adoption commit starts at its date instead (clipped_to_adoption), so no pre-agd commit counts
+ * as "now". `from` is the start actually measured.
+ */
 export function currentMeasures(root, from, to) {
   if (!isGitRepo(root)) return null;
   const head = git(root, ["rev-parse", "--verify", "-q", "HEAD"], { allowFail: true });
   if (!head) return null;
-  return measures(historyCommits(root, head, from, to), spanDays(root, head, from, to));
+  const adoption = adoptionCommit(root);
+  const adoptedAt = adoption ? Date.parse(commitDate(root, adoption) ?? "") : NaN;
+  const clipped = Number.isFinite(adoptedAt) && adoptedAt > from && adoptedAt <= to;
+  const start = clipped ? adoptedAt : from;
+  return { from: new Date(start).toISOString(), clipped_to_adoption: clipped, ...measures(historyCommits(root, head, start, to), spanDays(root, head, start, to)) };
 }
 
 /**
