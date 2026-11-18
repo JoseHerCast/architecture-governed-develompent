@@ -68,6 +68,11 @@ El lanzador (`tests/host/run.mjs`) activa `AGD_HOST_TEST=1` y busca el ejecutabl
 `opencode.exe` real de la instalación global de npm, porque el lanzador `.cmd` no se puede iniciar directamente como
 proceso. Si no lo encuentra, dice dónde buscó; indícale la ruta con `AGD_OPENCODE_BIN`.
 
+Las pruebas unitarias se ejecutan con `npm test`, también para un solo archivo:
+`npm test -- tests/unit/metrics.test.mjs`. El lanzador (`tests/unit/run.mjs`) da a la ejecución una carpeta temporal
+propia y la borra al terminar. Un `node --test` directo deja una carpeta `agd-*` en el temporal del sistema por cada
+proyecto de prueba; repetido, puede llenar el disco.
+
 ### Prueba en vivo del 2026-11-16
 
 Windows 11, OpenCode 2.2.5, modelo `opencode-go/kimi-k2.7-code`, una sola sesión con el agente `agd` (unos 39 000

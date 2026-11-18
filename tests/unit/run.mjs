@@ -2,7 +2,8 @@
 // Launcher of the unit tests (`npm test`), the same on Linux, macOS and Windows.
 // The tests create their throwaway projects with mkdtempSync(os.tmpdir()) and never remove them. This launcher gives
 // the run one fresh temp root (TEMP, TMP and TMPDIR point to it, so os.tmpdir() returns it in every test process)
-// and removes that root when the run ends, whatever its result. Extra arguments are passed to `node --test`.
+// and removes that root when the run ends, whatever its result. Extra arguments are passed to `node --test`; run
+// focused tests through it too (`npm test -- tests/unit/x.test.mjs`), since a bare `node --test` leaks temp dirs.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -21,7 +22,10 @@ const cleanup = () => {
   }
 };
 
-const child = spawn(process.execPath, ["--test", ...process.argv.slice(2), "tests/unit/*.test.mjs"], {
+// `npm test -- tests/unit/x.test.mjs` runs only the files given; without a test file, the whole suite.
+const args = process.argv.slice(2);
+const files = args.some((a) => /\.test\.mjs$/.test(a)) ? [] : ["tests/unit/*.test.mjs"];
+const child = spawn(process.execPath, ["--test", ...args, ...files], {
   cwd: repo,
   stdio: "inherit",
   env: { ...process.env, TEMP: root, TMP: root, TMPDIR: root },
