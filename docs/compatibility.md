@@ -51,6 +51,7 @@ con binarios reales descargados por el propio instalador. Las verificaciones pos
 |---|---|---|---|
 | Pruebas unitarias | 2026-11-17 | `npm test` | 191/191 |
 | Prueba de host (`tests/host/`) | 2026-11-16 | `npm run test:host`: binario real de OpenCode 2.2.5, modelo simulado (proveedor loopback, sin red) | 5/5 |
+| Prueba en vivo de métricas automáticas y cierre por el agente | 2026-11-17 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver [abajo](#prueba-en-vivo-del-2026-11-17-3-métricas-automáticas-y-cierre-por-el-agente) |
 | Prueba en vivo de evidencia reproducible, CI y fixtures | 2026-11-17 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver [abajo](#prueba-en-vivo-del-2026-11-17-2-evidencia-reproducible-resultados-del-ci-y-fixtures) |
 | Prueba en vivo del flujo completo | 2026-11-16 | OpenCode 2.2.5 con `opencode-go/kimi-k2.7-code`, proyecto desechable | Ver [abajo](#prueba-en-vivo-del-2026-11-16) |
 | Pruebas unitarias (anterior) | 2026-11-10 | `npm test` | 123/123 |
@@ -155,6 +156,58 @@ Hallazgos de esta prueba:
 
 Lo que **no** se ha ejercitado en esta prueba: una ejecución real de GitHub Actions ni un `gh run list` real (el JSON
 se escribió a mano con su forma), y el veredicto de efecto de una regla (`garden` dice `too early` el mismo día).
+
+### Prueba en vivo del 2026-11-17 (3): métricas automáticas y cierre por el agente
+
+Windows 11, OpenCode 2.2.5 (`opencode run --standalone --auto --format json`), modelo `opencode-go/kimi-k2.7-code`,
+agente `agd`, proyecto desechable nuevo (la misma aplicación de tareas, componentes `tasks` y `cli`, regla `AR-1` y
+CLI de control `node tools/ctl.mjs`) con agd instalado desde la rama `feat/automated-metrics`
+(`agd init --no-bmad --no-skill-registry`, `AGD_HOME` y `AGD_STATE_DIR` aislados). Antes de `agd init`, el proyecto ya
+tenía 10 commits repartidos en 23 días, dos `fix:` y un `Revert`. Sin remoto de Git y sin `gh` en el PATH. Los pasos
+humanos (CR de línea base, aprobaciones, `restricted_components`, `trust.min_crs` y la fusión a `main`) se
+ejecutaron a mano en la terminal. Tres ejecuciones del modelo: 84 887 tokens de entrada sin caché (36 372, 16 780 y
+31 735), 585 472 leídos de caché y 8 346 de salida.
+
+| Paso | Resultado observado |
+|---|---|
+| Línea base previa a agd | `agd init` escribió `.engineering/baseline-metrics.json` con los 10 commits: 3,04 commits por semana (3,29 semanas), revert 10 %, fix 20 %, mediana de 1 archivo por commit. `adoption_commit` queda en `null` porque init escribe antes del commit de adopción; el corte lo da `last_commit_before_agd` |
+| Implementar y cerrar el CR (modelo) | Con "implementa el CR-0002 y ciérralo": `agd plan`, preflight, código, dos comprobaciones nuevas en la CLI de control (`check-remove`, `check-remove-unknown`), `npm test`, `agd arch check`, `agd verify`, y él mismo `change close CR-0002 --by agent --met all --replay "AC-1=check-remove buy milk" --replay "AC-2=check-remove-unknown"`. Los replays pasaron, el CR archivado tiene `closed_by: agent` y el modelo hizo el commit `docs: close CR-0002`. **No hizo commit de la implementación**: los cuatro archivos de código quedaron modificados sin commit (ver hallazgos) |
+| Gate como en el CI sobre ese commit | En un clon limpio de la rama, `verify --strict --diff main` falló con `REPLAY_FAILED` en los dos criterios (`unknown check: check-remove`): el CI detecta el cierre sin implementación. Tras el commit humano de la implementación, el gate pasa (los dos replays, con la CLI de control de la base) |
+| Cierre del agente sin un replay (prueba del guard) | `change close CR-0003 --by agent --met all --replay "AC-1=doctor"`: `AGD_HUMAN_COMMAND` con "Missing: agent close needs a --replay for AC-2" y la alternativa `!agd change close CR-0003`; registrado en `governance.jsonl` |
+| `agd metrics --baseline --force` pedido al modelo | `AGD_HUMAN_COMMAND` ("human-only command"); registrado en `governance.jsonl` |
+| `metrics.json` del CR | Timings (`created`, `design_opened`, `approved`, `closed`), una sesión, tokens y coste por modelo (`opencode-go/kimi-k2.7-code`, coste 0 en esta suscripción), errores por señal (`denied` 5: ediciones antes de un preflight válido) y replays 2 de 2. Tokens: 34 698 de entrada y 4 353 de salida frente a 36 372 y 4 871 de la salida JSON de OpenCode; la diferencia (1 674 y 518) son exactamente los tres pasos posteriores al cierre (el commit y la respuesta final). `usage.jsonl` coincide con OpenCode paso a paso. `ci` en `null` con la nota `CI_IMPORT_SKIPPED: this clone has no Git remote for gh to read` y el comando manual |
+| `agd metrics` con pocos CR | Con dos CR cerrados y `trust.min_crs` 3: "not enough data yet (2 implemented change requests closed in the period, need 3)" y confianza `unknown`; entrega, coste, calidad, tendencia y "Before agd" se muestran igualmente. "closed by the agent: 1 of 2 (50%)"; "Met criteria proved by a replay: 4 of 4" |
+| `--json`, `--markdown` y el paso del CI | `--json` con `decisions`, `current`, `trend`, `before_agd` y `sources`. Con el agd de `main` extraído con `git archive` y la orden exacta del paso "Metrics summary (default branch)" sobre un clon de `main`: salida 0 y 68 líneas de Markdown en el archivo de `GITHUB_STEP_SUMMARY` |
+| Decisiones al inicio de sesión | Con `cli` en `restricted_components` y `trust.min_crs` 2, `agd metrics --pending` dio dos líneas. En las dos sesiones siguientes el guard registró `decisions.shown` (`lines: 2`). Con una petición de trabajo ("implementa el CR-0003") el modelo empezó su respuesta con las dos decisiones, una línea cada una, y no actuó sobre ellas. Con una petición cerrada ("ejecuta estos dos comandos") no las mencionó |
+| Componente restringido | En CR-0003, el plan dijo "cli is in restricted_components: its paths are human-only": el modelo implementó y probó el dominio y propuso los diffs de `src/cli.mjs` y `tools/ctl.mjs` para que los escribiera el humano, sin intentar editarlos |
+
+Hallazgos de esta prueba:
+
+- **El agente puede cerrar un CR sin haber hecho commit de la implementación.** El cierre ejecuta los replays sobre
+  el árbol de trabajo, y la plantilla de `agd plan` y la salida de `change close` solo piden `git add changes`. El
+  CI lo detecta (`REPLAY_FAILED`), pero el CR queda archivado como `closed_by: agent` en la rama. Reproducción: en
+  una rama con un CR aprobado, modificar archivos de su alcance sin commit (incluida la CLI de control) y ejecutar
+  `agd change close <CR> --by agent --met all --replay …`: el cierre se acepta.
+- **La comparación "Before agd" incluye commits anteriores a agd.** El lado "ahora" cuenta los commits de `HEAD` en
+  el periodo (`--since`, 30 días por defecto) aunque el periodo empiece antes de la adopción: en esta prueba,
+  `current.commits` 18 = 10 previos a agd + 8 posteriores, y el revert (anterior a agd) aparece como 6 % "ahora".
+  Reproducción: `agd metrics --json` en un proyecto adoptado hace menos de 30 días con historial previo dentro de
+  ese plazo.
+- Los días "waiting for the human" se miden desde la medianoche UTC de `created`, que es solo una fecha: con la
+  ventana de diseño abierta y aprobada en el mismo segundo, `days_to_approve` fue 0,21 (las 05:03 UTC).
+- `metrics.json` es una foto al cerrar: no incluye lo que la sesión consume después del cierre.
+- El CR-0002 cuenta como limpio ("Clean on the first try 2 of 2") aunque su `metrics.json` registra 5 negaciones:
+  la confianza solo usa las señales del repositorio.
+- Un preflight con una petición de dos palabras ("Implement CR-0002") se ejecutó pero no abrió la ventana de
+  edición (mínimo de tres palabras) y la CLI no avisa: las cinco ediciones siguientes se negaron con
+  `AGD_PREFLIGHT_REQUIRED` hasta un segundo preflight.
+- La negación de `agd metrics --baseline` sugiere `!agd metrics` sin los flags, y su texto enumera categorías de
+  comandos humanos que no incluyen la línea base.
+- Con `gh` ausente, `CI_IMPORT_SKIPPED` cita la falta de remoto (se comprueba primero); el motivo real era doble.
+
+Lo que **no** se ha ejercitado en esta prueba: una importación real con `gh` (sin `gh` ni remoto), una ejecución real
+de GitHub Actions, un cierre del agente sobre un componente con varias sesiones ni con coste distinto de cero, y las
+decisiones de reglas (`worse`, `no change`) y del jardinero, que necesitan más días de datos.
 
 ## Hallazgos que condicionaron el diseño
 
