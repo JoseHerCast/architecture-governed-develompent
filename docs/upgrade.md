@@ -361,6 +361,26 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Opcional: guardar un fixture por cada regla que salió de un hallazgo | Ver [governance.md](governance.md#fixtures-de-regresión) |
 | Si usas Claude Code: `agd configure` | Regenera `.claude/settings.json` con la ruta solo humana nueva |
 
+## Proyectos instalados antes del cierre por el agente
+
+**Qué cambia solo, al ejecutar `agd upgrade`**
+
+| Cambio | Efecto |
+|---|---|
+| Clave nueva `change_control.agent_close` (`true`) | El agente puede cerrar un CR él mismo cuando cada criterio está cumplido y tiene un `--replay` que pasa ([governance.md](governance.md#cierre-por-el-agente)). Sin replays, todo sigue igual: el cierre es tuyo |
+| El guard de OpenCode admite `change close CR-XXXX --by agent --met all --replay "AC-n=…"` (uno por criterio) | Cualquier otro cierre de un agente sigue negado con `AGD_HUMAN_COMMAND`, y el mensaje dice qué falta |
+| `agd change close --by agent` comprueba lo mismo en la CLI | Sin la prueba completa falla con `CR_AGENT_CLOSE_REFUSED` y no archiva nada. El CR archivado registra `closed_by: agent` |
+| `agd plan` y el prompt del agente `agd` | Con `verification.control_cli`, la orden de trabajo da el comando de cierre del agente y el commit del cierre |
+| La comprobación de rutas protegidas ignora los mensajes de `git commit -m` | Un asunto `docs: …` ya no se lee como una mención de `docs/` |
+
+**Lo que haces tú**
+
+| Paso | Por qué |
+|---|---|
+| Nada obligatorio | Sin `--replay` el agente no puede cerrar |
+| Si prefieres cerrar siempre tú: `"change_control": { "agent_close": false }` en `.engineering/governance.json` | Vuelve al cierre solo humano |
+| Si usas Claude Code: nada | `.claude/settings.json` sigue negando `change close`: allí el cierre es siempre tuyo |
+
 ## Verificado (2026-11-05, Linux, binarios reales)
 
 Engram 3.6.2 → 3.6.1 → rollback (con el servidor de Engram corriendo); OpenCode + SDK 2.2.5 → 2.2.4 → rollback con

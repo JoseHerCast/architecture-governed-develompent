@@ -91,7 +91,7 @@ Igual en los dos casos. Le pides cosas a `agd` en lenguaje normal y él las clas
 | está cubierta por un CR aprobado | ejecuta `agd plan CR-XXXX` e implementa con `Change-Request: CR-XXXX` | revisas el PR |
 | exige cambiar el diseño | crea el CR con su alcance y sus criterios de aceptación, explica por qué y se detiene | abres `!agd change design CR-XXXX` o sigues explorando |
 | — dentro de la ventana de diseño | diseña en el mismo chat y pide aprobar | revisas `!agd change digest CR-XXXX` y apruebas con `!agd change approve CR-XXXX` (con `--ack` si el digest lista puntos de atención) |
-| — tras la aprobación | hace el commit de aprobación, implementa con Gentle AI en la misma rama, dentro del alcance del CR, e informa del resultado por criterio | cierras con `!agd change close CR-XXXX --met all` (último commit de la rama) y abres el PR |
+| — tras la aprobación | hace el commit de aprobación, implementa con Gentle AI en la misma rama, dentro del alcance del CR, e informa del resultado por criterio | cierras con `!agd change close CR-XXXX --met all` (último commit de la rama) y abres el PR; si cada criterio tiene un `--replay`, cierra `agd` y tú solo revisas el PR y haces merge |
 
 Cada change request va en su propia rama corta (`cr/CR-XXXX-título`) y un PR. Dentro de la rama el orden es fijo:
 diseño, commit de aprobación, implementación, cierre. El CI comprueba que el commit de aprobación va antes que los
@@ -104,7 +104,7 @@ de implementación y que el código está dentro del alcance del CR. Detalle:
 | Criterios de aceptación | Qué significa "terminado": `- AC-1 [FR-3, BR-2]: …` | `agd change new … --criteria "FR-3,BR-2: …"` o la sección "Acceptance criteria" de `change.md` |
 | Digest | Qué aceptaría la aprobación: IDs, reglas, archivos y puntos de atención | `agd change digest CR-XXXX`; su texto, con `agd change diff CR-XXXX` |
 | Verificación | Lo que ejecutará el CI: el gate y el comando de verificación del proyecto | `agd verify --strict --diff origin/main` · `agd verify --checks` |
-| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`), con su evidencia (`--evidence`, o `--replay` que se vuelve a ejecutar) o su razón (`--reason`) | `agd change close CR-XXXX --met all --evidence "AC-1=<comando>: <resultado>"` |
+| Cierre | Cada criterio declarado cumplido (`--met`) o dispensado (`--waived`), con su evidencia (`--evidence`, o `--replay` que se vuelve a ejecutar) o su razón (`--reason`) | `agd change close CR-XXXX --met all --evidence "AC-1=<comando>: <resultado>"`; con un `--replay` por criterio lo ejecuta el agente con `--by agent` ([cierre por el agente](governance.md#cierre-por-el-agente)) |
 
 Detalle de cada uno: [governance.md](governance.md#alcance-y-criterios-de-aceptación-del-cr). Términos:
 [glossary.md](glossary.md). Si algo falla: [governance.md](governance.md#recuperación) y

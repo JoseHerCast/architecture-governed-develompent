@@ -1,0 +1,87 @@
+# Feature: automated metrics
+
+Branch: `feat/automated-metrics` (from `master` at f666e50). Work in progress only: when done, `master` is
+fast-forwarded and the branch deleted.
+Engram mirror: `odd/automated-metrics/tasks` (pending: Engram disconnected when this file was created).
+Source: re-analysis of pilot readiness against the Gustavo review profile (session of 2026-11-17).
+Delivery: everything on `master`; no chained PRs. Every task ships with its user documentation.
+
+## Objective
+
+A 2–4 week pilot produces trustworthy data with almost no human effort: data is captured by the steps that already
+happen, persisted in the repository, reported in decision units by CI, and surfaced to the human only when a
+decision is needed. When every met criterion is proved by a replay, the agent closes the CR itself and the human's
+merge is the final decision.
+
+## Problem (Gustavo profile gates, all BLOCKED today)
+
+- Persisted artifacts: denials, routing, tokens and cost live only in `.engineering/local/*.jsonl` on each machine.
+- Fold the second pass into the first: `agd ci import` is a separate manual pipeline.
+- Decision units: `garden` and `usage` print raw tables, not decisions.
+- Features nobody finds: `garden` and trust are only seen if someone remembers to run them.
+- Single source of truth: cost is per session, quality per CR; they never meet.
+
+## Decisions
+
+- No new human step. Data rides on events that already exist: model steps (guard), the close commit, pushes to the
+  default branch (CI) and session start (agent).
+- Usage lines carry the branch and the CR resolved from it, so cost and mistakes are attributable to a CR.
+- The close commit writes `changes/archived/<CR>/metrics.json` (tokens, cost, mistakes, timings) from this machine's
+  local logs; local data enters the repository without an export command.
+- Close imports CI runs automatically when `gh` is installed and authenticated; otherwise it says so and
+  `agd ci import` stays the manual equivalent.
+- `agd metrics` reads repository data only and reports in decision units (cost and days per feature, waiting time
+  for the human, components that may run in parallel, rules to keep or remove). CI publishes it as the job summary
+  on pushes to the default branch (no write permission needed).
+- The agent shows pending decisions at session start instead of a weekly review ritual.
+- `agd init` records a pre-agd baseline from Git history so the pilot has something to compare against.
+- Agent close (user decision 2026-11-17): the agent may run `change close` only when every criterion is met (none
+  waived) and each has at least one passing `--replay`; otherwise close stays human-only. Switch
+  `change_control.agent_close` (default true). CI replays the evidence again and the human's merge is the decision.
+
+## Tasks
+
+- [x] T1 Agent close with full replay proof
+  - guard and CLI allow an agent `change close` only with `--met` covering every criterion, no `--waived`, and a
+    `--replay` per criterion; anything else stays `AGD_HUMAN_COMMAND`; the close records `closed_by: agent`
+  - Claude Code settings: decide how the generated deny list expresses this (it is pattern-based) and document it
+  - plan template and `agd` agent prompt: close it yourself when every criterion has a replay
+  - docs: workflow (human steps per change type), governance, glossary, error codes, upgrade, README
+- [ ] T2 Attributable usage and per-CR metrics at close
+  - usage, governance and routing log lines carry `branch` and `cr` (from `change_control.branch_pattern`)
+  - close writes `changes/archived/<CR>/metrics.json`: sessions, tokens, cost by model, mistakes by signal, timings
+    (created → design opened → approved → closed)
+  - close imports CI runs when `gh` is available (bounded, no failure if absent); `CI_IMPORT_SKIPPED` note
+  - docs
+- [ ] T3 `agd metrics` and the CI summary
+  - repository-only report in decision units, `--json` and `--markdown`; trends from close dates
+  - workflow template: on push to the default branch, write `agd metrics --markdown` to `$GITHUB_STEP_SUMMARY`
+  - docs
+- [ ] T4 Decisions surfaced at session start, and pre-agd baseline
+  - the guard (or the agent prompt via `agd preflight`/`agd status`) lists pending decisions: garden findings above
+    threshold, rules with verdict `worse`/`no change`, components that changed trust level
+  - `agd init` (and `agd metrics --baseline` for already-installed projects) records pre-agd Git history metrics
+  - docs
+- [ ] T5 Live check with a real cheap model, recorded in compatibility.md; update the "Modo de trabajo" page
+
+## Acceptance criteria
+
+1. A pilot needs no human command to produce its metrics; every automated path keeps a manual equivalent.
+2. Per-CR cost and mistakes are in the repository after close, identical on every clone.
+3. CI publishes a decision-unit report on each push to the default branch.
+4. The agent can close a CR only when every criterion is met and proved by a passing replay; CI replays it again.
+5. Every new command, flag, key and code is in `agd help`, the docs and the error-code catalog; tests pass.
+
+## Progress
+
+| Task | Route | Status | Evidence |
+|---|---|---|---|
+| T1 | delegated writer, plus inline guard fix | done | RED: focused run failed the policy, CLI, plan and plugin tests, then the catalog; GREEN: npm test 271/271 and `npm run test:host` 5/5 (parent re-ran both after its fix). Agent close needs `--by agent`, every criterion met, no waived, a `--replay` per criterion and `change_control.agent_close` (default true); otherwise `AGD_HUMAN_COMMAND` naming what is missing. The CLI repeats the check (`CR_AGENT_CLOSE_REFUSED`) and records `closed_by: agent`; limit: the CLI cannot tell a person from an unguarded agent with the same git user, so the guarantee is the guard plus CI replay plus CODEOWNERS. The guard keeps only that CR's folders after an agent close. Claude Code keeps `change close` denied (patterns cannot express the condition). Commit messages are no longer scanned as paths, except when they can run a command substitution. Parent fix: a pre-existing gap let `"$(... > docs/x)"` inside double quotes pass the shell path check (the snapshot still restored it); segments with a command substitution are now never read-only. |
+| T2 | delegated writer | pending | |
+| T3 | delegated writer | pending | |
+| T4 | delegated writer | pending | |
+| T5 | delegated (bounded live run) | pending | |
+
+## Next step
+
+T2 with one delegated writer.

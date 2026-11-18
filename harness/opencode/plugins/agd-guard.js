@@ -8,6 +8,8 @@
 //    (`agd change design <CR>`; each file an agent edits is recorded for that CR; approval also takes files edited by a human), otherwise only by design agents
 //    (agd-analyst, agd-architect and the BMAD skills they run); other agents are denied edits and shell writes
 //    there. Human-only paths (approvals, governance config, gates, the window state) are denied to every agent.
+//    Human-only agd commands are denied too, except an agent close (`change close <CR> --by agent`) whose
+//    criteria are all met and each one replayed (change_control.agent_close); that CR's files are then kept.
 //
 //    Around every agent shell call the protected trees are snapshotted: what the command changed there is
 //    restored (inside a design window, baseline changes are recorded for its CR instead).
@@ -31,7 +33,7 @@ import { discoverAgentIds } from "../../.engineering/agd/lib/agents.mjs";
 import { checkContent, formatViolation, languageOf, loadRules } from "../../.engineering/agd/lib/archrules.mjs";
 import { git } from "../../.engineering/agd/lib/git.mjs";
 import { matchAny } from "../../.engineering/agd/lib/glob.mjs";
-import { activeChange, designWindow, recordDesignEdit } from "../../.engineering/agd/lib/changes.mjs";
+import { activeChange, changeCriteria, designWindow, findChange, recordDesignEdit } from "../../.engineering/agd/lib/changes.mjs";
 import {
   agentRule,
   changeIsApproved,
@@ -495,12 +497,24 @@ export default {
     const shellSnapshots = new Map(); // call id → { snapshot, at }
     let skippedReported = "";
     const callKey = (call) => String(call.id ?? call.sessionID ?? "");
-    const humanCommandSince = (at) => {
+    /** The CLI's stamp of a human-only command that ran since `at` ({ at, command, actor?, cr? }), or null. */
+    const cliCommandSince = (at) => {
       try {
-        return Date.parse(JSON.parse(readFileSync(path.join(root, PATHS.cliActivity), "utf8")).at) >= at;
+        const stamp = JSON.parse(readFileSync(path.join(root, PATHS.cliActivity), "utf8"));
+        return Date.parse(stamp.at) >= at ? stamp : null;
       } catch {
-        return false;
+        return null;
       }
+    };
+    /** Predicate: `rel` belongs to change request `cr` (its folder under approved/ or archived/). */
+    const ofChange = (g, cr) => {
+      const dir = String(g.changes_dir ?? "changes").replace(/\/$/, "");
+      return (rel) =>
+        /^CR-\d+$/.test(cr) &&
+        ["approved", "archived"].some((state) => {
+          const folder = rel.startsWith(`${dir}/${state}/`) ? rel.slice(dir.length + state.length + 2).split("/")[0] : "";
+          return folder === cr || folder.startsWith(`${cr}-`);
+        });
     };
     const appendToResult = (call, note) => {
       try {
@@ -571,14 +585,23 @@ export default {
           const atHead = committedAtHead(root, [...diff.changed, ...diff.deleted, ...diff.created].filter((rel) => !allowed(rel)), { previousHead: taken.head });
           const committed = split((rel) => atHead.has(rel));
           if (some(committed)) log(PATHS.governanceLog, { ...base, ...committed, restored: [], removed: [], unrestorable: [], kept_committed: true });
-          const denied = split((rel) => !atHead.has(rel));
+          let denied = split((rel) => !atHead.has(rel));
           if (!some(denied)) return;
-          const entry = { ...base, ...denied };
+          const stamp = cliCommandSince(taken.at);
           // A human-only agd command (an approval typed in another terminal) ran meanwhile: those files are the human's.
-          if (humanCommandSince(taken.at)) {
-            log(PATHS.governanceLog, { ...entry, restored: [], removed: [], unrestorable: [], kept_human_command: true });
+          if (stamp && stamp.actor !== "agent") {
+            log(PATHS.governanceLog, { ...base, ...denied, restored: [], removed: [], unrestorable: [], kept_human_command: true });
             return;
           }
+          // An agent close the permission check allowed (every criterion replayed): only that CR's own files are kept.
+          if (stamp?.actor === "agent") {
+            const inChange = ofChange(g, String(stamp.cr ?? ""));
+            const closeFiles = Object.fromEntries(Object.entries(denied).map(([kind, files]) => [kind, files.filter(inChange)]));
+            if (some(closeFiles)) log(PATHS.governanceLog, { ...base, ...closeFiles, restored: [], removed: [], unrestorable: [], kept_agent_close: stamp.cr });
+            denied = Object.fromEntries(Object.entries(denied).map(([kind, files]) => [kind, files.filter((rel) => !inChange(rel))]));
+            if (!some(denied)) return;
+          }
+          const entry = { ...base, ...denied };
           const kept = `${PATHS.reverted}/${nowIso().replace(/[:.]/g, "-")}`;
           const done = restoreProtected(root, taken.snapshot, denied, path.join(root, kept));
           // Calls still running were snapshotted with these changes in place: give them the restored state.
@@ -612,7 +635,13 @@ export default {
         const g = gov();
         const active = activeChange(root);
         const window = designWindow(root);
-        const state = { agent: request.agent, activeChange: active, activeChangeApproved: active ? changeIsApproved(root, g, active.id) : false, designWindow: window };
+        // An agent close is checked against the criteria the change request states (agentCloseProblems in policy).
+        const closeCriteria = (id) => {
+          const { criteria, problems } = changeCriteria(findChange(root, g, id));
+          if (problems.length) throw new Error(`its acceptance criteria are malformed: ${problems.join("; ")}`);
+          return criteria.map((c) => c.id);
+        };
+        const state = { agent: request.agent, activeChange: active, activeChangeApproved: active ? changeIsApproved(root, g, active.id) : false, designWindow: window, closeCriteria };
         let decision = null;
         const designEdits = [];
         if (isEditAction(request.action)) {

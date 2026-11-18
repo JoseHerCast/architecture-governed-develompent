@@ -35,7 +35,7 @@ import { renderPlan } from "./lib/plan.mjs";
 import { checkFiles, formatViolation } from "./lib/archrules.mjs";
 import { assessDocumentation, renderAssessment } from "./lib/docsplan.mjs";
 import { userName } from "./lib/git.mjs";
-import { BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
+import { AGENT_ACTOR, BOOLEAN_FLAGS, classifyAgd } from "./lib/policy.mjs";
 import { availableModels, checkModels, effectiveModelRows, readRoutingLog, renderSummary, summarize } from "./lib/routing.mjs";
 import { gardenReport, renderGarden } from "./lib/garden.mjs";
 import { checkRuleFixtures } from "./lib/rulefixtures.mjs";
@@ -55,11 +55,12 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /**
  * Human-only commands leave a stamp in the project's local state while they run. The guard reads it after
  * an agent's shell call: files such a command wrote meanwhile (an approval typed in another terminal) are
- * the human's and are not restored.
+ * the human's and are not restored. An agent close ("change close --by agent", allowed by the guard only with
+ * full replay proof) is stamped as the agent's, with its CR: the guard then keeps that CR's files only.
  */
-function stampHumanCommand(root, command) {
+function stampHumanCommand(root, command, extra = {}) {
   try {
-    if (root && existsSync(path.join(root, PATHS.governance))) writeJson(path.join(root, PATHS.cliActivity), { at: nowIso(), command });
+    if (root && existsSync(path.join(root, PATHS.governance))) writeJson(path.join(root, PATHS.cliActivity), { at: nowIso(), command, ...extra });
   } catch {
     // the stamp is a courtesy to the guard; the command itself must not fail for it
   }
@@ -220,7 +221,11 @@ Change requests:
                                          CLI. --evidence (repeatable) records how a met criterion was
                                          proved; --reason (repeatable) why one was waived (without "AC-n=":
                                          every waived criterion). Evidence (a replay counts) and reasons are
-                                         required for each one when verification.require_evidence is true
+                                         required for each one when verification.require_evidence is true.
+                                         --by agent: an agent close, allowed only with every criterion met
+                                         (none waived) and one --replay each, while
+                                         change_control.agent_close is true (CR_AGENT_CLOSE_REFUSED);
+                                         recorded as closed_by: agent
 
 BMAD (discovery & design skills, implementation skills removed):
   bmad install [--force] [--dry-run] [--no-skill-registry]
@@ -303,7 +308,9 @@ async function main(argv) {
   if (!cmd || flags.help || cmd === "help") return out(HELP);
   if (cmd === "version" || cmd === "--version") return out(AGD_VERSION);
   if (classifyAgd(argv, { design: true }).kind === "human") {
-    const stamp = () => stampHumanCommand(findProjectRoot(typeof flags.cwd === "string" ? flags.cwd : undefined), positionals.slice(0, 2).join(" "));
+    const agentClose = cmd === "change" && sub === "close" && String(flags.by ?? "").trim().toLowerCase() === AGENT_ACTOR;
+    const extra = agentClose ? { actor: AGENT_ACTOR, cr: String(rest[0] ?? "") } : {};
+    const stamp = () => stampHumanCommand(findProjectRoot(typeof flags.cwd === "string" ? flags.cwd : undefined), positionals.slice(0, 2).join(" "), extra);
     stamp();
     process.once("exit", stamp); // long commands are stamped again when they end
   }

@@ -387,6 +387,7 @@ cierra sin `--met` ni `--waived`: usarlos ahí es un error. Un cierre con `--sta
 | `CR_CRITERIA_INVALID` | Se declara un ID que no es un criterio del CR, o el mismo criterio dos veces; o se usa `--met` / `--waived` / `--evidence` / `--replay` en un CR sin criterios; o una evidencia, reproducción o razón no empieza por un criterio que corresponda | Declarar cada criterio una sola vez; sin criterios, `agd change close CR-0007` a secas |
 | `CR_EVIDENCE_MISSING` | Con `verification.require_evidence: true`, falta la evidencia (o la reproducción) de un criterio cumplido o la razón de uno dispensado | Añadir la opción que da el mensaje |
 | `CR_REPLAY_FAILED` | Un `--replay` terminó con salida distinta de 0, superó el tiempo o no arrancó; o no hay `verification.control_cli`. No se archiva nada | Corregir el comportamiento o los argumentos y cerrar de nuevo |
+| `CR_AGENT_CLOSE_REFUSED` | Un cierre con `--by agent` sin la prueba completa: algún criterio sin `--replay`, no declarado como cumplido o dispensado; un estado distinto de `implemented`; un CR sin criterios; o `change_control.agent_close: false`. No se archiva nada | Que cierre el humano, con su nombre ([cierre por el agente](#cierre-por-el-agente)) |
 
 **Evidencia.** `--evidence "AC-1=<comando o archivo>: <resultado>"` (se repite, una por criterio cumplido) y
 `--reason "AC-3=<por qué>"` (una por criterio dispensado; sin `AC-n=`, vale para todos los dispensados) quedan en el
@@ -406,7 +407,8 @@ seguridad: [verification.md](verification.md#evidencia-reproducible---replay).
 !agd change close CR-0007 --met AC-1,AC-2 --waived AC-3   --replay "AC-1=check-triage --alert 42"   --evidence "AC-2=tests/triage/duplicates.test.mjs: 6 passed" --reason "AC-3=needs the production feed"
 ```
 
-`close` es una declaración humana: no ejecuta tests ni `ci.verification_command`, solo los `--replay` que se le dan.
+`close` es una declaración humana (o del agente, solo con un replay por criterio: ver abajo): no ejecuta tests ni
+`ci.verification_command`, solo los `--replay` que se le dan.
 La evidencia de los tests la da el gate
 ([`verify --checks`](#comando-de-verificación-del-proyecto-verify---checks)), que bloquea el merge.
 
@@ -414,13 +416,45 @@ La evidencia de los tests la da el gate
 el código y el cierre. El gate lo admite (un CR archivado como `implemented` en el mismo PR sigue autorizando su
 código). Cerrar después del merge también funciona, pero deja el CR `approved` en la rama por defecto hasta otro PR.
 
+### Cierre por el agente
+
+Si cada criterio está cumplido y tiene un `--replay` que pasa, el agente cierra el CR él mismo; tu decisión final es el
+merge. El interruptor es `change_control.agent_close` (por defecto `true`; `false` deja el cierre solo para humanos).
+
+```text
+node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay "AC-1=check-triage --alert 42" --replay "AC-2=check-duplicates"
+```
+
+| Condición | Quién la comprueba |
+|---|---|
+| `change_control.agent_close` no es `false` | guard y CLI |
+| `--by agent`, estado `implemented`, sin `--cwd`, forma directa (no envuelta en otro comando) | guard (la CLI comprueba el estado) |
+| `--met all` (o todos los criterios), ningún `--waived` ni `--reason` | guard y CLI |
+| Un `--replay` por criterio; un CR sin criterios no se puede cerrar así (no hay nada que repetir) | guard y CLI |
+| Cada replay sale con 0 al cerrar (`CR_REPLAY_FAILED`) y otra vez en el CI con la CLI de control de la rama base | CLI y gate |
+
+Si falta algo, el guard lo niega con `AGD_HUMAN_COMMAND`, dice qué falta y el agente te da el comando para que
+cierres tú. El CR archivado registra `closed_by: agent`. La instantánea de rutas protegidas conserva solo los archivos
+de ese CR (`changes/approved/CR-0007-…` y `changes/archived/CR-0007-…`); cualquier otro archivo protegido que cambie
+el mismo comando se restaura (`kept_agent_close` en el registro de gobierno).
+
+**Cómo sabe la CLI quién cierra.** Por `--by agent`. El guard de OpenCode obliga a un agente a declararlo: un cierre
+de agente sin `--by agent` (o con otro nombre) se niega. La CLI no puede distinguir por sí misma a una persona de un
+agente que usa la misma máquina y el mismo `git user.name`, así que su comprobación es una segunda barrera, no la
+primera: un agente sin guard que firma con un nombre humano no se detecta ahí, como cualquier otro comando humano. Por
+eso la garantía dura sigue siendo el PR: el CI repite los replays y CODEOWNERS revisa `changes/archived/`.
+
+**Claude Code.** Sus permisos son patrones sobre el texto del comando y no pueden expresar "un replay por criterio".
+Por eso `.claude/settings.json` sigue negando `change close` entero: en Claude Code el cierre es siempre humano, y el
+cierre por el agente solo existe en OpenCode, donde el guard comprueba la condición.
+
 ## Barreras y qué garantiza cada una
 
 | Barrera | Dónde | Qué impide |
 |---|---|---|
 | Política + skills | instrucciones inyectadas a todos los agentes, `AGENTS.md`, skills `engineering-*`, overrides de BMAD | Implementar sin preflight; leer historial como verdad; renumerar IDs |
 | Permisos nativos de OpenCode | `.opencode/opencode.jsonc` (deny `docs/**` global) + allow solo en los agentes de diseño | Que un agente de implementación edite `docs/`; que cualquiera toque aprobaciones o `.engineering/` |
-| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando (un solo clasificador para la forma directa y la envuelta). Lo de solo lectura sí pasa: Git de consulta (`status`, `log`, `diff`, `branch`, `stash list`, `remote`, `rev-list`, `merge-base`…), `git add` y `git commit` (preparar y confirmar el baseline aprobado no es editarlo), lectores de PowerShell y copiar *desde* una ruta protegida hacia otra carpeta. |
+| `agd-guard` | plugin | Escrituras por shell a `docs/` desde implementación; comandos humanos (`agd change approve`, `agd update`…) desde cualquier agente, incluso escondidos en otro comando (un solo clasificador para la forma directa y la envuelta); la única excepción es el [cierre por el agente](#cierre-por-el-agente) con un replay por criterio. Lo de solo lectura sí pasa: Git de consulta (`status`, `log`, `diff`, `branch`, `stash list`, `remote`, `rev-list`, `merge-base`…), `git add` y `git commit` (preparar y confirmar el baseline aprobado no es editarlo), lectores de PowerShell y copiar *desde* una ruta protegida hacia otra carpeta. |
 | Instantánea de rutas protegidas | plugin, alrededor de cada comando de shell de un agente | Que un script, un `git apply` o un glob cambien `docs/` o rutas solo humanas sin que el texto del comando lo delate: lo cambiado se restaura y se informa al agente ([detalle](#instantánea-alrededor-de-cada-comando-de-shell)) |
 | Huellas del baseline | `agd change approve`, `agd verify` | Que una aprobación pase por alto archivos aceptados borrados o editados: se comparan con las huellas SHA-256 de `baseline.json`, aunque el baseline no esté en Git. `verify` avisa `BASELINE_UNTRACKED` si el baseline aceptado no tiene commit. |
 | Preflight obligatorio | plugin | Que un agente de implementación edite archivos sin haber consultado el baseline en su sesión |
@@ -802,6 +836,7 @@ al PR siguiente a su merge. Relaja solo lo que falla, y vuelve a activarlo despu
 | `change_control.require_prior_approval` | `false` | `true` es más estricto: el CR debe estar aprobado en la rama base |
 | `change_control.require_scope` | `true` | `false`: los CR se aprueban sin `scope` y autorizan cualquier ruta |
 | `change_control.require_acceptance` | `true` | `false`: los CR se aprueban sin criterios |
+| `change_control.agent_close` | `true` | El agente puede cerrar un CR con un `--replay` por criterio y ninguno dispensado ([cierre por el agente](#cierre-por-el-agente)); `false`: el cierre es solo humano |
 | `change_control.normative_changes_must_match_drafts` | `true` | `false`: el gate deja de comparar cada archivo de `docs/` con su aprobación (huella y borrador); solo exige que el PR contenga alguna aprobación |
 | `change_control.exempt_paths` | `.opencode/**`, `.claude/**`, `.github/**`, `.agents/**`, `.atl/**`, `_bmad/**`, `_bmad-output/**`, `node_modules/**` | Rutas que nunca cuentan como código gobernado. La lista sustituye a la de por defecto |
 | `change_control.cr_trailer` | `"Change-Request"` | Nombre de la línea que cita el CR en commits y PR |

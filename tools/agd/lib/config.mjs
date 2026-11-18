@@ -115,6 +115,9 @@ export const DEFAULT_GOVERNANCE = {
     require_acceptance: true,
     // Never counted as governed implementation: tooling and vendored locations, not the product.
     exempt_paths: [".opencode/**", ".claude/**", ".github/**", ".agents/**", ".atl/**", "_bmad/**", "_bmad-output/**", "node_modules/**"],
+    // An agent may run "agd change close" itself when every acceptance criterion is stated as met (none waived)
+    // and each one has a --replay that passes; anything else stays a human close. CI replays them again.
+    agent_close: true,
     cr_trailer: "Change-Request",
     branch_pattern: "(?:^|/)(CR-\\d{4})(?:\\b|-)",
   },

@@ -16,6 +16,7 @@ import { assessDocumentation } from "./docsplan.mjs";
 import { parseFrontmatter, renderFrontmatter, setFrontmatterFields } from "./frontmatter.mjs";
 import { literalPrefix, matchAny } from "./glob.mjs";
 import { git } from "./git.mjs";
+import { AGENT_ACTOR, agentCloseProblems } from "./policy.mjs";
 import { replayTimeoutSeconds, runReplay, splitArgs } from "./replay.mjs";
 import { AgdError, bumpSemver, ensureDir, fileSha256, nowIso, parseJsonc, readJsonc, sha256, slugify, today, toPosix, writeJson } from "./util.mjs";
 
@@ -1189,6 +1190,8 @@ function setFrontmatterLists(text, lists) {
 // Closing never runs ci.verification_command: "implemented" is a human statement about the criteria (met or
 // waived), made by whoever closes. The command is evidence for the reviewer and runs in the gate
 // ("agd verify --checks"), where a failure blocks the merge rather than the statement.
+// `by: "agent"` is an agent close: allowed only with every criterion met and replayed (agentCloseProblems).
+// The guard already enforces it before the shell runs; this is the same check again, inside the CLI.
 export function closeChange(root, gov, id, { by, status = "implemented", note, met = [], waived = [], evidence = [], reasons = [], replay = [] }) {
   if (!by) throw new AgdError("Closing requires --by <name>");
   if (!CHANGE_STATES.archived.includes(status)) throw new AgdError(`Unknown close status "${status}"`);
@@ -1197,6 +1200,17 @@ export function closeChange(root, gov, id, { by, status = "implemented", note, m
   const pending = draftTargets(cr).length > 0 && !cr.meta.promoted_at;
   if (status === "implemented" && pending) throw new AgdError(`${id} has drafts that were never promoted. Run "agd change promote ${id}" first.`);
   const { criteria } = changeCriteria(cr);
+  if (String(by).trim().toLowerCase() === AGENT_ACTOR) {
+    const problems = agentCloseProblems(gov, criteria.map((c) => c.id), { status, met, waived, reasons, replay });
+    if (problems.length) {
+      throw new AgdError(
+        `Cannot close ${id} as an agent (CR_AGENT_CLOSE_REFUSED): ${problems.join("; ")}. Nothing was archived. ` +
+          `Give the human the close command instead: agd change close ${id} --met <ids> …`,
+        { code: "CR_AGENT_CLOSE_REFUSED" },
+      );
+    }
+    by = AGENT_ACTOR;
+  }
   if (!criteria.length && (met.length || waived.length || evidence.length || replay.length)) {
     throw new AgdError(`Cannot close ${id} (CR_CRITERIA_INVALID): it has no acceptance criteria, so --met/--waived/--evidence/--replay state nothing. Close it without them: agd change close ${id}`, { code: "CR_CRITERIA_INVALID" });
   }

@@ -17,9 +17,10 @@ antes de archivar y el CI los vuelve a ejecutar en cada PR.
 
 2. `/verificar` otra vez: el agente escribe una entrada del mapa por cada `UJ-n` aceptado, en
    `docs/verification/features/`, hasta que `agd verify` no muestra avisos `FEATURE_MAP_*`.
-3. Desde entonces, `agd plan CR-XXXX` trae la receta de cada criterio y el agente termina con el comando de cierre
-   con evidencia, que escribes tú. `--replay` para lo que demuestra la CLI de control (se vuelve a ejecutar),
-   `--evidence` para lo demás:
+3. Desde entonces, `agd plan CR-XXXX` trae la receta de cada criterio. Si cada criterio tiene un `--replay` que pasa,
+   el agente cierra el CR él mismo ([cierre por el agente](governance.md#cierre-por-el-agente)). Si no, termina con el
+   comando de cierre con evidencia, que escribes tú. `--replay` para lo que demuestra la CLI de control (se vuelve a
+   ejecutar), `--evidence` para lo demás:
 
    ```text
    !agd change close CR-0007 --met AC-1,AC-2 --replay "AC-1=check-triage --alert 42" --evidence "AC-2=tests/triage.test.mjs: 6 passed"
@@ -192,7 +193,13 @@ Verify against the running app (feature map, not normative):
 Report: one line per criterion ID, met or not met, with the test or evidence.
 Close command for the user (one --evidence per met criterion, or --replay when the control CLI proves it (preferred: CI re-runs it); --reason for a waived one): agd change close CR-0002 --met AC-1,AC-2 --replay "AC-n=<args>" --evidence "AC-n=<command or file>: <result>"
 --replay runs "node tools/control-app.mjs <args>" from the project root without a shell before closing; it must exit 0 and create its own state.
+Close it yourself only when every criterion is met and each one has a replay that exits 0 (none waived, no --evidence-only criterion): node .engineering/agd/agd.mjs change close CR-0002 --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"
+Then commit the close: git add changes && git commit -m "docs: close CR-0002" -m "Change-Request: CR-0002". Otherwise give the user the close command above.
 ```
+
+Las dos últimas líneas aparecen con `verification.control_cli` y `change_control.agent_close` activos: si cada
+criterio tiene un replay que pasa, el agente cierra el CR él mismo
+([cierre por el agente](governance.md#cierre-por-el-agente)).
 
 ## El listón de prueba
 

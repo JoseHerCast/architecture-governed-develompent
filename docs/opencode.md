@@ -34,8 +34,10 @@ aprobaciones van por ahí, y el guard impide que un agente las ejecute (ni direc
    orden de trabajo) y firma los commits con `Change-Request: CR-0007`. Delega en paralelo solo si la orden de trabajo
    dice `Parallel delegation: allowed`; si no, un subagente cada vez (el guard niega el segundo simultáneo con
    `AGD_PARALLEL_NOT_TRUSTED`).
-5. Termina con el resultado por criterio y el comando exacto de cierre para que lo escribas tú:
-   `!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3`. El cierre es el último commit de la rama.
+5. Termina con el resultado por criterio. Si cada criterio tiene un `--replay` que pasa, cierra el CR él mismo
+   (`change close CR-0007 --by agent …`) y hace el commit del cierre
+   ([cierre por el agente](governance.md#cierre-por-el-agente)). Si no, te da el comando exacto para que lo escribas
+   tú: `!agd change close CR-0007 --met AC-1,AC-2 --waived AC-3`. El cierre es el último commit de la rama.
 
 Todo ocurre en una rama corta por CR (`cr/CR-0007-…`) que termina en un PR; el orden, dicho una vez, está en
 [workflow.md](workflow.md#la-rama-de-un-change-request).

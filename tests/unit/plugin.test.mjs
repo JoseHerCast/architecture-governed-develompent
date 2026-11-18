@@ -674,3 +674,48 @@ test("AGD_GUARD_QUIET=1: the guard writes no audit log lines; enforcement stays 
     delete process.env.AGD_GUARD_QUIET;
   }
 });
+
+// --- Agent close -----------------------------------------------------------------------------------------------
+
+test("agent close: allowed with a replay per criterion; the archived CR survives the snapshot, other protected writes do not", async () => {
+  const { root, fire, log } = await setup("correct");
+  const { approveChange, createChange } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/changes.mjs")).href);
+  const { loadGovernance } = await import(pathToFileURL(path.join(root, ".engineering/agd/lib/config.mjs")).href);
+  const file = path.join(root, ".engineering/governance.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), verification: { control_cli: "node tools/ctl.mjs" } }, null, 2));
+  touch(file);
+  mkdirSync(path.join(root, "tools"), { recursive: true });
+  writeFileSync(path.join(root, "tools/ctl.mjs"), "process.exit(0);\n");
+  const gov = loadGovernance(root);
+  const cr = createChange(root, gov, {
+    title: "Fix",
+    type: "patch",
+    scope: ["src/fix/**"],
+    acceptance: [
+      { ids: ["ADR-0001"], text: "The defect no longer happens." },
+      { ids: ["ADR-0001"], text: "Nothing else changes." },
+    ],
+  });
+  approveChange(root, gov, cr.id, { by: "Owner" });
+
+  const full = `node .engineering/agd/agd.mjs change close ${cr.id} --by agent --met all --replay AC-1=pass --replay AC-2=pass`;
+  assert.equal((await ask(fire, "bash", [full])).effect, "allow");
+  const partial = await ask(fire, "bash", [`node .engineering/agd/agd.mjs change close ${cr.id} --by agent --met all --replay AC-1=pass`]);
+  assert.equal(partial.effect, "deny");
+  assert.match(partial.message, /AGD_HUMAN_COMMAND|--replay for AC-2/);
+  assert.ok(log(GOV_LOG).some((e) => e.event === "denied" && e.code === "AGD_HUMAN_COMMAND"));
+
+  const run = () => {
+    const r = spawnSync(process.execPath, [path.join(root, ".engineering/agd/agd.mjs"), "change", "close", cr.id, "--by", "agent", "--met", "all", "--replay", "AC-1=pass", "--replay", "AC-2=pass"], { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(path.join(root, WORKFLOW), "on: push\n"); // smuggled in the same call
+  };
+  await shell(fire, full, run);
+  const archived = path.join(root, `changes/archived/${path.basename(cr.dir)}/change.md`);
+  assert.ok(existsSync(archived), "the agent's close is kept");
+  assert.match(readFileSync(archived, "utf8"), /closed_by: agent/);
+  assert.ok(!existsSync(path.join(root, WORKFLOW)), "a protected file outside the closed CR is still undone");
+  const event = log(GOV_LOG).find((e) => e.event === "shell.protected_change" && e.kept_agent_close);
+  assert.equal(event?.kept_agent_close, cr.id, JSON.stringify(log(GOV_LOG)));
+});

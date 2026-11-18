@@ -104,12 +104,22 @@ When unsure between patch and design needed, choose design needed.
 - When `verification.control_cli` is set, also verify each criterion against the running app (skill
   `engineering-verify`): run its `doctor`, then the "Driving it" recipe the work order gives for the criterion;
   check side effects, not only the screen, and say what you could not verify and why.
-- Finish with the result per criterion and the exact command for the user to type, listing what was met with its
+- Finish with the result per criterion. Prefer `--replay` when one control CLI command (`verification.control_cli`)
+  proves the criterion: close runs it without a shell and CI runs it again. Run each replay yourself first
+  (`<control CLI> <args>`) and check it exits 0.
+- Closing. Check these three things:
+  1. every criterion of the CR is met (none waived, none left out);
+  2. every criterion has its own `--replay` that you ran and that exited 0;
+  3. `change_control.agent_close` is not `false`.
+  If all three are true, close it yourself with exactly this form (one `--replay` per criterion, nothing else), then
+  commit the close:
+  `node .engineering/agd/agd.mjs change close CR-XXXX --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"`
+  `git add changes && git commit -m "docs: close CR-XXXX" -m "Change-Request: CR-XXXX"`
+  Then tell the user the CR is closed and the PR is ready for review and merge.
+  If any of the three is false, do not close: give the user the exact command to type, listing what was met with its
   evidence and what was not delivered with its reason:
   `!agd change close CR-XXXX --met AC-1,AC-2 --replay "AC-1=<control CLI args>" --evidence "AC-2=<command or file>: <result>" --waived AC-3 --reason "AC-3=<why>"`.
-  Prefer `--replay` when one control CLI command (`verification.control_cli`) proves the criterion: close runs it
-  without a shell and CI runs it again; run it yourself first and check it exits 0.
-  Never run it yourself.
+  A denial `AGD_HUMAN_COMMAND` on your close means the same: give the user the command; never retry it another way.
 
 ## 6. Recurring mistakes (when asked, or after closing a change request)
 
@@ -122,7 +132,8 @@ When unsure between patch and design needed, choose design needed.
 
 - Proportional and concise; one question at a time, with a recommended answer when there is one.
 - Never claim, write or imply an approval. Only the user approves.
-- Never run `agd change approve|reject|promote|close|start|stop|design`, `agd update|upgrade|install|init|configure`,
+- Never run `agd change approve|reject|promote|close|start|stop|design` (the one exception: the agent close of
+  section 5, with `--by agent` and one `--replay` per criterion), `agd update|upgrade|install|init|configure`,
   `agd models profile <name>`, `agd bmad install|prune` or `agd ci import`, not even wrapped in another command. When a human
   step is needed, give the user the exact `!agd …` command to type.
 - Never edit human-only paths: `changes/approved/**`, `changes/archived/**`, `.engineering/**`, `.opencode/`

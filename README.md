@@ -223,7 +223,8 @@ No necesitas la terminal para el día a día. Dentro de OpenCode:
 - **Conversación normal** con `agd`, el agente por defecto: consulta, diseña cuando abres la ventana e implementa tras
   tu aprobación. **Tab** sigue cambiando a `agd-analyst`, `agd-architect` o el orquestador de Gentle AI.
 - **Modo shell `!`** para lo que solo tú decides: `!agd change design CR-0007`, `!agd change approve CR-0007`,
-  `!agd change close CR-0007 --met all`, `!agd status`, `!agd routing report`.
+  `!agd change close CR-0007 --met all`, `!agd status`, `!agd routing report`. El cierre lo hace el propio `agd`
+  cuando cada criterio tiene un `--replay` que pasa ([cierre por el agente](docs/governance.md#cierre-por-el-agente)).
 
 Los agentes ejecutan por sí mismos las consultas (`agd preflight`, `agd context`, `agd verify`). Detalle y un día de
 ejemplo: [docs/opencode.md](docs/opencode.md).
@@ -260,7 +261,7 @@ resumen.
 | `agd change approve CR-0007 [--ack]` | **humano** | Aceptar el diseño (valida, sube la versión del baseline, registra huellas e IDs); `--ack` acepta los puntos de atención del digest |
 | `agd change reject CR-0007` | **humano** | Rechazar un CR que aún no está aprobado |
 | `agd plan CR-0007` | agente / humano | Orden de trabajo de un CR aprobado: alcance, nivel de confianza de cada componente y si se permite delegar en paralelo, cada criterio con sus IDs y rutas, reglas, verificaciones y, con mapa de funcionalidades, la receta para verificarlo contra la aplicación |
-| `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2 --reason "AC-2=…"` · `--evidence "AC-1=<comando>: <resultado>"` · `--replay "AC-1=<argumentos>"` | **humano** | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado, con su evidencia o su razón (obligatorias con `verification.require_evidence`). `--replay` ejecuta `<verification.control_cli> <argumentos>` sin shell antes de archivar (`CR_REPLAY_FAILED` si falla) y el gate del PR lo repite con la CLI de control de la rama base |
+| `agd change close CR-0007 --met all` · `--met AC-1 --waived AC-2 --reason "AC-2=…"` · `--evidence "AC-1=<comando>: <resultado>"` · `--replay "AC-1=<argumentos>"` | **humano**; el agente solo con `--by agent` y un `--replay` por criterio | Cerrar el CR declarando cada criterio de aceptación como cumplido o dispensado, con su evidencia o su razón (obligatorias con `verification.require_evidence`). `--replay` ejecuta `<verification.control_cli> <argumentos>` sin shell antes de archivar (`CR_REPLAY_FAILED` si falla) y el gate del PR lo repite con la CLI de control de la rama base. Con todos los criterios cumplidos y repetibles lo cierra el agente (`closed_by: agent`; `change_control.agent_close`) |
 | `agd verify` · `agd verify --strict --diff origin/main` | CI / humano | Consistencia del baseline y reglas de arquitectura · gate de cambios del PR, como lo ejecuta el CI |
 | `agd verify --checks` | CI / humano | Comprobar que cada regla de arquitectura sigue marcando sus fixtures de `.engineering/rule-fixtures/` y ejecutar el comando de verificación del proyecto (`ci.verification_command`: tests, linters) ([detalle](docs/governance.md#fixtures-de-regresión)) |
 | `agd status [--json]` · `agd change list [--json]` | agente / humano | Baseline, ventana de diseño abierta y change requests |

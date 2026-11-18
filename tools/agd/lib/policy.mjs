@@ -198,6 +198,74 @@ const AGD_HUMAN_SUBCOMMANDS = new Set(["install", "init", "upgrade", "update", "
 export const AGD_HUMAN_CHANGE_SUBCOMMANDS = ["approve", "reject", "promote", "close", "start", "stop", "design"];
 const AGD_HUMAN_BMAD_SUBCOMMANDS = new Set(["install", "prune"]);
 
+// ---------------------------------------------------------------------------
+// Agent close: `agd change close` is human-only, except when the agent proves every acceptance criterion with
+// a replay (change_control.agent_close, on by default). The guard checks it before the shell runs and the CLI
+// checks it again for `--by agent`, the actor an agent close must declare.
+// ---------------------------------------------------------------------------
+
+/** The `--by` value an agent close declares; the CLI records it as `closed_by`. */
+export const AGENT_ACTOR = "agent";
+
+const criterionKey = (x) => String(x).trim().toUpperCase().replace(/^CR-\d+\//, "");
+const REPLAY_ID = /^\s*(?:CR-\d+\/)?(AC-\d+)\s*=/i;
+
+/**
+ * What stops an agent from closing a change request with these statements: a list of reasons, empty when the
+ * close is allowed. `criteria`: the IDs of the CR's acceptance criteria. `met`, `waived`: the stated IDs ("all"
+ * allowed in `met`); `replay`: "AC-n=<args>" entries. `by` and `cwd` are checked only when given as keys.
+ */
+export function agentCloseProblems(gov, criteria, statements = {}) {
+  const { by, status, met = [], waived = [], reasons = [], replay = [], cwd } = statements;
+  const problems = [];
+  if (gov.change_control?.agent_close === false) problems.push("change_control.agent_close is false in .engineering/governance.json");
+  if ("by" in statements && String(by ?? "").trim().toLowerCase() !== AGENT_ACTOR) problems.push(`an agent close must declare itself with --by ${AGENT_ACTOR}`);
+  if (cwd !== undefined) problems.push("an agent close acts on this project only: drop --cwd");
+  if (status !== undefined && status !== "implemented") problems.push(`an agent may only close as implemented, not as ${status}`);
+  if (!criteria.length) {
+    problems.push("the change request has no acceptance criteria, so there is nothing to replay");
+    return problems;
+  }
+  const waivedIds = waived.map(criterionKey);
+  if (waivedIds.length || reasons.length) problems.push(`a criterion is waived (${waivedIds.join(", ") || "--reason given"}): only the human can accept a criterion that was not delivered`);
+  const all = met.some((x) => criterionKey(x) === "ALL");
+  const metIds = all ? criteria : met.map(criterionKey);
+  const notMet = criteria.filter((id) => !metIds.includes(id));
+  if (notMet.length) problems.push(`${notMet.join(", ")} ${notMet.length > 1 ? "are" : "is"} not stated as met (--met all)`);
+  const replayed = new Set(replay.map((r) => REPLAY_ID.exec(String(r))?.[1]?.toUpperCase()).filter(Boolean));
+  for (const id of criteria) if (!replayed.has(id)) problems.push(`agent close needs a --replay for ${id}`);
+  return problems;
+}
+
+/** The statements of a `change close` command line, read like the CLI reads them (agdArguments flags). */
+function closeStatements(flags) {
+  const values = (v) => [v ?? []].flat().filter((x) => x !== true).map(String);
+  const ids = (v) => values(v).flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean);
+  const one = (v) => (v === undefined ? undefined : String(values(v).at(-1) ?? ""));
+  const out = { by: one(flags.by), met: ids(flags.met), waived: ids(flags.waived), reasons: values(flags.reason), replay: values(flags.replay) };
+  if (flags.status !== undefined) out.status = one(flags.status);
+  if (flags.cwd !== undefined) out.cwd = one(flags.cwd);
+  return out;
+}
+
+/**
+ * Null when an agent may run this `change close` (positionals and flags parsed by agdArguments), otherwise the
+ * reasons. `ctx.closeCriteria(id)` returns the criterion IDs of a change request (the guard reads them).
+ */
+function agentCloseDenial(gov, positionals, flags, ctx) {
+  const id = positionals[2];
+  if (!id || flags.help) return ["name the change request: change close CR-XXXX"];
+  let criteria;
+  try {
+    if (typeof ctx.closeCriteria !== "function") throw new Error("no change request reader in this context");
+    criteria = ctx.closeCriteria(id);
+  } catch (error) {
+    return [`AGD cannot read the change request ${id} to check its criteria (${error?.message ?? error})`];
+  }
+  const problems = agentCloseProblems(gov, criteria, closeStatements(flags));
+  return problems.length ? problems : null;
+}
+
 /** Split agd arguments as the CLI does: positionals, and flags with every value given (`--paths a --paths b`). */
 export function agdArguments(args) {
   const positionals = [];
@@ -367,11 +435,15 @@ export function runsPreflight(command) {
 
 const SESSION_SHELL_API = /\/api\/session\/[^\s/]+\/shell/;
 
-const humanCommand = (positionals) =>
+const humanCommand = (positionals, closeProblems = null) =>
   DENY(
     "AGD_HUMAN_COMMAND",
-    `AGD: "agd ${positionals.slice(0, 3).join(" ")}" is a human-only command (approvals, design windows, promotion, installs, upgrades, model profiles), ` +
-      `also when wrapped in another command or quoted in its text. Do not run it: ask the user to type it in OpenCode's shell mode: !agd ${positionals.join(" ")}`,
+    closeProblems
+      ? `AGD: you may close ${positionals[2] ?? "a change request"} yourself only with every criterion met and proved by a replay: ` +
+          `node ${PATHS.vendoredCli} change close <CR> --by ${AGENT_ACTOR} --met all --replay "AC-1=<args>" … (one --replay per criterion, direct form, not wrapped). ` +
+          `Missing: ${closeProblems.join("; ")}. Otherwise ask the human to close: !agd ${positionals.join(" ")}`
+      : `AGD: "agd ${positionals.slice(0, 3).join(" ")}" is a human-only command (approvals, design windows, promotion, installs, upgrades, model profiles), ` +
+          `also when wrapped in another command or quoted in its text. Do not run it: ask the user to type it in OpenCode's shell mode: !agd ${positionals.join(" ")}`,
   );
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -393,35 +465,67 @@ function withoutFeatureMap(gov, command) {
   return text;
 }
 
+/**
+ * The command without the messages of its `git commit` segments: a message writes no file, and a conventional
+ * "docs: …" subject must not read as a mention of docs/.
+ */
+function withoutCommitMessages(command) {
+  let text = command;
+  for (const segment of splitShell(command)) {
+    const tokens = stripEnvAssignments(tokenize(segment));
+    if (!/^git(\.exe)?$/i.test(tokens[0] ?? "") || !tokens.includes("commit")) continue;
+    // Only inert messages are dropped: a double-quoted or bare message with `$` or a backtick can run a command
+    // substitution, so it stays in the text the protected-path check scans.
+    text = text.split(segment).join(segment.replace(/(^|\s)(?:-m|--message)(?:=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+)/g,
+      (match, lead) => {
+        const singleQuoted = /(?:-m|--message)(?:=|\s+)'/.test(match);
+        return !singleQuoted && /[$`]/.test(match) ? match : lead;
+      }));
+  }
+  return text;
+}
+
 /** Decide whether an agent may run a shell command. */
 export function evaluateShell(gov, command, _ctx = {}) {
   if (SESSION_SHELL_API.test(command)) {
     return DENY("AGD_HUMAN_COMMAND", "AGD: agents may not drive OpenCode's session shell API; that channel is for the human (`!` shell mode).");
   }
   const design = mayEditBaseline(gov, _ctx);
-  // Run directly, an agd command must be one agents may run (an unknown subcommand is denied too).
+  // Run directly, an agd command must be one agents may run (an unknown subcommand is denied too). The one
+  // exception is an agent close with full replay proof (agentCloseDenial), and only in this direct form.
+  let rest = command;
+  const nested = [];
   for (const segment of splitShell(command)) {
     const args = agdArgs(tokenize(segment));
     if (!args) continue;
     const { kind, positionals } = classifyAgd(args, { design });
-    if (kind !== "agent") return humanCommand(positionals);
+    if (kind === "agent") continue;
+    if (positionals[0] !== "change" || positionals[1] !== "close") return humanCommand(positionals);
+    const problems = agentCloseDenial(gov, positionals, agdArguments(args).flags, _ctx);
+    if (problems) return humanCommand(positionals, problems);
+    // The allowed close is not scanned again below, but what its arguments hide (a $(…) in a quoted replay) is.
+    rest = rest.split(segment).join(" ");
+    nested.push(...findAgdInvocations(segment).slice(1));
   }
   // Anywhere else in the command (a wrapper, a quoted script, a JSON payload): the same classifier.
-  for (const args of findAgdInvocations(command)) {
+  for (const args of [...findAgdInvocations(rest), ...nested]) {
     const { kind, positionals } = classifyAgd(args, { design });
     if (kind === "human") return humanCommand(positionals);
   }
   // runtime.shell_guard: false switches off the path protection below, never the human-only commands above.
   if (gov.runtime?.shell_guard === false) return PASS;
   // The vendored CLI lives under .engineering/ but invoking it is governed above, not a write.
-  const scanned = withoutFeatureMap(gov, command.split(PATHS.vendoredCli).join(" agd "));
+  const scanned = withoutCommitMessages(withoutFeatureMap(gov, command.split(PATHS.vendoredCli).join(" agd ")));
   // Directory prefixes without the trailing slash also catch `cd docs/architecture && …`.
   const guarded = mayEditBaseline(gov, _ctx) ? gov.human_only_paths : [...gov.human_only_paths, ...gov.normative_paths];
   const prefixes = guarded.map((g) => literalPrefix(g).replace(/\/$/, "")).filter((p) => p.length > 1);
   const mentioned = prefixes.filter((p) => scanned.includes(p));
   if (!mentioned.length) return PASS;
   // Fail closed: once a protected path is mentioned, every segment must be read-only.
-  const writing = splitShell(scanned).filter((s) => !segmentIsReadOnly(s, prefixes));
+  // A command substitution outside single quotes ("$(…)" or backticks) runs a command whatever the outer one is,
+  // so a segment holding one is never read-only.
+  const substitutes = (s) => /\$\(|`/.test(s.replace(/'[^']*'/g, ""));
+  const writing = splitShell(scanned).filter((s) => substitutes(s) || !segmentIsReadOnly(s, prefixes));
   if (!writing.length) return PASS;
   return DENY(
     "AGD_SHELL_PROTECTED",

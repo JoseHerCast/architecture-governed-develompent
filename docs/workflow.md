@@ -33,7 +33,7 @@ siempre el mismo:
 | 2 | Diseño: `!agd change design CR-0007` y edición de `docs/` dentro de la ventana | tú abres; `agd` diseña | — |
 | 3 | Aprobación: `!agd change approve CR-0007` | tú | **Commit de aprobación** (`docs/`, el CR, `baseline.json`): lo hace `agd` como primer paso de la implementación, antes de tocar código |
 | 4 | Implementación dentro del alcance del CR | `agd` con Gentle AI | Commits con `Change-Request: CR-0007` |
-| 5 | Cierre: `!agd change close CR-0007 --met all` | tú | **Último commit de la rama**, antes del merge |
+| 5 | Cierre: `!agd change close CR-0007 --met all` | tú, o `agd` si cada criterio tiene un `--replay` ([cierre por el agente](#cierre-por-el-agente)) | **Último commit de la rama**, antes del merge |
 | 6 | PR, CI (`governance`), revisión de CODEOWNERS, merge; se borra la rama | tú | — |
 
 - El nombre `cr/CR-0007-…` ya cita el CR ante el gate. El número lo da `agd` al crear el CR; crea la rama en ese
@@ -51,6 +51,38 @@ siempre el mismo:
 
 Con `change_control.require_prior_approval: true`, los pasos 1 a 3 van en un PR de diseño que se integra antes, y los
 pasos 4 y 5 en otra rama.
+
+### Cierre por el agente
+
+Cuando **cada** criterio está cumplido y demostrado por un `--replay` que sale con 0, `agd` cierra el CR él mismo y
+hace el commit del cierre. Tu decisión final es el merge del PR; el CI repite los replays con la CLI de control de la
+rama base.
+
+| Tipo de cambio | Tus pasos cuando los replays lo cubren todo | Si falta algo |
+|---|---|---|
+| *Feature* o estructural | 3: abrir la ventana de diseño, aprobar, hacer merge | 4: además, el cierre |
+| *Patch* con criterios | 2: aprobar, hacer merge | 3: además, el cierre |
+| *Patch* sin criterios | — | 3: no hay nada que repetir, así que el cierre es tuyo |
+
+El comando que ejecuta `agd` (lo da `agd plan`):
+
+```text
+node .engineering/agd/agd.mjs change close CR-0007 --by agent --met all --replay "AC-1=<args>" --replay "AC-2=<args>"
+git add changes && git commit -m "docs: close CR-0007" -m "Change-Request: CR-0007"
+```
+
+El guard de OpenCode solo lo permite si se cumplen **todas** estas condiciones; si no, lo niega con
+`AGD_HUMAN_COMMAND`, dice qué falta y `agd` te da el comando para que cierres tú:
+
+- `change_control.agent_close` no es `false` (por defecto es `true`).
+- `--by agent`, estado `implemented` (sin `--status`), sin `--cwd` y en forma directa (no envuelto en otro comando).
+- `--met all` o la lista de todos los criterios; ninguno con `--waived`.
+- Un `--replay` por criterio. Una evidencia `--evidence` sola no basta: solo tú aceptas una evidencia que no se
+  puede repetir.
+
+La CLI repite la comprobación para `--by agent` (`CR_AGENT_CLOSE_REFUSED`), ejecuta los replays y registra
+`closed_by: agent` en el CR archivado. En Claude Code el cierre sigue siendo solo tuyo
+([governance.md](governance.md#cierre-por-el-agente)).
 
 ## 1. Bootstrap del baseline (una vez por proyecto)
 
@@ -147,7 +179,9 @@ historias y `/arquitectura CR-0001` (`agd-architect`) para la arquitectura; lueg
 
    `verify --checks` ejecuta el comando de verificación del proyecto (`ci.verification_command`, por ejemplo tus
    tests); si no has definido ninguno, lo dice y no ejecuta nada.
-6. Declaras los criterios, con la evidencia que te dio `agd`; es el último commit de la rama:
+6. Si cada criterio tiene un `--replay`, `agd` cierra el CR y hace el commit del cierre
+   ([cierre por el agente](#cierre-por-el-agente)); tú revisas el PR y haces merge. Si no, declaras los criterios, con
+   la evidencia que te dio `agd`; es el último commit de la rama:
 
    ```text
    !agd change close CR-0002 --met all --replay "AC-1=check-enrichment --alert 42" --evidence "AC-2=tests/enrichment/fallback.test.mjs: 3 passed"
@@ -203,7 +237,8 @@ integrado antes que el código.
 
    El baseline no cambia de versión (`no baseline change, baseline stays v1.1.0`). Commit del CR aprobado.
 3. `agd` implementa con `Change-Request: CR-0004`; el gate comprueba el alcance igual que en un *feature*.
-4. `!agd change close CR-0004` (con `--met all` si el CR tiene criterios).
+4. `!agd change close CR-0004` (con `--met all` si el CR tiene criterios). Si cada criterio tiene un `--replay`, lo
+   cierra `agd` ([cierre por el agente](#cierre-por-el-agente)) y tus pasos se quedan en dos: aprobar y hacer merge.
 
 Si la corrección exige cambiar un requisito, una regla o un ADR, deja de ser un *patch*: es la sección 2.
 
