@@ -49,12 +49,32 @@ export function loadCiResults(root) {
   return { version: CI_RESULTS_VERSION, runs: Array.isArray(data?.runs) ? data.runs : [] };
 }
 
-/** The change request of a run: the branch pattern on its branch, then the trailer of its head commit (when present locally). */
-export function attributeRun(root, gov, run, { gitRepo = isGitRepo(root) } = {}) {
+/**
+ * The default branches: main and master always, plus the branch refs/remotes/origin/HEAD points to in this clone.
+ * agd has no setting for it; the same two names defaultBase (changes.mjs) looks for.
+ */
+export function defaultBranches(root, { gitRepo = isGitRepo(root) } = {}) {
+  const names = new Set(["main", "master"]);
+  const head = gitRepo ? git(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { allowFail: true }) : null;
+  if (head?.startsWith("origin/")) names.add(head.slice("origin/".length));
+  return names;
+}
+
+/**
+ * A push run of a default branch tests that branch, not a change request: its head commit may be a merge or an
+ * approval commit whose trailer names one, and a failure there must not make that change request unclean.
+ */
+export const isDefaultBranchPush = (run, defaults) => run.event === "push" && defaults.has(String(run.headBranch ?? ""));
+
+/**
+ * The change request of a run: the branch pattern on its branch, then the trailer of its head commit (when present
+ * locally). A push run of a default branch is never attributed by trailer (options.defaults: defaultBranches()).
+ */
+export function attributeRun(root, gov, run, { gitRepo = isGitRepo(root), defaults = defaultBranches(root, { gitRepo }) } = {}) {
   const cc = gov.change_control ?? {};
   const byBranch = cc.branch_pattern ? new RegExp(cc.branch_pattern).exec(String(run.headBranch ?? "")) : null;
   if (byBranch?.[1]) return byBranch[1];
-  if (!gitRepo) return null;
+  if (!gitRepo || isDefaultBranchPush(run, defaults)) return null;
   const message = git(root, ["log", "-1", "--format=%B", String(run.headSha), "--"], { allowFail: true });
   if (!message) return null;
   const trailer = new RegExp(`^\\s*${cc.cr_trailer ?? "Change-Request"}\\s*:\\s*(CR-\\d{4})`, "im").exec(message);
@@ -75,7 +95,9 @@ const stored = (r, cr) => ({
 
 /**
  * Merge `gh run list` output into .engineering/ci-results.json, deduplicated by run id and sorted by id.
- * A run already stored with a change request keeps it when this clone cannot attribute it (the commit is absent).
+ * A run already stored with a change request keeps it when this clone cannot attribute it (the commit is absent),
+ * except a push run of a default branch: its attribution is recomputed on every import, so it becomes null even when
+ * an older agd stored one.
  * Returns { file, imported, added, updated, unattributed, total }.
  */
 export function importCiRuns(root, gov, text) {
@@ -83,12 +105,14 @@ export function importCiRuns(root, gov, text) {
   const current = loadCiResults(root);
   const byId = new Map(current.runs.map((r) => [r.id, r]));
   const gitRepo = isGitRepo(root);
+  const defaults = defaultBranches(root, { gitRepo });
   let added = 0;
   let updated = 0;
   let unattributed = 0;
   for (const r of runs) {
     const before = byId.get(r.databaseId);
-    const next = stored(r, attributeRun(root, gov, r, { gitRepo }) ?? before?.cr ?? null);
+    const kept = isDefaultBranchPush(r, defaults) ? null : before?.cr;
+    const next = stored(r, attributeRun(root, gov, r, { gitRepo, defaults }) ?? kept ?? null);
     if (!next.cr) unattributed++;
     if (!before) added++;
     else if (JSON.stringify(before) !== JSON.stringify(next)) updated++;

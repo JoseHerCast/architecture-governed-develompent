@@ -136,3 +136,39 @@ test("garden suggests a fixture skeleton for an architecture-rule finding and pr
   const none = cli(root, "garden", "--fixture", "billing");
   assert.notEqual(none.status, 0);
 });
+
+test("garden takes the fixture rule from the denials and says an existing rule works instead of proposing a new one", () => {
+  // The live check: AR-1 with no except, agent edits denied by it (five reach garden.min_score). The rule id is only in the denials.
+  const { root, gov } = project();
+  write(root, "docs/architecture/components.json", JSON.stringify({ components: [{ id: "core", paths: ["src/core/**"] }] }));
+  const ts = new Date().toISOString();
+  const denied = (file, rules) => ({ ts, event: "denied", code: "AGD_ARCHITECTURE_VIOLATION", agent: "agd", tool: "edit", file, rules });
+  write(root, PATHS.governanceLog, `${[denied("src/core/a.ts", ["AR-1"]), denied("src/core/b.ts", ["AR-1"]), denied("src/core/a.ts", ["AR-1", "AR-2"]), denied("src/core/b.ts", ["AR-1"]), denied("src/core/a.ts", ["AR-1"])].map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const report = gardenReport(root, gov, { threshold: 1 });
+  const f = report.findings.find((x) => x.component === "core");
+  assert.equal(f.rung, "architecture rule");
+  assert.deepEqual(f.evidence.rules, { "AR-1": 5, "AR-2": 1 });
+  // The most frequent rule names the fixture (one fixture, one rule).
+  assert.equal(f.fixture.content.rule, "AR-1");
+  assert.equal(f.fixture.file, `${PATHS.ruleFixtures}/core-ar-1.json`);
+  assert.deepEqual(f.rule_working, ["AR-1", "AR-2"]);
+  assert.match(f.why, /AR-1, AR-2 stopped every attempt: the rule works/);
+  assert.match(f.next, /agd garden --fixture core > \.engineering\/rule-fixtures\/core-ar-1\.json/);
+  assert.doesNotMatch(f.next, /change new/);
+  assert.match(renderGarden(report), /rules the denials named: AR-1 ×5, AR-2 ×1/);
+  const printed = cli(root, "garden", "--fixture", "core");
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.equal(JSON.parse(printed.stdout).rule, "AR-1");
+});
+
+test("garden still proposes a rule when a denial names no rule or a rule rules.json no longer has", () => {
+  const { root, gov } = project();
+  write(root, "docs/architecture/components.json", JSON.stringify({ components: [{ id: "core", paths: ["src/core/**"] }] }));
+  const ts = new Date().toISOString();
+  const denied = (rules) => ({ ts, event: "denied", code: "AGD_ARCHITECTURE_VIOLATION", agent: "agd", tool: "edit", file: "src/core/a.ts", ...(rules ? { rules } : {}) });
+  write(root, PATHS.governanceLog, `${[denied(["AR-9"]), denied(["AR-9"]), denied(null)].map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const f = gardenReport(root, gov, { threshold: 1 }).findings.find((x) => x.component === "core");
+  assert.equal(f.rule_working, undefined);
+  assert.match(f.next, /change new/);
+  assert.equal(f.fixture.content.rule, "<AR-n: the rule the change request adds>");
+});

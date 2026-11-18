@@ -324,7 +324,7 @@ harness/          archivos gestionados que agd copia a cada proyecto
   docs-templates/      plantillas de `agd docs new`
   github/workflows/    el gate de CI (engineering-gates.yml)
 template/         semillas del proyecto (se crean una vez y pasan a ser tuyas)
-tests/unit/       pruebas unitarias (node --test)
+tests/unit/       pruebas unitarias (npm test: node --test con un directorio temporal propio, borrado al terminar)
 tests/host/       prueba contra un binario real de OpenCode con proveedor loopback
 docs/             documentación
 odd/              bitácoras de trabajo del desarrollo de este repositorio (una por feature); no son parte del

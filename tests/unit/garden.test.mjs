@@ -266,3 +266,17 @@ test("an acceptance with --ack records the acknowledged attention items in the b
   const entry = loadBaseline(root).history.at(-1);
   assert.deepEqual(entry.acknowledged, ["AR-1: except added for src/core/legacy.py (the rule no longer applies there)"]);
 });
+
+test("the note on closing without evidence counts replays as evidence and names the criteria that have neither", () => {
+  const { root, gov } = project();
+  const note = (r) => (r.notes ?? []).find((n) => n.includes("without recorded evidence"));
+  // No implemented change request yet: the note still warns about the setting.
+  assert.ok(note(gardenReport(root, gov, {})));
+  const closed = ago(2);
+  archived(root, "CR-0001-a", { id: "CR-0001", title: "a", type: "feature", status: "implemented", scope: ["src/**"], criteria_met: ["AC-1", "AC-2"], criteria_replay: ["AC-1=check-done"], criteria_evidence: ["AC-2=test passes"], closed_at: closed });
+  archived(root, "CR-0002-b", { id: "CR-0002", title: "b", type: "feature", status: "implemented", scope: ["src/**"], criteria_met: ["AC-1"], criteria_replay: ["AC-1=check-done"], closed_at: closed });
+  assert.equal(note(gardenReport(root, gov, {})), undefined, "every met criterion has evidence or a replay");
+  archived(root, "CR-0003-c", { id: "CR-0003", title: "c", type: "feature", status: "implemented", scope: ["src/**"], criteria_met: ["AC-1", "AC-2"], criteria_replay: ["AC-2=check-done"], closed_at: closed });
+  assert.match(note(gardenReport(root, gov, {})), /CR-0003\/AC-1/);
+  assert.doesNotMatch(note(gardenReport(root, gov, {})), /AC-2/);
+});

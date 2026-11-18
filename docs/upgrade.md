@@ -347,13 +347,17 @@ limpios; o, si lo decides tú, `"runtime": { "trust_gate": false }` (edición so
 | Claves nuevas `garden.rule_window_days` (30), `garden.rule_min_days` (14), `garden.rule_min_events` (3) | Valores por defecto; no hace falta tocar `governance.json` |
 | `agd verify --checks` comprueba `.engineering/rule-fixtures/*.json` | Sin esa carpeta no cambia nada. Con fixtures, un fixture que su regla no marca hace fallar el paso (`RULE_FIXTURE_NOT_CAUGHT`) aunque no haya `ci.verification_command` |
 | `.engineering/rule-fixtures/**` en la lista fija de rutas solo humanas | Protegido también si tu `governance.json` lista su propio `human_only_paths` sin `.engineering/**` |
-| `agd garden --fixture <componente>` | Imprime el esqueleto del fixture de un hallazgo `architecture rule` |
+| `agd garden --fixture <componente>` | Imprime el esqueleto del fixture de un hallazgo `architecture rule`. Su `rule` sale de las negaciones `AGD_ARCHITECTURE_VIOLATION` (que guardan `rules`) y de las entradas `except`; con varias, la más nombrada |
+| Hallazgo de una regla que ya funciona | Si la evidencia son solo negaciones de reglas que siguen en `rules.json`, el hallazgo dice que la regla funciona (`rule_working`) y su siguiente paso es guardar el fixture, no abrir un CR |
+| Nota `criteria are closed without recorded evidence` | Un `criteria_replay` cuenta como evidencia: la nota solo aparece si algún criterio cumplido no tiene ni evidencia ni replay (y los nombra), o si aún no hay CR implementados |
+| `agd ci import`: ejecuciones `push` de la rama por defecto | Ya no se atribuyen a un CR por el *trailer* de su commit (`main`, `master` y la rama de `origin/HEAD`). Al reimportar, las que un agd anterior atribuyó así pasan a `cr: null`, y su CR puede volver a ser limpio |
 
 **Lo que haces tú**
 
 | Paso | Por qué |
 |---|---|
 | Nada obligatorio | Sin fixtures, el gate sigue igual |
+| Si ya tienes `.engineering/ci-results.json`: vuelve a importar y haz commit | Corrige la atribución de las ejecuciones de `main` que un agd anterior guardó con un CR |
 | Opcional: guardar un fixture por cada regla que salió de un hallazgo | Ver [governance.md](governance.md#fixtures-de-regresión) |
 | Si usas Claude Code: `agd configure` | Regenera `.claude/settings.json` con la ruta solo humana nueva |
 

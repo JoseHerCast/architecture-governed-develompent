@@ -147,7 +147,7 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
   const collectFrom = from && Number.isFinite(earliest) ? Math.min(from, earliest) : from;
   const inCollect = (ts) => !collectFrom || Date.parse(ts) >= collectFrom;
   const events = [];
-  const add = (id, signal, { file, code, cr, crs, at } = {}) => events.push({ id, signal, file, code, cr, crs, at });
+  const add = (id, signal, { file, code, cr, crs, at, rules } = {}) => events.push({ id, signal, file, code, cr, crs, at, rules });
 
   const ofFile = (file) => components.find((c) => matchAny(file, [c.paths ?? []].flat()))?.id ?? UNMAPPED;
   const ofGlobs = (globs) => {
@@ -167,7 +167,9 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
       const files = e.file ? [e.file] : isEditAction(e.action) ? [e.resources ?? []].flat().map((r) => relPath(root, String(r))).filter((r) => r && r !== ".") : [];
       // A denial about a component (AGD_PARALLEL_NOT_TRUSTED) names it; the others are attributed by file.
       const ids = files.length ? [...new Set(files.map(ofFile))] : names.includes(e.component) ? [e.component] : [UNMAPPED];
-      for (const id of ids) add(id, "denied", { file: files.find((f) => ofFile(f) === id), code: e.code ?? "denied", at });
+      // The architecture guard names the rules the edit broke: the rule a fixture should pin, or proof a rule works.
+      const broke = e.code === ARCH_DENIAL ? [e.rules ?? []].flat().map(String).filter(Boolean) : undefined;
+      for (const id of ids) add(id, "denied", { file: files.find((f) => ofFile(f) === id), code: e.code ?? "denied", at, rules: broke });
     } else if (e.event === "shell.protected_change" && !e.kept_committed && !e.kept_human_command) {
       for (const file of [...(e.restored ?? []), ...(e.removed ?? []), ...(e.unrestorable ?? [])]) add(ofFile(file), "restored", { file, at });
     } else if (e.event === "preflight.outside_paths" && e.file) {
@@ -238,13 +240,17 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
     }
   }
 
-  const rows = new Map(names.map((id) => [id, { component: id, counts: Object.fromEntries(SIGNALS.map((s) => [s.key, 0])), paths: new Map(), codes: new Map(), crs: new Set() }]));
+  const rows = new Map(names.map((id) => [id, { component: id, counts: Object.fromEntries(SIGNALS.map((s) => [s.key, 0])), paths: new Map(), codes: new Map(), rules: new Map(), unruled: 0, crs: new Set() }]));
+  const ruleIds = new Set(rules.map((r) => String(r?.id ?? "")).filter(Boolean));
   for (const e of events) {
     if (!inPeriod(e.at)) continue;
     const r = rows.get(e.id);
     r.counts[e.signal]++;
     if (e.file) r.paths.set(e.file, (r.paths.get(e.file) ?? 0) + 1);
     if (e.code) r.codes.set(e.code, (r.codes.get(e.code) ?? 0) + 1);
+    for (const id of e.rules ?? []) r.rules.set(id, (r.rules.get(id) ?? 0) + 1);
+    // An architecture denial that names no rule, or one rules.json no longer has, is not proof that a rule works.
+    if (e.rules && (!e.rules.length || e.rules.some((id) => !ruleIds.has(id)))) r.unruled++;
     for (const cr of [e.cr, ...(e.crs ?? [])]) if (cr) r.crs.add(cr);
   }
 
@@ -263,12 +269,14 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
       evidence: {
         paths: [...r.paths].map(([p, count]) => ({ path: p, count })).sort((a, b) => b.count - a.count || byName(a.path, b.path)),
         codes: Object.fromEntries([...r.codes].sort(([a], [b]) => byName(a, b))),
+        rules: Object.fromEntries([...r.rules].sort(([a], [b]) => byName(a, b))),
         crs: [...r.crs].sort(),
       },
     }))
     .sort((a, b) => b.score - a.score || byName(a.component, b.component));
   const min = Number(threshold ?? gov.garden?.min_score ?? DEFAULT_GOVERNANCE.garden.min_score);
-  const findings = list.filter((c) => c.score > 0 && c.score >= min).map((c) => finding(c, components, gov, rules));
+  const unruled = new Map([...rows.values()].map((r) => [r.component, r.unruled]));
+  const findings = list.filter((c) => c.score > 0 && c.score >= min).map((c) => finding(c, components, gov, rules, unruled.get(c.component)));
   // Rule effectiveness: the rules added in the period (all of them without one), in the components they reach.
   const ruleItems = additions
     .filter((a) => inPeriod(a.at))
@@ -280,7 +288,7 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
     })
     .filter((r) => !component || r.components.includes(component));
   // Not a signal (the score is unchanged): a reader should know that "met" was stated, not proved.
-  const notes = gov.verification?.require_evidence === true ? [] : ["criteria are closed without recorded evidence (verification.require_evidence is false): a met criterion is a statement, not a proof"];
+  const notes = gov.verification?.require_evidence === true ? [] : evidenceNote(changes.filter((c) => c.state === "archived" && c.meta.status === "implemented" && inPeriod(c.meta.closed_at)));
   return {
     period: { since: from ? new Date(from).toISOString() : null },
     threshold: min,
@@ -299,6 +307,26 @@ export function gardenReport(root, gov, { since, component, threshold, now = Dat
 }
 
 const DAY = 86400e3;
+const ARCH_DENIAL = "AGD_ARCHITECTURE_VIOLATION";
+const MAX_UNPROVED = 5;
+
+/**
+ * The note on criteria closed without proof (verification.require_evidence false). A met criterion is proved by a
+ * criteria_evidence or a criteria_replay entry; the note names the ones with neither. Without any implemented change
+ * request in the period it still warns about the setting. [] when every met criterion is proved.
+ */
+function evidenceNote(implemented) {
+  const flat = (v) => [v ?? []].flat().filter(Boolean).map(String);
+  const unproved = [];
+  for (const cr of implemented) {
+    const proved = new Set([...flat(cr.meta.criteria_evidence), ...flat(cr.meta.criteria_replay)].map((e) => /^\s*(AC-\d+)\s*=/i.exec(e)?.[1]?.toUpperCase()).filter(Boolean));
+    for (const id of flat(cr.meta.criteria_met)) if (!proved.has(id.toUpperCase())) unproved.push(`${cr.id}/${id}`);
+  }
+  if (implemented.length && !unproved.length) return [];
+  const more = unproved.length > MAX_UNPROVED ? ` and ${unproved.length - MAX_UNPROVED} more` : "";
+  const which = unproved.length ? ` (${unproved.slice(0, MAX_UNPROVED).join(", ")}${more})` : "";
+  return [`criteria are closed without recorded evidence${which} (verification.require_evidence is false; --evidence or --replay proves one): a met criterion is a statement, not a proof`];
+}
 
 /** --since: a duration counted back from `now`, or a date. 0 when it is neither. */
 function sinceTime(value, now) {
@@ -403,24 +431,32 @@ function narrowing(c, components, gov) {
 }
 
 /** The rung a component's evidence points to, why, and the exact next step. Advice only. */
-function finding(c, components, gov, rules = []) {
+function finding(c, components, gov, rules = [], unruled = 0) {
   // Weighted evidence per rung; the largest wins, ties in ladder order (the narrowest deterministic check first).
   const weight = Object.fromEntries(SIGNALS.map((s) => [s.key, s.weight]));
-  const archDenials = c.evidence.codes.AGD_ARCHITECTURE_VIOLATION ?? 0;
+  const archDenials = c.evidence.codes[ARCH_DENIAL] ?? 0;
   const evidence = Object.fromEntries(Object.keys(RUNGS).map((k) => [k, []]));
   for (const s of SIGNALS) {
     const n = s.key === "denied" ? c.counts.denied - archDenials : c.counts[s.key];
     if (n > 0) evidence[RUNG_BY_SIGNAL[s.key]].push({ n, w: s.weight, text: `${n} × ${s.label}` });
   }
-  if (archDenials > 0) evidence.architecture.unshift({ n: archDenials, w: weight.denied, text: `${archDenials} × denials of the architecture guard (AGD_ARCHITECTURE_VIOLATION)` });
+  if (archDenials > 0) evidence.architecture.unshift({ n: archDenials, w: weight.denied, text: `${archDenials} × denials of the architecture guard (${ARCH_DENIAL})` });
   const total = (k) => evidence[k].reduce((sum, e) => sum + e.n * e.w, 0);
   const key = Object.keys(RUNGS).reduce((best, k) => (total(k) > total(best) ? k : best));
   const rung = RUNGS[key];
   const comp = components.find((x) => x.id === c.component);
   const paths = comp ? [comp.paths ?? []].flat() : c.evidence.paths.slice(0, MAX_PATHS).map((p) => p.path);
   const scope = paths.join(",");
+  // The architecture evidence is only denials, each by a rule rules.json has: that rule already stops the mistake.
+  // Nothing new to write; keep the mistake as a regression fixture so the rule cannot be loosened silently.
+  const working = key === "architecture" && archDenials > 0 && unruled === 0 && evidence.architecture.length === 1 ? Object.keys(c.evidence.rules ?? {}) : [];
+  const fixture = key === "architecture" ? fixtureSkeleton(c, rules, scope, evidence[key].map((e) => e.text).join("; ")) : null;
+  let why = evidence[key].map((e) => e.text).join("; ");
   let next;
-  if (key === "skill") next = `(human) update the skill or agent prompt that covers ${c.component} with this evidence: agd garden --component "${c.component}" --json`;
+  if (working.length) {
+    why += `; ${working.join(", ")} stopped every attempt: the rule works`;
+    next = `(human) keep the mistake as a regression fixture: ${fixture.command}`;
+  } else if (key === "skill") next = `(human) update the skill or agent prompt that covers ${c.component} with this evidence: agd garden --component "${c.component}" --json`;
   else if (key === "review") next = `(human) require review of ${scope || c.component} in .github/CODEOWNERS (${(gov.owners ?? [])[0] ?? "@owner"})`;
   else next = `agd change new "Garden: ${rung.name} for ${c.component}" --type structural --scope "${scope}"`;
   return {
@@ -428,10 +464,11 @@ function finding(c, components, gov, rules = []) {
     score: c.score,
     rung: rung.name,
     where: rung.where,
-    why: evidence[key].map((e) => e.text).join("; "),
+    why,
     evidence: { ...c.evidence, paths: c.evidence.paths.slice(0, MAX_PATHS) },
     next,
-    ...(key === "architecture" ? { fixture: fixtureSkeleton(c, rules, scope, evidence[key].map((e) => e.text).join("; ")) } : {}),
+    ...(working.length ? { rule_working: working } : {}),
+    ...(fixture ? { fixture } : {}),
     ...(comp ? {} : { note: `These paths belong to no component: map them in ${gov.normative?.components ?? "components.json"} so they are measured.` }),
   };
 }
@@ -441,11 +478,14 @@ export const FIXTURE_FILE_PLACEHOLDER = "<the import that broke the rule, copied
 /**
  * The regression fixture an architecture-rule finding should leave behind once its rule is accepted: the offending
  * files (paths the import checker reads, outside the rule's except) with a placeholder for the import. The rule is the
- * one the evidence names (an except entry), or a placeholder for the rule the change request will add.
+ * one the evidence names most often (the rules of the architecture denials plus the rules of except entries; ties by
+ * id), or a placeholder for the rule the change request will add. One fixture checks one rule.
  */
 function fixtureSkeleton(c, rules, scope, why) {
   const ids = new Set(rules.map((r) => String(r?.id ?? "")).filter(Boolean));
-  const ruleId = Object.keys(c.evidence.codes).find((k) => ids.has(k));
+  const named = new Map();
+  for (const [id, n] of [...Object.entries(c.evidence.rules ?? {}), ...Object.entries(c.evidence.codes)]) if (ids.has(id)) named.set(id, (named.get(id) ?? 0) + n);
+  const ruleId = [...named].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a > b ? 1 : 0))[0]?.[0];
   const rule = ruleId ? rules.find((r) => String(r.id) === ruleId) : null;
   const paths = c.evidence.paths.map((p) => p.path).filter((p) => !hasWildcard(p) && languageOf(p) && !(rule && matchAny(p, [rule.except ?? []].flat().map(String))));
   const files = paths.length ? paths.slice(0, 3) : [`<a file under ${scope || c.component}>`];
@@ -493,13 +533,16 @@ export function renderGarden(report) {
       lines.push(`  why: ${f.why}`);
       const codes = Object.entries(f.evidence.codes).map(([k, n]) => `${k} ×${n}`);
       if (codes.length) lines.push(`  codes and patterns: ${codes.join(", ")}`);
+      const ruled = Object.entries(f.evidence.rules ?? {}).map(([k, n]) => `${k} ×${n}`);
+      if (ruled.length) lines.push(`  rules the denials named: ${ruled.join(", ")}`);
       if (f.evidence.crs.length) lines.push(`  change requests: ${f.evidence.crs.join(", ")}`);
       if (f.evidence.paths.length) lines.push(`  paths: ${f.evidence.paths.map((p) => `${p.path} (${p.count})`).join(", ")}`);
       if (f.note) lines.push(`  note: ${f.note}`);
       lines.push(`  next: ${f.next}`);
       if (f.fixture) {
         lines.push(`  fixture skeleton: ${JSON.stringify(f.fixture.content)}`);
-        lines.push(`  fixture: ${f.fixture.command}   (human, once the rule is accepted: replace the placeholders; agd verify --checks then fails if the rule stops catching it)`);
+        const when = f.rule_working ? "the rule is already accepted" : "once the rule is accepted";
+        lines.push(`  fixture: ${f.fixture.command}   (human, ${when}: replace the placeholders; agd verify --checks then fails if the rule stops catching it)`);
       }
     }
   }

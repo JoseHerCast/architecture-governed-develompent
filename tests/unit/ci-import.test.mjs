@@ -108,6 +108,37 @@ test("ci import deduplicates by run id, updates changed runs and writes the same
   assert.equal(loadCiResults(root).runs.find((r) => r.id === 3).cr, "CR-0002");
 });
 
+test("ci import never attributes a push run of the default branch by its trailer, also on re-import", () => {
+  const { root, gov, trailerSha } = project();
+  // The trailer of a merge or approval commit on main names a change request, but the run tests main, not that CR.
+  importCiRuns(root, gov, JSON.stringify([
+    run(1, { headBranch: "main", headSha: trailerSha, event: "push", conclusion: "failure" }),
+    run(2, { headBranch: "master", headSha: trailerSha, event: "push", conclusion: "failure" }),
+    run(3, { headBranch: "feat/invoices", headSha: trailerSha, event: "push", conclusion: "failure" }),
+    run(4, { headBranch: "main", headSha: trailerSha, event: "pull_request" }),
+    run(5, { headBranch: "CR-0001-main", event: "push" }),
+  ]));
+  assert.deepEqual(loadCiResults(root).runs.map((r) => [r.id, r.cr]), [[1, null], [2, null], [3, "CR-0002"], [4, "CR-0002"], [5, "CR-0001"]]);
+  const trust = trustReport(root, gov).components.find((c) => c.component === "billing");
+  assert.deepEqual(trust.evidence.find((e) => e.cr === "CR-0002").reasons, ["CI failed (1 run)"], "only the feature-branch run counts");
+  // An attribution stored by an older agd is recomputed: the run no longer belongs to the change request.
+  const file = path.join(root, PATHS.ciResults);
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  data.runs[0].cr = "CR-0002";
+  writeFileSync(file, JSON.stringify(data));
+  const again = importCiRuns(root, gov, JSON.stringify([run(1, { headBranch: "main", headSha: "b".repeat(40), event: "push", conclusion: "failure" })]));
+  assert.equal(again.updated, 1);
+  assert.equal(loadCiResults(root).runs.find((r) => r.id === 1).cr, null);
+});
+
+test("ci import treats the branch origin/HEAD names as the default branch too", () => {
+  const { root, gov, trailerSha } = project();
+  git(root, "update-ref", "refs/remotes/origin/trunk", trailerSha);
+  git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  importCiRuns(root, gov, JSON.stringify([run(1, { headBranch: "trunk", headSha: trailerSha, event: "push", conclusion: "failure" })]));
+  assert.equal(loadCiResults(root).runs[0].cr, null);
+});
+
 test("the results file is human-only and agd ci import is a human command", () => {
   const { gov } = project();
   assert.ok(gov.human_only_paths.includes(PATHS.ciResults));

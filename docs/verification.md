@@ -220,7 +220,8 @@ Un criterio se da por cumplido contra la aplicación cuando el agente:
 ```
 
 - Sin `require_evidence` (por defecto), la evidencia es opcional y se guarda si se da. `agd garden` lo recuerda con
-  una nota: los criterios se cierran sin evidencia registrada. La puntuación no cambia.
+  una nota cuando algún criterio cumplido del periodo no tiene ni `--evidence` ni `--replay`, y nombra hasta cinco
+  (`CR-x/AC-n`). La puntuación no cambia.
 - Con `"verification": { "require_evidence": true }`, falta una evidencia o una razón y el cierre falla con
   `CR_EVIDENCE_MISSING`, que da la opción exacta que falta. Un `--replay` que pasa cuenta como evidencia.
 - El agente termina su informe con el comando de cierre completo, con la evidencia, para que lo escribas tú.

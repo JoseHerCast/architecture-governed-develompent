@@ -947,6 +947,18 @@ control determinista más estrecho.
    aplican el guard y el CI.
 4. Para `skill/prompt` y `human review` el siguiente paso es tuyo, sin CR: son rutas solo humanas
    (`.opencode/**`, `.github/CODEOWNERS`). El hallazgo lo dice con el prefijo `(human)`.
+5. **La regla ya existe y funcionó.** Si toda la evidencia del peldaño `architecture rule` son negaciones
+   `AGD_ARCHITECTURE_VIOLATION` y cada una nombra una regla que sigue en `rules.json`, no hace falta una regla nueva: el
+   agente chocó con ella y la regla lo paró. El hallazgo lo dice (`AR-1 stopped every attempt: the rule works`, campo
+   `rule_working` en `--json`) y su siguiente paso es `(human)`: guardar el error como
+   [fixture de regresión](#fixtures-de-regresión), sin CR. Una negación sin regla, o con una regla que ya no está en
+   `rules.json`, sigue proponiendo el CR.
+
+**La nota sobre la evidencia.** Con `verification.require_evidence: false`, `agd garden` termina con la nota
+`criteria are closed without recorded evidence (CR-0003/AC-1, …)` cuando algún criterio cumplido de un CR implementado
+y cerrado en el periodo no tiene ni `criteria_evidence` ni `criteria_replay`: nombra hasta cinco. Si todos tienen una u
+otra, no hay nota. Sin ningún CR implementado en el periodo, la nota aparece igual, sin lista, como aviso sobre la
+configuración. La nota no cambia la puntuación.
 
 ### ¿Funcionó la regla?
 
@@ -999,11 +1011,21 @@ aflojar (un `except` nuevo, una lista `allow_only_*` más ancha, un `from` más 
 | `note` | Opcional: de dónde salió el error. Aparece en el mensaje de fallo |
 
 **Cómo se crea uno.** Cuando un hallazgo de `agd garden` sugiere `architecture rule`, trae el esqueleto (el `id` de la
-regla si la evidencia lo nombra, y los archivos que fallaron con un marcador en lugar del import) y el comando:
+regla si la evidencia lo nombra, y los archivos que fallaron con un marcador en lugar del import) y el comando.
+
+| De dónde sale el `rule` del esqueleto | Regla |
+|---|---|
+| Las negaciones del guard | Cada `AGD_ARCHITECTURE_VIOLATION` de `.engineering/local/governance.jsonl` guarda `rules: ["AR-1"]`. El hallazgo las cuenta en `evidence.rules` (`rules the denials named: AR-1 ×3` en el texto) |
+| Las entradas `except` | El `id` de la regla que tiene la excepción |
+| Varias reglas | Un fixture comprueba una sola regla: gana la más nombrada (negaciones más `except`); a igualdad, el `id` menor. Para otra regla, copia el esqueleto y cambia `rule` |
+| Ninguna regla de `rules.json` | El marcador `<AR-n: the rule the change request adds>`: la regla aún no existe |
 
 ```text
 agd garden --fixture billing > .engineering/rule-fixtures/billing-ar-1.json
 ```
+
+Si la regla ya existía y paró al agente (ver el paso 5 de [De hallazgo a regla aprobada](#de-hallazgo-a-regla-aprobada)),
+ejecútalo sin esperar a ningún CR.
 
 Después de aprobar la regla, el humano ejecuta ese comando, cambia los marcadores (`<AR-n…>`, `<the import that broke
 the rule…>`) por la regla y el import reales, y hace commit. Un esqueleto sin completar falla a propósito
@@ -1123,7 +1145,8 @@ de sobra una semana normal; importar dos veces lo mismo no cambia el archivo.
 |---|---|
 | Entrada | El arreglo JSON de `gh run list --json databaseId,headBranch,headSha,conclusion,name,createdAt,event`, por la entrada estándar (por defecto, o `--file -`) o con `--file <ruta>`. Cualquier otra forma se rechaza con `CI_IMPORT_INVALID` y no se escribe nada |
 | Atribución | Primero `change_control.branch_pattern` sobre `headBranch` (`feat/CR-0007-x` → `CR-0007`). Si no coincide, el *trailer* `Change-Request:` del mensaje del commit `headSha`, cuando ese commit existe en este clon. Si nada coincide, `cr: null`: se guarda, pero no cuenta para ningún componente |
-| Duplicados | Por `id` de la ejecución. Una ejecución que ya estaba se actualiza (por ejemplo, terminó después de la importación anterior). Si este clon no puede atribuirla y antes sí se atribuyó, conserva su CR |
+| Rama por defecto | Una ejecución `push` de la rama por defecto (`main`, `master` y la rama a la que apunta `origin/HEAD` en este clon) prueba esa rama, no un CR: nunca se atribuye por *trailer*, aunque su commit sea el de aprobación o el merge de un CR. Queda con `cr: null`, así que un fallo en `main` no hace que ese CR deje de ser limpio. El patrón de rama se aplica igual |
+| Duplicados | Por `id` de la ejecución. Una ejecución que ya estaba se actualiza (por ejemplo, terminó después de la importación anterior). Si este clon no puede atribuirla y antes sí se atribuyó, conserva su CR. Las `push` de la rama por defecto se recalculan en cada importación: una que un agd anterior atribuyó por *trailer* pasa a `cr: null` (cuenta como actualizada) |
 | Archivo | `{ "version": 1, "runs": [{ id, cr, branch, sha, conclusion, name, at, event }] }`, ordenado por `id`, con claves en orden fijo: la misma entrada da los mismos bytes en cualquier clon |
 | Quién | Solo humano, como `change approve`: el archivo baja la confianza, así que un agente no puede escribirlo (`AGD_HUMAN_ONLY`) ni ejecutar `agd ci import` (`AGD_HUMAN_COMMAND`). `.engineering/ci-results.json` está en la lista fija de rutas humanas, también en proyectos con su propio `human_only_paths` |
 
