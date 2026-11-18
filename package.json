@@ -11,7 +11,7 @@
     "agd": "tools/agd/agd.mjs"
   },
   "scripts": {
-    "test": "node --test \"tests/unit/*.test.mjs\"",
+    "test": "node tests/unit/run.mjs",
     "test:host": "node tests/host/run.mjs"
   }
 }
