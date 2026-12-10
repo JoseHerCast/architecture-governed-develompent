@@ -9,6 +9,7 @@ import { CHANGE_TYPES, CRITERION_FORMAT, acceptedFingerprints, changeCriteria, c
 import { matchAny } from "./glob.mjs";
 import { commitMessages, currentBranch, diffNumstat, git, isGitRepo, lsFiles, mergeBase, showFile } from "./git.mjs";
 import { parseModelRef } from "./policy.mjs";
+import { invalidEscalationPatterns } from "./escalation.mjs";
 import { checkFiles, formatViolation, loadRules, ruleCoverage, validateRules } from "./archrules.mjs";
 import { CODE_EXT, assessDocumentation, isGovernedImplementation } from "./docsplan.mjs";
 import { suppressionsAdded } from "./garden.mjs";
@@ -265,6 +266,9 @@ export function verifyProject(root, gov, { strict = false } = {}) {
     }
     for (const [role, def] of Object.entries(models.roles ?? {})) {
       for (const ref of def.models ?? []) if (!parseModelRef(ref)) r.error("MODEL_REF", `${PATHS.models}: role ${role} has invalid model "${ref}" (use provider/model#variant)`);
+    }
+    for (const bad of invalidEscalationPatterns(models)) {
+      r.error("ESCALATION_PATTERN", `${PATHS.models}: escalation.commands has an invalid regular expression "${bad.pattern}" (${bad.message}); it would never match`);
     }
   }
 

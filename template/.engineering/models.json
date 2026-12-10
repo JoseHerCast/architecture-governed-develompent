@@ -21,6 +21,11 @@
     "exhausted_at": 0.98,
     "default_role": "orchestration"
   },
+  "$comment_escalation": "Escalation on lack of progress: after after_failures failing verification runs in a row in one session (ci.verification_command, verification.control_cli, or a regular expression of commands), the session moves to the next model of its role's chain it has not stalled on; with none left, the agent stops and reports to you. 0 switches it off.",
+  "escalation": {
+    "after_failures": 3,
+    "commands": []
+  },
   "families": {
     "claude": ["claude-agent", "anthropic"],
     "gpt": ["openai"],

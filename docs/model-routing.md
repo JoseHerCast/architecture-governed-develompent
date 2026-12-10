@@ -292,6 +292,51 @@ Los ids de OpenCode Go de la plantilla (`kimi-k2.7-code`, `glm-5.3-flash`) se ve
 si alguno no existe en tu cuenta, cámbialo en `/modelos`. Pon al menos dos modelos de Go por rol. Así, cuando un perfil
 empieza con Go, el segundo sigue siendo el colchón final.
 
+## Escalamiento por falta de progreso
+
+El fallback cambia de modelo cuando **un proveedor se queda sin cuota**. El escalamiento lo cambia cuando **un
+modelo deja de avanzar**, aunque le quede cuota: la verificación falla una y otra vez en la misma sesión.
+
+**Qué cuenta.** Solo el código de salida de los comandos de verificación que el agente ejecuta en la shell:
+
+| Comando | Dónde se configura |
+|---|---|
+| El de los tests, linters y build | `ci.verification_command` en `governance.json` |
+| La CLI de control de la aplicación (también ejecuta los replays) | `verification.control_cli` en `governance.json` |
+| Cualquier otro que quieras contar (por ejemplo `npm test` o `pytest` si no hay `verification_command`) | `escalation.commands` en `models.json`: expresiones regulares |
+
+Ningún otro comando cuenta ni rompe la racha. Un comando que el guard o los permisos niegan no llegó a
+ejecutarse: tampoco cuenta. No hay juicio de un LLM: es determinista.
+
+**Qué pasa:**
+
+1. Cada ejecución que falla suma uno a la racha de esa sesión; una que pasa la pone a cero. Cada subagente tiene su
+   propia sesión y su propia racha.
+2. Al llegar a `escalation.after_failures` (3 por defecto) fallos seguidos, el guard pasa la sesión al **siguiente
+   modelo de la cadena de su rol** que no haya probado ya, saltando los proveedores en pausa, el mismo orden
+   del fallback. El agente recibe, con el resultado del comando que falló, la nota `AGD_NO_PROGRESS`. La nota
+   dice a qué modelo pasó y le pide nombrar la causa antes de volver a editar.
+3. Si en la cadena no queda ningún modelo sin probar, el guard no cambia nada y la nota pide al agente **dejar de
+   cambiar código e informarte**: qué falla, qué intentó y su mejor hipótesis.
+4. Cada paso queda en `routing.jsonl` como `escalation` o `escalation.exhausted` (agente, rol, modelo de origen
+   y destino, fallos, comando). `agd routing report` lista los cambios de modelo de las sesiones, tanto los
+   del fallback como los del escalamiento.
+
+En modo `observe` solo se registra (`observed_only`): ni cambia el modelo ni avisa al agente.
+
+```jsonc
+// .engineering/models.json (edición solo humana)
+"escalation": {
+  "after_failures": 3,             // 0 lo apaga
+  "commands": ["^npm test", "\\bpytest\\b"]   // opcional; agd verify da ESCALATION_PATTERN si una no es válida
+}
+```
+
+**El orden de la cadena decide hacia dónde escala.** Con el perfil `equilibrado`, la implementación empieza en
+OpenCode Go y escala a Claude y luego a GPT: escala a un modelo más capaz. Un rol que ya empieza en Claude
+escala a GPT y después a Go, que es un cambio de enfoque más que un modelo mejor. Si quieres otro orden para el
+escalamiento, ordena la cadena del rol.
+
 ## Interacción con "Configure Models" de Gentle AI
 
 Si asignas modelos también desde el TUI de Gentle AI, esos quedan en su configuración y tienen precedencia

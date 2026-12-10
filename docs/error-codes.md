@@ -1,6 +1,6 @@
 # Códigos de error, aviso y nota
 
-Catálogo completo de los códigos que agd puede emitir: 114 códigos distintos. Busca el código que te salió
+Catálogo completo de los códigos que agd puede emitir: 116 códigos distintos. Busca el código que te salió
 (Ctrl+F) y lee su fila: cuándo aparece y qué hacer. Una prueba (`tests/unit/error-codes.test.mjs`) extrae los
 códigos del código fuente y falla si aquí falta alguno o sobra alguno.
 
@@ -24,6 +24,7 @@ OpenCode). Sin prefijo, el código lo emite el CLI: `agd verify`, el gate de CI 
 | aviso · falla en `--strict` | Aviso que `--strict` (el modo del CI) convierte en error |
 | nota | Información; solo se ve su código con `--json` |
 | negación | El guard impide la acción del agente |
+| nota al agente | La acción ya ocurrió; el guard añade una nota a su resultado y cambia algo de la sesión (por ejemplo, el modelo) |
 
 El CI ejecuta `agd verify --strict`. Qué avisos se toleran es configurable:
 [governance.md](governance.md#modo-estricto-y-avisos-tolerados).
@@ -225,7 +226,9 @@ Solo aparecen en proyectos que usan la verificación: existe el directorio `veri
 | `MODEL_MODE` | error | `mode` no es `observe`, `correct` ni `enforce` | Corregirlo |
 | `MODEL_ROLE` | error | Un agente está asignado a un rol que no existe | Corregir `agents` o crear el rol |
 | `MODEL_REF` | error | Un modelo no tiene la forma `proveedor/modelo#variante` | Corregir la referencia |
+| `ESCALATION_PATTERN` | error | Una entrada de `escalation.commands` no es una expresión regular válida: no reconocería ningún comando | Corregirla en `.engineering/models.json` (edición solo humana) |
 | `AGD_MODEL_POLICY_VIOLATION` | negación | Modo `enforce`: un agente corre en un modelo fuera de su rol | Elegir un modelo permitido, o cambiar la política (humano) |
+| `AGD_NO_PROGRESS` | nota al agente | `escalation.after_failures` ejecuciones seguidas de un comando de verificación fallaron en la misma sesión. Si queda un modelo de la cadena del rol que la sesión no haya probado, el guard la pasa a él; si no queda ninguno, pide al agente que deje de cambiar código y te informe. Queda como `escalation` o `escalation.exhausted` en `routing.jsonl` | Con escalamiento: nada, la sesión sigue en otro modelo. Agotado: leer el informe del agente y decidir (aclarar el requisito, partir la tarea, corregir el test). Ajuste: `escalation` en `models.json` ([model-routing.md](model-routing.md#escalamiento-por-falta-de-progreso)) |
 
 ## Negaciones del guard (dentro de OpenCode)
 

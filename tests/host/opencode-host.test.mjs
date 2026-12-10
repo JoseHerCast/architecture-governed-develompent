@@ -106,6 +106,9 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
       quota: [{ status: 429, error: "You have reached your usage limit" }],
       cushion: [{ content: "CUSHION_DONE" }],
       decide: [{ content: "DECIDE_DONE" }],
+      // Escalation on lack of progress: two failing verification runs, then the session must be on "rescue".
+      stuck: [toolCall("shell", { command: "exit 1" }), toolCall("shell", { command: "exit 1" }), { content: "STUCK_DONE" }],
+      rescue: [{ content: "RESCUE_DONE" }],
     }, {
       // Subscription limit headers as Claude sends them, to check the guard's passive capture.
       headers: { "anthropic-ratelimit-unified-5h-utilization": "0.25", "anthropic-ratelimit-unified-7d-utilization": "0.6", "anthropic-ratelimit-unified-7d-reset": String(Math.floor(Date.now() / 1000) + 86400) },
@@ -120,14 +123,14 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
             name: "Loopback",
             package: "@opencode/ai/providers/openai-compatible",
             settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
-            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel, quota: fixtureModel, decide: fixtureModel },
+            models: { strong: fixtureModel, cheap: fixtureModel, third: fixtureModel, quota: fixtureModel, decide: fixtureModel, stuck: fixtureModel },
           },
           // A second provider plays the OpenCode Go cushion of the fallback chain.
           spare: {
             name: "Loopback spare",
             package: "@opencode/ai/providers/openai-compatible",
             settings: { baseURL: `${loop.url}/v1`, apiKey: "fixture-only" },
-            models: { cushion: fixtureModel },
+            models: { cushion: fixtureModel, rescue: fixtureModel },
           },
         },
         agents: { "impl-worker": { mode: "subagent", description: "test worker", system: "WORKER" } },
@@ -252,6 +255,29 @@ describe("OpenCode V2 host", { skip: !ENABLED && "set AGD_HOST_TEST=1 to run aga
     assert.match(again.output, /CUSHION_DONE/);
     const quotaCalls = loop.requests.filter((r) => r.model === "quota").length;
     assert.equal(quotaCalls, 1, "the paused provider was not asked again");
+  });
+
+  test("escalation: failing verification runs in a row move the session to the next model of its chain", async () => {
+    // The quota test pauses the fixture provider; with it paused the session would start on the next link.
+    rmSync(path.join(env.XDG_STATE_HOME, "agd", "limits.json"), { force: true });
+    writeFileSync(
+      path.join(project, ".engineering/models.json"),
+      JSON.stringify({
+        schema_version: 1,
+        mode: "correct",
+        roles: { architecture: { models: ["fixture/stuck", "spare/rescue"] } },
+        agents: { "agd-architect": "architecture" },
+        auxiliary_models: { title: "spare/rescue" },
+        escalation: { after_failures: 2, commands: ["^exit 1$"] },
+      }),
+    );
+    const { output } = await run("agd-architect");
+    assert.match(output, /RESCUE_DONE/, `answered by the next model after two failing runs (${output.slice(-400)})`);
+    assert.doesNotMatch(output, /STUCK_DONE/, "the stalled model was not asked again");
+    const e = readLog(".engineering/local/routing.jsonl").find((x) => x.event === "escalation");
+    assert.deepEqual([e?.agent, e?.role, e?.from?.replace(/#.*/, ""), e?.to, e?.failures, e?.kind], ["agd-architect", "architecture", "fixture/stuck", "spare/rescue", 2, "escalation.commands"]);
+    const rescued = loop.requests.find((r) => r.model === "rescue" && !r.isTitle);
+    assert.ok(JSON.stringify(rescued?.body.messages ?? []).includes("AGD_NO_PROGRESS"), "the note reaches the next model with the failing result");
   });
 
   test("pending decisions reach the agd agent's system prompt at session start", async () => {

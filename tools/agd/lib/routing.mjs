@@ -53,7 +53,7 @@ export function readRoutingLog(root, { since } = {}) {
 export function summarize(events) {
   const byAgent = new Map();
   for (const e of events) {
-    if (e.event === "subagent.corrected") continue;
+    if (e.event !== "model.request") continue;
     const key = e.agent ?? "?";
     const s = byAgent.get(key) ?? { agent: key, role: e.role ?? null, calls: 0, compliant: 0, violation: 0, unmapped: 0, auxiliary: 0, blocked: 0, models: {} };
     s.calls++;
@@ -68,11 +68,13 @@ export function summarize(events) {
   const total = governed.reduce((n, s) => n + s.calls, 0);
   const ok = governed.reduce((n, s) => n + s.compliant, 0);
   return {
+    fallbacks: events.filter((e) => e.event === "fallback"),
+    escalations: events.filter((e) => e.event === "escalation" || e.event === "escalation.exhausted"),
     agents: [...byAgent.values()].sort((a, b) => b.calls - a.calls),
     corrections,
-    violations: events.filter((e) => e.status === "violation"),
+    violations: events.filter((e) => e.event === "model.request" && e.status === "violation"),
     compliance: total ? ok / total : null,
-    total: events.length,
+    total: events.filter((e) => e.event === "model.request").length,
   };
 }
 
@@ -94,6 +96,12 @@ export function renderSummary(summary) {
     lines.push("");
     lines.push(`Last violations:`);
     for (const v of summary.violations.slice(-10)) lines.push(`- ${v.ts} ${v.agent}: got ${v.model}, expected ${v.expected.join(" | ")}${v.blocked ? " (blocked)" : ""}`);
+  }
+  const moves = [...(summary.fallbacks ?? []).map((e) => ({ ...e, why: `quota: ${e.reason ?? "?"}` })), ...(summary.escalations ?? []).map((e) => ({ ...e, why: `no progress: ${e.failures} failing ${e.kind} runs${e.observed_only ? " (observe: not moved)" : ""}` }))].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  if (moves.length) {
+    lines.push("");
+    lines.push(`Model changes in sessions (fallback on quota, escalation on lack of progress): ${moves.length}`);
+    for (const e of moves.slice(-10)) lines.push(`- ${e.ts} ${e.agent ?? "?"}: ${e.from ?? "?"} → ${e.to ?? "nothing left (agent told to stop and report)"} — ${e.why}`);
   }
   lines.push("");
   lines.push(`Evidence level: "selected" — the model OpenCode dispatched the request to. Provider-reported model identity is not captured.`);

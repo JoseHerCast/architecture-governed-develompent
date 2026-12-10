@@ -644,7 +644,7 @@ async function main(argv) {
     case "routing": {
       if (sub !== "report") throw new AgdError("Usage: agd routing report [--since 7d] [--json]");
       const events = readRoutingLog(root, { since: flags.since });
-      const summary = summarize(events.filter((e) => e.event === "model.request" || e.event === "subagent.corrected"));
+      const summary = summarize(events);
       if (flags.json) return out(JSON.stringify(summary, null, 2));
       out(renderSummary(summary));
       return;

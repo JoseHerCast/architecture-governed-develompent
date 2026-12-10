@@ -26,6 +26,9 @@
 // 8. Pending decisions: the agd agent's sessions start with the decisions waiting for the human
 //    (`agd metrics --pending`), added to its system prompt. Computed in a child process once per HEAD commit and
 //    day (runtime.session_decisions_budget_ms), cached in .engineering/local/; nothing is added when nothing waits.
+// 9. Escalation on lack of progress: after `escalation.after_failures` failing verification runs in a row in one
+//    session (models.json), the session moves to the next model of its chain it has not stalled on; with none
+//    left, the agent is told to stop and report to the human (result.metadata.exit of the shell call).
 //
 // Verified against @opencode/cli 2.2.5 hooks: agent.transform, tool "execute.before"/"execute.after",
 // session "context" / "model.request" / "retry" / "http.response", session.switchModel, permission
@@ -69,6 +72,7 @@ import { ciResultsOnlyGrew } from "../../.engineering/agd/lib/ci.mjs";
 import { cooldownUntil, parseLimitHeaders, parseRateLimitFrame, providerStatus, readLimits, recordCooldown, recordLimits } from "../../.engineering/agd/lib/limits.mjs";
 import { agentRole, chainFor, fallbackSettings, nextAvailable, pickAvailable } from "../../.engineering/agd/lib/profiles.mjs";
 import { cachedReader, findProjectRoot, nowIso, relPath } from "../../.engineering/agd/lib/util.mjs";
+import { createStallTracker, escalationNote, escalationSettings, escalationTarget, shellExitCode, verificationKind } from "../../.engineering/agd/lib/escalation.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -747,6 +751,57 @@ export default {
           );
         } catch (error) {
           log(PATHS.governanceLog, { event: "guard.error", message: `protected files not checked after the shell call: ${error?.message ?? error}` });
+        }
+      }),
+    );
+
+    // --- 1i. Escalation on lack of progress: verification that keeps failing moves the session on ----------
+    // The quota fallback (1g) reacts when a provider runs out of quota; this reacts when a model runs out of
+    // ideas. A shell call that runs a verification command (ci.verification_command, verification.control_cli,
+    // or a pattern of models.json escalation.commands) and exits non-zero extends the session's streak; one that
+    // passes ends it. At escalation.after_failures in a row the session moves to the next model of its role's
+    // chain it has not stalled on yet, and the agent is told why. With no model left, it is told to stop and
+    // report to the human. observe mode only logs. Any failure here leaves the call untouched.
+    const stalls = createStallTracker();
+    registrations.push(
+      await ctx.tool.hook("execute.after", async (call) => {
+        if (!isShellAction(call.tool)) return;
+        try {
+          const m = models();
+          const settings = escalationSettings(m);
+          if (!settings.after_failures) return;
+          const command = typeof call.input === "object" ? String(call.input?.command ?? "") : "";
+          const kind = verificationKind(command, gov(), settings);
+          if (!kind) return;
+          const exit = shellExitCode(call);
+          if (exit === null) return;
+          const session = String(call.sessionID ?? "");
+          const failures = stalls.record(session, exit !== 0);
+          if (failures < settings.after_failures) return;
+          const from = lastRoute.get(call.sessionID)?.model ?? null;
+          const { role, chain } = chainFor(m, call.agent, { designWindow: designWindow(root) });
+          const base = { agent: call.agent ?? null, role, from, failures, kind, command: command.slice(0, 300), exit, session, cr: cr() };
+          if (m.mode === "observe") {
+            stalls.stalled(session, null);
+            log(PATHS.routingLog, { event: "escalation", ...base, to: null, observed_only: true });
+            return;
+          }
+          const to = from ? escalationTarget(chain, from, stalls.stalledOn(session), availability(m)) : null;
+          if (to) {
+            try {
+              await ctx.session.switchModel({ sessionID: call.sessionID, model: toRef(to) });
+            } catch (error) {
+              stalls.stalled(session, null);
+              log(PATHS.routingLog, { event: "escalation.failed", ...base, to, message: String(error?.message ?? error) });
+              return;
+            }
+            lastRoute.set(call.sessionID, { ...(lastRoute.get(call.sessionID) ?? {}), model: to });
+          }
+          stalls.stalled(session, from);
+          log(PATHS.routingLog, { event: to ? "escalation" : "escalation.exhausted", ...base, to });
+          appendToResult(call, escalationNote({ failures, from, to, kind }));
+        } catch (error) {
+          log(PATHS.routingLog, { event: "guard.error", message: `escalation not evaluated after the shell call: ${error?.message ?? error}` });
         }
       }),
     );
