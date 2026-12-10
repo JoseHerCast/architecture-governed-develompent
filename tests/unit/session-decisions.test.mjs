@@ -34,10 +34,18 @@ async function setup({ cache, runtime } = {}) {
   };
   const plugin = (await import(pathToFileURL(path.join(root, ".opencode/plugins/agd-guard.js")).href)).default;
   await plugin.setup(ctx);
+  // The guard unrefs the `agd metrics --pending` child so it never delays OpenCode's exit; OpenCode's server keeps
+  // the event loop alive meanwhile. A bare test process has nothing else alive: without this handle, Node exits
+  // before the killed child reports back and the awaited hook never settles.
   const request = async (agent, sessionID = "s1") => {
-    const call = { agent, sessionID, model: { providerID: "x", id: "y" }, system: [{ text: "AGENT PROMPT", metadata: { kept: true } }], messages: [] };
-    for (const cb of hooks["session.context"] ?? []) await cb(call);
-    return call;
+    const alive = setInterval(() => {}, 1000);
+    try {
+      const call = { agent, sessionID, model: { providerID: "x", id: "y" }, system: [{ text: "AGENT PROMPT", metadata: { kept: true } }], messages: [] };
+      for (const cb of hooks["session.context"] ?? []) await cb(call);
+      return call;
+    } finally {
+      clearInterval(alive);
+    }
   };
   const log = () => {
     const f = path.join(root, PATHS.governanceLog);
